@@ -359,9 +359,18 @@ class Database:
                     display_order INTEGER DEFAULT 0,
                     is_active INTEGER DEFAULT 1,
                     icon TEXT DEFAULT '',
+                    show_in_restaurant INTEGER DEFAULT 0,
                     created_at TEXT DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+
+            # Migration: Add show_in_restaurant column to categories if it doesn't exist
+            cursor.execute("PRAGMA table_info(categories)")
+            cat_columns = [col[1] for col in cursor.fetchall()]
+            if 'show_in_restaurant' not in cat_columns:
+                cursor.execute("ALTER TABLE categories ADD COLUMN show_in_restaurant INTEGER DEFAULT 0")
+                # Enable for all existing categories except "Bez kategorije"
+                cursor.execute("UPDATE categories SET show_in_restaurant = 1 WHERE name != 'Bez kategorije'")
 
             # Migration: Add category_id to inventory table if it doesn't exist
             cursor.execute("PRAGMA table_info(inventory)")
@@ -372,21 +381,22 @@ class Database:
             # Seed default categories if table is empty
             cursor.execute("SELECT COUNT(*) FROM categories")
             if cursor.fetchone()[0] == 0:
+                # (name, display_order, is_active, icon, show_in_restaurant)
                 default_categories = [
-                    ("Bez kategorije", 0, 1, ""),
-                    ("Pivo", 1, 1, "🍺"),
-                    ("Vino", 2, 1, "🍷"),
-                    ("Žestoka pića", 3, 1, "🥃"),
-                    ("Sokovi i voda", 4, 1, "🥤"),
-                    ("Kafa i čaj", 5, 1, "☕"),
-                    ("Predjela", 10, 1, "🥗"),
-                    ("Glavno jelo", 11, 1, "🍽️"),
-                    ("Roštilj", 12, 1, "🥩"),
-                    ("Salate", 13, 1, "🥬"),
-                    ("Deserti", 14, 1, "🍰"),
+                    ("Bez kategorije", 0, 1, "", 0),
+                    ("Pivo", 1, 1, "🍺", 1),
+                    ("Vino", 2, 1, "🍷", 1),
+                    ("Žestoka pića", 3, 1, "🥃", 1),
+                    ("Sokovi i voda", 4, 1, "🥤", 1),
+                    ("Kafa i čaj", 5, 1, "☕", 1),
+                    ("Predjela", 10, 1, "🥗", 1),
+                    ("Glavno jelo", 11, 1, "🍽️", 1),
+                    ("Roštilj", 12, 1, "🥩", 1),
+                    ("Salate", 13, 1, "🥬", 1),
+                    ("Deserti", 14, 1, "🍰", 1),
                 ]
                 cursor.executemany(
-                    "INSERT INTO categories (name, display_order, is_active, icon) VALUES (?, ?, ?, ?)",
+                    "INSERT INTO categories (name, display_order, is_active, icon, show_in_restaurant) VALUES (?, ?, ?, ?, ?)",
                     default_categories
                 )
 
@@ -788,6 +798,13 @@ class InventoryRepository:
             )
             return cursor.rowcount > 0
 
+    def delete_item(self, item_id: int) -> bool:
+        """Permanently delete an inventory item"""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM inventory WHERE id = ?", (item_id,))
+            return cursor.rowcount > 0
+
     def get_by_category(self, category_id: Optional[int] = None, search_term: str = "") -> List[Dict[str, Any]]:
         """Get inventory items filtered by category and optional search term"""
         with self.db.get_connection() as conn:
@@ -905,6 +922,27 @@ class CategoryRepository:
                 (category_id,)
             )
             return cursor.fetchone()[0]
+
+    def get_restaurant_categories(self) -> List[Dict[str, Any]]:
+        """Get all active categories visible in restaurant/waiter app"""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT * FROM categories
+                   WHERE is_active = 1 AND show_in_restaurant = 1
+                   ORDER BY display_order, name"""
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def set_restaurant_visibility(self, category_id: int, visible: bool) -> bool:
+        """Set whether category is visible in restaurant/waiter app"""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE categories SET show_in_restaurant = ? WHERE id = ?",
+                (1 if visible else 0, category_id)
+            )
+            return cursor.rowcount > 0
 
 
 class SalesRepository:
@@ -1601,6 +1639,16 @@ class UserRepository:
             cursor.execute("DELETE FROM users WHERE id = ?", (user_id,))
             return cursor.rowcount > 0
 
+    def update_user_info(self, user_id: int, full_name: str, role: str) -> bool:
+        """Update user full_name and role"""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET full_name = ?, role = ? WHERE id = ?",
+                (full_name, role, user_id)
+            )
+            return cursor.rowcount > 0
+
     def record_login_attempt(self, username: str, success: bool) -> None:
         """Record a login attempt (successful or failed)"""
         with self.db.get_connection() as conn:
@@ -1693,13 +1741,36 @@ class RefundRepository:
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                """SELECT * FROM refunds 
+                """SELECT * FROM refunds
                    WHERE DATE(created_at) = ?
                    ORDER BY created_at DESC""",
                 (date,)
             )
             return [dict(row) for row in cursor.fetchall()]
-    
+
+    def get_recent_refunds(self, limit: int = 100) -> List[Dict[str, Any]]:
+        """Get recent refunds ordered by date"""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM refunds ORDER BY created_at DESC LIMIT ?",
+                (limit,)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_refunded_quantities_for_sale(self, sale_id: int) -> Dict[str, float]:
+        """Get total refunded quantity per item for a given sale."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT item, SUM(quantity) as total_refunded
+                   FROM refunds
+                   WHERE original_sale_id = ?
+                   GROUP BY item""",
+                (sale_id,)
+            )
+            return {row['item']: row['total_refunded'] for row in cursor.fetchall()}
+
 class CustomerRepository:
     """Repository for customer management"""
     

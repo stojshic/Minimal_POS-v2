@@ -943,48 +943,96 @@ class UserService:
 
 class RefundService:
     """Service for handling refunds and returns"""
-    
-    def __init__(self, sales_repo, inventory_repo, refund_repo):
+
+    def __init__(self, sales_repo, inventory_repo, refund_repo, unified_sales_repo=None):
         self.sales = sales_repo
         self.inventory = inventory_repo
         self.refunds = refund_repo
-    
+        self.unified_sales = unified_sales_repo
+
+    def _restore_inventory(self, item_name: str, quantity: float) -> None:
+        """Return items to inventory stock."""
+        inv_items = self.inventory.search(item_name)
+        if inv_items:
+            self.inventory.update_quantity(inv_items[0]['id'], quantity)
+
     def process_refund(
         self,
         sale_id: int,
-        item_name: str,
+        item_name: Optional[str],
         quantity: float,
         refund_method: str,
         reason: str = "",
-        user_id: Optional[int] = None
+        user_id: Optional[int] = None,
+        whole_receipt: bool = False,
     ) -> Tuple[bool, str]:
         """
-        Process a refund
-        
-        Args:
-            sale_id: Original sale ID
-            item_name: Item being returned
-            quantity: Quantity to refund
-            refund_method: 'cash' or 'card'
-            reason: Reason for return
-            user_id: User processing the refund
-            
-        Returns:
-            (success, message)
+        Process a refund for a single item or the entire receipt.
+
+        When whole_receipt=True, item_name and quantity are ignored and all
+        remaining (not yet refunded) items on the sale are refunded.
+        Quantity validation ensures we never refund more than was sold minus
+        what has already been refunded.
         """
-        # Find the original sale
-        # Note: We'll need to add a method to get sale by ID
-        # For now, we'll calculate refund amount based on item
-        
-        # Get item from inventory to find current price
-        items = self.inventory.search(item_name)
-        if not items:
-            return False, f"Artikal '{item_name}' nije pronađen"
-        
-        item = items[0]
-        refund_amount = item['price'] * quantity
-        
-        # Record the refund
+        if self.unified_sales is None:
+            return False, "Servis nije pravilno konfiguran (nedostaje unified_sales_repo)"
+
+        sale_data = self.unified_sales.get_sale_with_items(sale_id)
+        if not sale_data:
+            return False, f"Prodaja #{sale_id} nije pronađena"
+
+        sold_items = sale_data['items']
+        already_refunded = self.refunds.get_refunded_quantities_for_sale(sale_id)
+
+        if whole_receipt:
+            total_refund = 0.0
+            refunded_lines: List[str] = []
+            for sold_item in sold_items:
+                iname = sold_item['item']
+                sold_qty = sold_item['quantity']
+                prev_refunded = already_refunded.get(iname, 0.0)
+                remaining = sold_qty - prev_refunded
+                if remaining <= 0:
+                    continue
+                price = sold_item['item_price']
+                amount = price * remaining
+                self.refunds.record_refund(
+                    original_sale_id=sale_id,
+                    item=iname,
+                    quantity=remaining,
+                    refund_amount=amount,
+                    refund_method=refund_method,
+                    reason=reason,
+                    processed_by=user_id,
+                )
+                self._restore_inventory(iname, remaining)
+                total_refund += amount
+                refunded_lines.append(f"{remaining}x {iname}")
+
+            if not refunded_lines:
+                return False, "Sve stavke su već refundirane"
+            return True, f"Povraćaj celog računa: {', '.join(refunded_lines)} = {total_refund:.2f} RSD"
+
+        # --- Single-item refund ---
+        if not item_name:
+            return False, "Naziv artikla je obavezan za delimičan povraćaj"
+
+        sold_item = next((i for i in sold_items if i['item'] == item_name), None)
+        if not sold_item:
+            return False, f"Artikal '{item_name}' nije prodat u prodaji #{sale_id}"
+
+        sold_qty = sold_item['quantity']
+        prev_refunded = already_refunded.get(item_name, 0.0)
+        remaining = sold_qty - prev_refunded
+
+        if quantity > remaining:
+            return False, (
+                f"Nije moguće refundirati {quantity}x '{item_name}'. "
+                f"Dostupno za povraćaj: {remaining}"
+            )
+
+        price = sold_item['item_price']
+        refund_amount = price * quantity
         self.refunds.record_refund(
             original_sale_id=sale_id,
             item=item_name,
@@ -992,12 +1040,9 @@ class RefundService:
             refund_amount=refund_amount,
             refund_method=refund_method,
             reason=reason,
-            processed_by=user_id
+            processed_by=user_id,
         )
-        
-        # Return items to inventory
-        self.inventory.update_quantity(item['id'], quantity)
-
+        self._restore_inventory(item_name, quantity)
         return True, f"Povraćaj: {quantity}x {item_name} = {refund_amount:.2f} RSD"
 
 
