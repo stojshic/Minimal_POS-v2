@@ -1,0 +1,21 @@
+# Arctic Blue Theme
+# A clean, light-on-dark cool-toned theme
+
+[colors]
+background = "210 25% 8%"
+foreground = "200 20% 92%"
+primary = "190 80% 50%"
+primary_foreground = "210 25% 6%"
+card = "210 25% 11%"
+border = "210 20% 18%"
+accent = "190 80% 50%"
+success = "160 60% 45%"
+destructive = "350 70% 55%"
+
+[fonts]
+display = "Inter"
+mono = "Fira Code"
+
+[ui]
+radius = "0.5rem"
+touch_target = "56px"

@@ -1,0 +1,21 @@
+# One Dark
+# Atom's iconic dark theme
+
+[colors]
+background = "220 13% 12%"
+foreground = "220 13% 71%"
+primary = "210 81% 66%"
+primary_foreground = "220 13% 12%"
+card = "220 13% 18%"
+border = "220 13% 28%"
+accent = "288 59% 67%"
+success = "99 40% 62%"
+destructive = "354 68% 65%"
+
+[fonts]
+display = "Space Grotesk"
+mono = "Fira Code"
+
+[ui]
+radius = "0.5rem"
+touch_target = "56px"

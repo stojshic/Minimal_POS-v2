@@ -1,0 +1,204 @@
+import { createContext, useContext, useState, useEffect, ReactNode, useCallback } from "react";
+
+interface ThemeColors {
+  background: string;
+  foreground: string;
+  primary: string;
+  primary_foreground: string;
+  card: string;
+  border: string;
+  accent: string;
+  success: string;
+  destructive: string;
+}
+
+interface ThemeFonts {
+  display: string;
+  mono: string;
+}
+
+interface ThemeUI {
+  radius: string;
+  touch_target: string;
+}
+
+interface ThemeConfig {
+  colors: ThemeColors;
+  fonts: ThemeFonts;
+  ui: ThemeUI;
+}
+
+export interface ThemeMeta {
+  id: string;
+  name: string;
+  file: string;
+}
+
+const AVAILABLE_THEMES: ThemeMeta[] = [
+  { id: "theme1", name: "Amber Dark", file: "/themes/theme1.toml" },
+  { id: "theme2", name: "Arctic Blue", file: "/themes/theme2.toml" },
+  { id: "theme3", name: "Espresso", file: "/themes/theme3.toml" },
+  { id: "catppuccin-mocha", name: "Catppuccin Mocha", file: "/themes/catppuccin-mocha.toml" },
+  { id: "everforest", name: "Everforest", file: "/themes/everforest.toml" },
+  { id: "onedark", name: "One Dark", file: "/themes/onedark.toml" },
+  { id: "gruvbox", name: "Gruvbox", file: "/themes/gruvbox.toml" },
+  { id: "nord", name: "Nord", file: "/themes/nord.toml" },
+];
+
+const FONT_URLS: Record<string, string> = {
+  "Space Grotesk": "Space+Grotesk:wght@400;500;600;700",
+  "JetBrains Mono": "JetBrains+Mono:wght@400;500;600;700",
+  "Inter": "Inter:wght@400;500;600;700",
+  "Fira Code": "Fira+Code:wght@400;500;600;700",
+  "DM Sans": "DM+Sans:wght@400;500;600;700",
+  "IBM Plex Mono": "IBM+Plex+Mono:wght@400;500;600;700",
+};
+
+interface ThemeContextType {
+  currentTheme: string;
+  themes: ThemeMeta[];
+  setTheme: (id: string) => void;
+}
+
+const ThemeContext = createContext<ThemeContextType>({
+  currentTheme: "theme1",
+  themes: AVAILABLE_THEMES,
+  setTheme: () => {},
+});
+
+export const useTheme = () => useContext(ThemeContext);
+
+function parseSimpleToml(text: string): ThemeConfig {
+  const config: any = { colors: {}, fonts: {}, ui: {} };
+  let currentSection = "";
+
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+
+    const sectionMatch = trimmed.match(/^\[(\w+)]$/);
+    if (sectionMatch) {
+      currentSection = sectionMatch[1];
+      continue;
+    }
+
+    const kvMatch = trimmed.match(/^(\w+)\s*=\s*"(.+)"$/);
+    if (kvMatch && currentSection) {
+      config[currentSection][kvMatch[1]] = kvMatch[2];
+    }
+  }
+
+  return config as ThemeConfig;
+}
+
+function applyTheme(config: ThemeConfig) {
+  const root = document.documentElement;
+  const c = config.colors;
+
+  // Core colors
+  root.style.setProperty("--background", c.background);
+  root.style.setProperty("--foreground", c.foreground);
+  root.style.setProperty("--card", c.card);
+  root.style.setProperty("--card-foreground", c.foreground);
+  root.style.setProperty("--popover", c.card);
+  root.style.setProperty("--popover-foreground", c.foreground);
+  root.style.setProperty("--primary", c.primary);
+  root.style.setProperty("--primary-foreground", c.primary_foreground);
+  root.style.setProperty("--accent", c.accent);
+  root.style.setProperty("--accent-foreground", c.primary_foreground);
+  root.style.setProperty("--border", c.border);
+  root.style.setProperty("--input", c.border);
+  root.style.setProperty("--ring", c.primary);
+  root.style.setProperty("--destructive", c.destructive);
+  root.style.setProperty("--success", c.success);
+
+  // Derived colors
+  const bgParts = c.background.split(" ");
+  const h = bgParts[0];
+  const s = parseInt(bgParts[1]);
+  root.style.setProperty("--secondary", `${h} ${s}% 18%`);
+  root.style.setProperty("--secondary-foreground", c.foreground);
+  root.style.setProperty("--muted", `${h} ${s}% 16%`);
+  root.style.setProperty("--muted-foreground", `${h} ${Math.max(s - 4, 0)}% 55%`);
+
+  // Sidebar
+  root.style.setProperty("--sidebar-background", `${h} ${s}% 8%`);
+  root.style.setProperty("--sidebar-foreground", c.foreground);
+  root.style.setProperty("--sidebar-primary", c.primary);
+  root.style.setProperty("--sidebar-primary-foreground", c.primary_foreground);
+  root.style.setProperty("--sidebar-accent", `${h} ${s}% 14%`);
+  root.style.setProperty("--sidebar-accent-foreground", c.foreground);
+  root.style.setProperty("--sidebar-border", `${h} ${s}% 16%`);
+  root.style.setProperty("--sidebar-ring", c.primary);
+
+  // UI
+  root.style.setProperty("--radius", config.ui.radius);
+
+  // Fonts
+  root.style.setProperty("--font-display", `'${config.fonts.display}', sans-serif`);
+  root.style.setProperty("--font-mono", `'${config.fonts.mono}', monospace`);
+
+  // Glow/shadow derived from primary
+  const primaryParts = c.primary.split(" ");
+  root.style.setProperty("--shadow-glow", `0 0 20px hsl(${primaryParts[0]} ${primaryParts[1]} ${primaryParts[2]} / 0.15)`);
+  root.style.setProperty("--gradient-primary", `linear-gradient(135deg, hsl(${c.primary}), hsl(${c.accent}))`);
+
+  // Load fonts
+  loadFonts([config.fonts.display, config.fonts.mono]);
+}
+
+function loadFonts(fontNames: string[]) {
+  const id = "theme-fonts";
+  let link = document.getElementById(id) as HTMLLinkElement | null;
+  const families = fontNames
+    .map((f) => FONT_URLS[f])
+    .filter(Boolean)
+    .join("&family=");
+
+  const href = `https://fonts.googleapis.com/css2?family=${families}&display=swap`;
+
+  if (link) {
+    link.href = href;
+  } else {
+    link = document.createElement("link");
+    link.id = id;
+    link.rel = "stylesheet";
+    link.href = href;
+    document.head.appendChild(link);
+  }
+}
+
+export function ThemeProvider({ children }: { children: ReactNode }) {
+  const [currentTheme, setCurrentTheme] = useState(
+    () => localStorage.getItem("minimalpos-theme") || "theme1"
+  );
+
+  const loadTheme = useCallback(async (id: string) => {
+    const meta = AVAILABLE_THEMES.find((t) => t.id === id);
+    if (!meta) return;
+
+    try {
+      const res = await fetch(meta.file);
+      const text = await res.text();
+      const config = parseSimpleToml(text);
+      applyTheme(config);
+    } catch (e) {
+      console.error("Failed to load theme:", e);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadTheme(currentTheme);
+  }, [currentTheme, loadTheme]);
+
+  const setTheme = (id: string) => {
+    setCurrentTheme(id);
+    localStorage.setItem("minimalpos-theme", id);
+  };
+
+  return (
+    <ThemeContext.Provider value={{ currentTheme, themes: AVAILABLE_THEMES, setTheme }}>
+      {children}
+    </ThemeContext.Provider>
+  );
+}

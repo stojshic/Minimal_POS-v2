@@ -1,0 +1,21 @@
+# Everforest Dark
+# Warm, cozy forest-inspired green theme
+
+[colors]
+background = "202 14% 13%"
+foreground = "38 33% 74%"
+primary = "92 35% 56%"
+primary_foreground = "202 14% 12%"
+card = "202 14% 18%"
+border = "200 17% 28%"
+accent = "25 69% 62%"
+success = "135 32% 58%"
+destructive = "359 68% 63%"
+
+[fonts]
+display = "DM Sans"
+mono = "JetBrains Mono"
+
+[ui]
+radius = "0.5rem"
+touch_target = "56px"

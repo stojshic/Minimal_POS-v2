@@ -1,0 +1,87 @@
+import api from "./api";
+
+export interface InventoryItem {
+  id: number;
+  item: string;
+  price: number;
+  quantity: number;
+  barcode?: string;
+  category_id?: number;
+  category_name?: string;
+  vat_rate?: number;
+  item_type?: string;
+}
+
+export interface Category {
+  id: number;
+  name: string;
+  icon?: string;
+  display_order?: number;
+}
+
+export interface InventoryListResponse {
+  items: InventoryItem[];
+  total: number;
+  page: number;
+  per_page: number;
+  pages: number;
+}
+
+export interface StockAdjustment {
+  id: number;
+  item_id: number;
+  item_name: string;
+  adjustment_type: string;
+  quantity_before: number;
+  quantity_change: number;
+  quantity_after: number;
+  reason_code: string;
+  notes?: string;
+  adjusted_by_name?: string;
+  created_at: string;
+}
+
+export const inventoryApi = {
+  list: (params?: {
+    q?: string;
+    category_id?: number | null;
+    page?: number;
+    per_page?: number;
+  }): Promise<InventoryListResponse> =>
+    api.get("/inventory", { params }).then((r) => r.data),
+
+  search: (q: string): Promise<InventoryItem[]> =>
+    api.get("/inventory/search", { params: { q } }).then((r) => r.data),
+
+  add: (data: Partial<InventoryItem>): Promise<InventoryItem> =>
+    api.post("/inventory", data).then((r) => r.data),
+
+  update: (id: number, data: Partial<InventoryItem>): Promise<InventoryItem> =>
+    api.put(`/inventory/${id}`, data).then((r) => r.data),
+
+  delete: (id: number): Promise<void> =>
+    api.delete(`/inventory/${id}`),
+
+  listCategories: (): Promise<Category[]> =>
+    api.get("/inventory/categories").then((r) => r.data),
+
+  createCategory: (data: Partial<Category>): Promise<Category> =>
+    api.post("/inventory/categories", data).then((r) => r.data),
+
+  updateCategory: (id: number, data: Partial<Category>): Promise<Category> =>
+    api.put(`/inventory/categories/${id}`, data).then((r) => r.data),
+
+  deleteCategory: (id: number) =>
+    api.delete(`/inventory/categories/${id}`).then((r) => r.data),
+
+  adjustStock: (
+    id: number,
+    data: { quantity_change: number; reason: string; notes?: string }
+  ): Promise<{ success: boolean; message: string; new_quantity: number }> =>
+    api.post(`/inventory/${id}/adjust`, data).then((r) => r.data),
+
+  listAdjustments: (item_id?: number): Promise<StockAdjustment[]> =>
+    api
+      .get("/inventory/adjustments", { params: item_id ? { item_id } : {} })
+      .then((r) => r.data),
+};

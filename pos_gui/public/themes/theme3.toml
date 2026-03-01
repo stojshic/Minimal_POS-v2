@@ -1,0 +1,21 @@
+# Warm Espresso Theme
+# Rich warm browns with cream accents
+
+[colors]
+background = "30 20% 8%"
+foreground = "35 30% 90%"
+primary = "16 80% 55%"
+primary_foreground = "30 20% 6%"
+card = "30 20% 12%"
+border = "30 15% 20%"
+accent = "16 80% 55%"
+success = "140 55% 42%"
+destructive = "0 65% 50%"
+
+[fonts]
+display = "DM Sans"
+mono = "IBM Plex Mono"
+
+[ui]
+radius = "1rem"
+touch_target = "56px"
