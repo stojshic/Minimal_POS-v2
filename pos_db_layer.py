@@ -251,6 +251,71 @@ class Database:
                 )
             """)
 
+            # Categories table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS categories (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    display_order INTEGER DEFAULT 0,
+                    is_active INTEGER DEFAULT 1,
+                    icon TEXT DEFAULT '',
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute("SELECT COUNT(*) FROM categories")
+            if cursor.fetchone()[0] == 0:
+                default_categories = [
+                    ("Bez kategorije", 0, "📦"),
+                    ("Hrana", 1, "🍔"),
+                    ("Piće", 2, "🥤"),
+                    ("Alkohol", 3, "🍷"),
+                    ("Kozmetika", 4, "💄"),
+                    ("Hemija", 5, "🧴"),
+                    ("Elektronika", 6, "💡"),
+                    ("Ostalo", 99, "🏷️"),
+                ]
+                cursor.executemany(
+                    "INSERT INTO categories (name, display_order, icon) VALUES (?, ?, ?)",
+                    default_categories,
+                )
+
+            # Stock adjustments table
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS stock_adjustments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    item_id INTEGER NOT NULL,
+                    item_name TEXT NOT NULL,
+                    adjustment_type TEXT NOT NULL,
+                    quantity_before REAL NOT NULL,
+                    quantity_change REAL NOT NULL,
+                    quantity_after REAL NOT NULL,
+                    reason_code TEXT NOT NULL,
+                    notes TEXT,
+                    adjusted_by INTEGER,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (item_id) REFERENCES inventory(id),
+                    FOREIGN KEY (adjusted_by) REFERENCES users(id)
+                )
+            """)
+
+            # Settings table (key-value store)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            cursor.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('receipt_counter', '1')")
+
+            # Migrations: add category_id and item_type to inventory
+            cursor.execute("PRAGMA table_info(inventory)")
+            inv_columns = [col[1] for col in cursor.fetchall()]
+            if 'category_id' not in inv_columns:
+                cursor.execute("ALTER TABLE inventory ADD COLUMN category_id INTEGER DEFAULT 1 REFERENCES categories(id)")
+            if 'item_type' not in inv_columns:
+                cursor.execute("ALTER TABLE inventory ADD COLUMN item_type TEXT DEFAULT 'other'")
+
             # Migration tracking table
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS _migrations (
@@ -722,11 +787,15 @@ class InventoryRepository:
             return dict(row) if row else None
     
     def search(self, search_term: str = "") -> List[Dict[str, Any]]:
-        """Search inventory by item name"""
+        """Search inventory by item name, including category info"""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT * FROM inventory WHERE item LIKE ? ORDER BY item",
+                """SELECT i.*, c.name as category_name, c.icon as category_icon
+                   FROM inventory i
+                   LEFT JOIN categories c ON i.category_id = c.id
+                   WHERE i.item LIKE ?
+                   ORDER BY i.item""",
                 (f"%{search_term}%",)
             )
             return [dict(row) for row in cursor.fetchall()]
@@ -747,14 +816,14 @@ class InventoryRepository:
         return self.search("")
     
     def add(self, item: str, price: float, quantity: float, barcode: Optional[str] = None,
-            vat_rate: float = 0.20) -> int:
+            vat_rate: float = 0.20, item_type: str = 'other', category_id: Optional[int] = 1) -> int:
         """Add new inventory item"""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                """INSERT INTO inventory (item, barcode, price, quantity, vat_rate)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (item, barcode, price, quantity, vat_rate)
+                """INSERT INTO inventory (item, barcode, price, quantity, vat_rate, item_type, category_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (item, barcode, price, quantity, vat_rate, item_type, category_id)
             )
             return cursor.lastrowid
     
@@ -799,7 +868,8 @@ class InventoryRepository:
             return cursor.rowcount > 0
 
     def update_item(self, item_id: int, name: str, barcode: Optional[str],
-                    price: float, quantity: float, vat_rate: float) -> bool:
+                    price: float, quantity: float, vat_rate: float,
+                    item_type: str = 'other', category_id: Optional[int] = 1) -> bool:
         """Update all fields of an inventory item"""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
@@ -810,11 +880,44 @@ class InventoryRepository:
                        price = ?,
                        quantity = ?,
                        vat_rate = ?,
+                       item_type = ?,
+                       category_id = ?,
                        updated_at = CURRENT_TIMESTAMP
                    WHERE id = ?""",
-                (name, barcode, price, quantity, vat_rate, item_id)
+                (name, barcode, price, quantity, vat_rate, item_type, category_id, item_id)
             )
             return cursor.rowcount > 0
+
+    def delete_item(self, item_id: int) -> bool:
+        """Permanently delete an inventory item"""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM inventory WHERE id = ?", (item_id,))
+            return cursor.rowcount > 0
+
+    def get_by_category(self, category_id: Optional[int] = None, search_term: str = "") -> List[Dict[str, Any]]:
+        """Get inventory items filtered by category and optional search term"""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            if category_id is None:
+                cursor.execute(
+                    """SELECT i.*, c.name as category_name, c.icon as category_icon
+                       FROM inventory i
+                       LEFT JOIN categories c ON i.category_id = c.id
+                       WHERE i.item LIKE ?
+                       ORDER BY i.item""",
+                    (f"%{search_term}%",)
+                )
+            else:
+                cursor.execute(
+                    """SELECT i.*, c.name as category_name, c.icon as category_icon
+                       FROM inventory i
+                       LEFT JOIN categories c ON i.category_id = c.id
+                       WHERE i.category_id = ? AND i.item LIKE ?
+                       ORDER BY i.item""",
+                    (category_id, f"%{search_term}%")
+                )
+            return [dict(row) for row in cursor.fetchall()]
 
 
 class SalesRepository:
@@ -1612,6 +1715,214 @@ class RefundRepository:
             )
             return [dict(row) for row in cursor.fetchall()]
 
+    def get_refunds_by_date(self, date: str) -> List[Dict[str, Any]]:
+        """Get all refunds for a date"""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT * FROM refunds
+                   WHERE DATE(created_at) = ?
+                   ORDER BY created_at DESC""",
+                (date,)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_recent_refunds(self, limit: int = 100) -> List[Dict[str, Any]]:
+        """Get recent refunds ordered by date"""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM refunds ORDER BY created_at DESC LIMIT ?",
+                (limit,)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_refunded_quantities_for_sale(self, sale_id: int) -> Dict[str, float]:
+        """Get total refunded quantity per item for a given sale."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT item, SUM(quantity) as total_refunded
+                   FROM refunds
+                   WHERE original_sale_id = ?
+                   GROUP BY item""",
+                (sale_id,)
+            )
+            return {row['item']: row['total_refunded'] for row in cursor.fetchall()}
+
+
+class SettingsRepository:
+    """Repository for system settings (key-value store)"""
+
+    def __init__(self, db: Database):
+        self.db = db
+
+    def get(self, key: str, default: str = None) -> Optional[str]:
+        """Get a setting value by key"""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT value FROM settings WHERE key = ?", (key,))
+            row = cursor.fetchone()
+            return row['value'] if row else default
+
+    def get_int(self, key: str, default: int = 0) -> int:
+        value = self.get(key)
+        return int(value) if value is not None else default
+
+    def set(self, key: str, value: str) -> bool:
+        """Set a setting value (insert or update)"""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO settings (key, value, updated_at)
+                   VALUES (?, ?, CURRENT_TIMESTAMP)
+                   ON CONFLICT(key) DO UPDATE SET value = ?, updated_at = CURRENT_TIMESTAMP""",
+                (key, value, value)
+            )
+            return cursor.rowcount > 0
+
+    def increment(self, key: str) -> int:
+        """Increment a numeric setting and return the new value"""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """UPDATE settings
+                   SET value = CAST(value AS INTEGER) + 1, updated_at = CURRENT_TIMESTAMP
+                   WHERE key = ?""",
+                (key,)
+            )
+            cursor.execute("SELECT value FROM settings WHERE key = ?", (key,))
+            row = cursor.fetchone()
+            return int(row['value']) if row else 0
+
+
+class StockAdjustmentRepository:
+    """Repository for stock adjustment operations"""
+
+    REASON_CODES = {
+        'count': 'Inventura',
+        'damage': 'Oštećenje',
+        'theft': 'Krađa',
+        'expired': 'Istekao rok',
+        'return_supplier': 'Povraćaj dobavljaču',
+        'correction': 'Korekcija greške',
+        'sample': 'Uzorak/Degustacija',
+        'internal_use': 'Interna upotreba',
+        'other': 'Ostalo',
+    }
+
+    def __init__(self, db: Database):
+        self.db = db
+
+    def record_adjustment(self, item_id: int, item_name: str, adjustment_type: str,
+                          quantity_before: float, quantity_change: float, quantity_after: float,
+                          reason_code: str, notes: str = "", adjusted_by: Optional[int] = None) -> int:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO stock_adjustments
+                   (item_id, item_name, adjustment_type, quantity_before,
+                    quantity_change, quantity_after, reason_code, notes, adjusted_by)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (item_id, item_name, adjustment_type, quantity_before,
+                 quantity_change, quantity_after, reason_code, notes, adjusted_by)
+            )
+            return cursor.lastrowid
+
+    def get_adjustments_by_item(self, item_id: int, limit: int = 50) -> List[Dict[str, Any]]:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT sa.*, u.full_name as adjusted_by_name
+                   FROM stock_adjustments sa
+                   LEFT JOIN users u ON sa.adjusted_by = u.id
+                   WHERE sa.item_id = ?
+                   ORDER BY sa.created_at DESC LIMIT ?""",
+                (item_id, limit)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_recent_adjustments(self, limit: int = 100) -> List[Dict[str, Any]]:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT sa.*, u.full_name as adjusted_by_name
+                   FROM stock_adjustments sa
+                   LEFT JOIN users u ON sa.adjusted_by = u.id
+                   ORDER BY sa.created_at DESC LIMIT ?""",
+                (limit,)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+
+class CategoryRepository:
+    """Repository for category management"""
+
+    def __init__(self, db: Database):
+        self.db = db
+
+    def get_all(self, include_inactive: bool = False) -> List[Dict[str, Any]]:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            if include_inactive:
+                cursor.execute("SELECT * FROM categories ORDER BY display_order, name")
+            else:
+                cursor.execute("SELECT * FROM categories WHERE is_active = 1 ORDER BY display_order, name")
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_by_id(self, category_id: int) -> Optional[Dict[str, Any]]:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM categories WHERE id = ?", (category_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_by_name(self, name: str) -> Optional[Dict[str, Any]]:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM categories WHERE name = ?", (name,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def create(self, name: str, display_order: int = 0, icon: str = "") -> int:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO categories (name, display_order, icon) VALUES (?, ?, ?)",
+                (name, display_order, icon)
+            )
+            return cursor.lastrowid
+
+    def update(self, category_id: int, name: str, display_order: int, icon: str) -> bool:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE categories SET name = ?, display_order = ?, icon = ? WHERE id = ?",
+                (name, display_order, icon, category_id)
+            )
+            return cursor.rowcount > 0
+
+    def set_active(self, category_id: int, is_active: bool) -> bool:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE categories SET is_active = ? WHERE id = ?",
+                (1 if is_active else 0, category_id)
+            )
+            return cursor.rowcount > 0
+
+    def delete(self, category_id: int) -> bool:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("UPDATE inventory SET category_id = 1 WHERE category_id = ?", (category_id,))
+            cursor.execute("DELETE FROM categories WHERE id = ?", (category_id,))
+            return cursor.rowcount > 0
+
+    def get_item_count(self, category_id: int) -> int:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT COUNT(*) FROM inventory WHERE category_id = ?", (category_id,))
+            return cursor.fetchone()[0]
 
 
 class CustomerRepository:

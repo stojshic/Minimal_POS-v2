@@ -1,0 +1,21 @@
+# Catppuccin Mocha
+# Soothing pastel theme for the high-spirited
+
+[colors]
+background = "240 21% 8%"
+foreground = "226 68% 88%"
+primary = "267 83% 80%"
+primary_foreground = "240 21% 10%"
+card = "240 21% 15%"
+border = "237 16% 23%"
+accent = "23 92% 75%"
+success = "115 54% 70%"
+destructive = "343 81% 65%"
+
+[fonts]
+display = "Inter"
+mono = "JetBrains Mono"
+
+[ui]
+radius = "0.75rem"
+touch_target = "56px"

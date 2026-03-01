@@ -1,0 +1,21 @@
+# Gruvbox Dark
+# Retro groove with warm earthy tones
+
+[colors]
+background = "20 7% 10%"
+foreground = "40 57% 81%"
+primary = "40 73% 49%"
+primary_foreground = "20 7% 10%"
+card = "20 7% 16%"
+border = "20 8% 28%"
+accent = "27 88% 45%"
+success = "104 22% 58%"
+destructive = "2 73% 49%"
+
+[fonts]
+display = "DM Sans"
+mono = "IBM Plex Mono"
+
+[ui]
+radius = "0.25rem"
+touch_target = "56px"

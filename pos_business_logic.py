@@ -442,13 +442,30 @@ class ReportService:
         recent_sales = self.sales.get_recent_sales(limit)
         total_revenue = sum(sale['total'] for sale in recent_sales)
         total_items_sold = sum(sale['quantity'] for sale in recent_sales)
-        
+
         return {
             "total_sales": len(recent_sales),
             "total_revenue": total_revenue,
             "total_items_sold": total_items_sold,
             "sales": recent_sales
         }
+
+    def top_sellers_report(self, days: int = 30, limit: int = 20) -> List[dict]:
+        """Get top selling items by revenue over the last N days."""
+        from datetime import datetime, timedelta
+        start_date = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+        all_sales = self.sales.get_recent_sales(10000)
+        item_stats: Dict[str, dict] = {}
+        for sale in all_sales:
+            sale_date = sale.get('sale_date') or sale.get('time') or sale.get('created_at') or ''
+            if sale_date and sale_date[:10] >= start_date:
+                name = sale['item']
+                if name not in item_stats:
+                    item_stats[name] = {'item': name, 'quantity_sold': 0, 'revenue': 0, 'transactions': 0}
+                item_stats[name]['quantity_sold'] += sale['quantity']
+                item_stats[name]['revenue'] += sale['total']
+                item_stats[name]['transactions'] += 1
+        return sorted(item_stats.values(), key=lambda x: x['revenue'], reverse=True)[:limit]
 
 
 class DailyReportService:
@@ -973,48 +990,84 @@ class UserService:
 
 class RefundService:
     """Service for handling refunds and returns"""
-    
-    def __init__(self, sales_repo, inventory_repo, refund_repo):
+
+    def __init__(self, sales_repo, inventory_repo, refund_repo, unified_sales_repo=None):
         self.sales = sales_repo
         self.inventory = inventory_repo
         self.refunds = refund_repo
-    
+        self.unified_sales = unified_sales_repo
+
+    def _restore_inventory(self, item_name: str, quantity: float) -> None:
+        inv_items = self.inventory.search(item_name)
+        if inv_items:
+            self.inventory.update_quantity(inv_items[0]['id'], quantity)
+
     def process_refund(
         self,
         sale_id: int,
-        item_name: str,
+        item_name: Optional[str],
         quantity: float,
         refund_method: str,
         reason: str = "",
-        user_id: Optional[int] = None
+        user_id: Optional[int] = None,
+        whole_receipt: bool = False,
     ) -> Tuple[bool, str]:
         """
-        Process a refund
-        
-        Args:
-            sale_id: Original sale ID
-            item_name: Item being returned
-            quantity: Quantity to refund
-            refund_method: 'cash' or 'card'
-            reason: Reason for return
-            user_id: User processing the refund
-            
-        Returns:
-            (success, message)
+        Process a refund for a single item or the entire receipt.
+
+        Validates quantity against (sold - already refunded) so items can never
+        be refunded more times than they were sold.
         """
-        # Find the original sale
-        # Note: We'll need to add a method to get sale by ID
-        # For now, we'll calculate refund amount based on item
-        
-        # Get item from inventory to find current price
-        items = self.inventory.search(item_name)
-        if not items:
-            return False, f"Artikal '{item_name}' nije pronađen"
-        
-        item = items[0]
-        refund_amount = item['price'] * quantity
-        
-        # Record the refund
+        if self.unified_sales is None:
+            return False, "Servis nije pravilno konfiguran (nedostaje unified_sales_repo)"
+
+        sale_data = self.unified_sales.get_sale_with_items(sale_id)
+        if not sale_data:
+            return False, f"Prodaja #{sale_id} nije pronađena"
+
+        sold_items = sale_data['items']
+        already_refunded = self.refunds.get_refunded_quantities_for_sale(sale_id)
+
+        if whole_receipt:
+            total_refund = 0.0
+            refunded_lines: List[str] = []
+            for sold_item in sold_items:
+                iname = sold_item['item']
+                remaining = sold_item['quantity'] - already_refunded.get(iname, 0.0)
+                if remaining <= 0:
+                    continue
+                price = sold_item['item_price']
+                amount = price * remaining
+                self.refunds.record_refund(
+                    original_sale_id=sale_id,
+                    item=iname,
+                    quantity=remaining,
+                    refund_amount=amount,
+                    refund_method=refund_method,
+                    reason=reason,
+                    processed_by=user_id,
+                )
+                self._restore_inventory(iname, remaining)
+                total_refund += amount
+                refunded_lines.append(f"{remaining}x {iname}")
+            if not refunded_lines:
+                return False, "Sve stavke su već refundirane"
+            return True, f"Povraćaj celog računa: {', '.join(refunded_lines)} = {total_refund:.2f} RSD"
+
+        # Single-item refund
+        if not item_name:
+            return False, "Naziv artikla je obavezan za delimičan povraćaj"
+        sold_item = next((i for i in sold_items if i['item'] == item_name), None)
+        if not sold_item:
+            return False, f"Artikal '{item_name}' nije prodat u prodaji #{sale_id}"
+        remaining = sold_item['quantity'] - already_refunded.get(item_name, 0.0)
+        if quantity > remaining:
+            return False, (
+                f"Nije moguće refundirati {quantity}x '{item_name}'. "
+                f"Dostupno za povraćaj: {remaining}"
+            )
+        price = sold_item['item_price']
+        refund_amount = price * quantity
         self.refunds.record_refund(
             original_sale_id=sale_id,
             item=item_name,
@@ -1022,10 +1075,112 @@ class RefundService:
             refund_amount=refund_amount,
             refund_method=refund_method,
             reason=reason,
-            processed_by=user_id
+            processed_by=user_id,
         )
-        
-        # Return items to inventory
-        self.inventory.update_quantity(item['id'], quantity)
-        
+        self._restore_inventory(item_name, quantity)
         return True, f"Povraćaj: {quantity}x {item_name} = {refund_amount:.2f} RSD"
+
+
+class StockAdjustmentService:
+    """Service for stock adjustments with audit trail"""
+
+    def __init__(self, inventory_repo, adjustment_repo):
+        self.inventory = inventory_repo
+        self.adjustments = adjustment_repo
+
+    def adjust_stock(self, item_id: int, new_quantity: float, reason_code: str,
+                     notes: str = "", user_id: Optional[int] = None) -> Tuple[bool, str]:
+        item = self.inventory.get_by_id(item_id)
+        if not item:
+            return False, "Artikal nije pronađen"
+        old_quantity = item['quantity']
+        quantity_change = new_quantity - old_quantity
+        if quantity_change == 0:
+            return False, "Količina je ista, nema promene"
+        adjustment_type = "increase" if quantity_change > 0 else "decrease"
+        with self.inventory.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE inventory SET quantity = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (new_quantity, item_id)
+            )
+        self.adjustments.record_adjustment(
+            item_id=item_id,
+            item_name=item['item'],
+            adjustment_type=adjustment_type,
+            quantity_before=old_quantity,
+            quantity_change=quantity_change,
+            quantity_after=new_quantity,
+            reason_code=reason_code,
+            notes=notes,
+            adjusted_by=user_id,
+        )
+        reason_label = self.adjustments.REASON_CODES.get(reason_code, reason_code)
+        return True, f"Korekcija: {item['item']} {old_quantity} → {new_quantity} ({reason_label})"
+
+    def get_adjustment_history(self, item_id: int = None, limit: int = 100) -> List[dict]:
+        if item_id:
+            return self.adjustments.get_adjustments_by_item(item_id, limit)
+        return self.adjustments.get_recent_adjustments(limit)
+
+    def get_reason_codes(self) -> dict:
+        return self.adjustments.REASON_CODES
+
+
+class CategoryService:
+    """Service for managing item categories"""
+
+    def __init__(self, category_repo, inventory_repo):
+        self.categories = category_repo
+        self.inventory = inventory_repo
+
+    def get_all_categories(self, include_inactive: bool = False) -> List[dict]:
+        return self.categories.get_all(include_inactive)
+
+    def get_category(self, category_id: int) -> Optional[dict]:
+        return self.categories.get_by_id(category_id)
+
+    def create_category(self, name: str, display_order: int = 0, icon: str = "") -> Tuple[bool, str, Optional[int]]:
+        if not name or not name.strip():
+            return False, "Naziv kategorije je obavezan!", None
+        existing = self.categories.get_by_name(name.strip())
+        if existing:
+            return False, f"Kategorija '{name}' već postoji!", None
+        try:
+            category_id = self.categories.create(name.strip(), display_order, icon)
+            return True, f"Kategorija '{name}' kreirana", category_id
+        except Exception as e:
+            return False, f"Greška: {str(e)}", None
+
+    def update_category(self, category_id: int, name: str, display_order: int, icon: str) -> Tuple[bool, str]:
+        if not name or not name.strip():
+            return False, "Naziv kategorije je obavezan!"
+        existing = self.categories.get_by_name(name.strip())
+        if existing and existing['id'] != category_id:
+            return False, f"Kategorija '{name}' već postoji!"
+        try:
+            success = self.categories.update(category_id, name.strip(), display_order, icon)
+            return (True, f"Kategorija '{name}' ažurirana") if success else (False, "Greška pri ažuriranju")
+        except Exception as e:
+            return False, f"Greška: {str(e)}"
+
+    def delete_category(self, category_id: int) -> Tuple[bool, str]:
+        if category_id == 1:
+            return False, "Ne možete obrisati kategoriju 'Bez kategorije'!"
+        category = self.categories.get_by_id(category_id)
+        if not category:
+            return False, "Kategorija nije pronađena!"
+        item_count = self.categories.get_item_count(category_id)
+        try:
+            success = self.categories.delete(category_id)
+            if success:
+                msg = f"Kategorija '{category['name']}' obrisana"
+                if item_count > 0:
+                    msg += f" ({item_count} artikala prebačeno u 'Bez kategorije')"
+                return True, msg
+            return False, "Greška pri brisanju kategorije"
+        except Exception as e:
+            return False, f"Greška: {str(e)}"
+
+    def get_items_by_category(self, category_id: Optional[int] = None, search: str = "") -> List[dict]:
+        return self.inventory.get_by_category(category_id, search)

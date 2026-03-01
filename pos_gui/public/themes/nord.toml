@@ -1,0 +1,21 @@
+# Nord
+# Arctic, north-bluish clean and elegant theme
+
+[colors]
+background = "220 17% 12%"
+foreground = "220 27% 88%"
+primary = "213 32% 52%"
+primary_foreground = "220 17% 12%"
+card = "220 17% 21%"
+border = "218 17% 27%"
+accent = "193 43% 68%"
+success = "92 28% 65%"
+destructive = "354 35% 57%"
+
+[fonts]
+display = "Inter"
+mono = "JetBrains Mono"
+
+[ui]
+radius = "0.5rem"
+touch_target = "56px"

@@ -1,0 +1,443 @@
+import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { motion } from "framer-motion";
+import { TrendingUp, DollarSign, ShoppingBag, BarChart3, Calendar, RefreshCw, Clock, Wallet } from "lucide-react";
+import { reportsApi } from "@/api/reports";
+
+const today = () => new Date().toISOString().slice(0, 10);
+const thisYear = new Date().getFullYear();
+const thisMonth = new Date().getMonth() + 1;
+
+const MONTHS = ["јануар","фебруар","март","април","мај","јун","јул","август","септембар","октобар","новембар","децембар"];
+
+function fmt(n: number) {
+  return (n || 0).toLocaleString("sr-RS", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function StatCard({ label, value, icon: Icon }: { label: string; value: string; icon: any }) {
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 20 }}
+      animate={{ opacity: 1, y: 0 }}
+      className="rounded-xl border border-border bg-card p-5 shadow-card"
+    >
+      <div className="flex items-center justify-between mb-3">
+        <div className="rounded-lg bg-primary/10 p-2.5">
+          <Icon className="h-5 w-5 text-primary" />
+        </div>
+        <TrendingUp className="h-4 w-4 text-success" />
+      </div>
+      <p className="text-xs text-muted-foreground mb-1">{label}</p>
+      <p className="font-mono text-xl font-bold text-foreground">{value}</p>
+    </motion.div>
+  );
+}
+
+function TopItems({ items }: { items: any[] }) {
+  const max = Math.max(...items.map((p) => p.revenue || p.total_revenue || 0), 1);
+  return (
+    <div className="rounded-xl border border-border bg-card p-5 shadow-card">
+      <div className="flex items-center gap-2 mb-4">
+        <Calendar className="h-4 w-4 text-primary" />
+        <h3 className="font-semibold text-foreground">Најпродаванији артикли</h3>
+      </div>
+      <div className="space-y-3">
+        {items.slice(0, 10).map((item, idx) => {
+          const rev = item.revenue || item.total_revenue || 0;
+          return (
+            <motion.div
+              key={idx}
+              initial={{ opacity: 0, x: -20 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ delay: idx * 0.05 }}
+              className="flex items-center gap-4"
+            >
+              <span className="w-6 text-sm text-muted-foreground font-mono text-right">{idx + 1}.</span>
+              <div className="flex-1">
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-sm font-medium text-foreground">{item.name || item.item}</span>
+                  <span className="text-sm font-mono text-primary font-medium">{fmt(rev)} РСД</span>
+                </div>
+                <div className="h-2 rounded-full bg-secondary overflow-hidden">
+                  <motion.div
+                    initial={{ width: 0 }}
+                    animate={{ width: `${(rev / max) * 100}%` }}
+                    transition={{ duration: 0.6, delay: idx * 0.1 }}
+                    className="h-full rounded-full gradient-primary"
+                  />
+                </div>
+                <span className="text-xs text-muted-foreground">{item.quantity || item.total_quantity || 0} ком</span>
+              </div>
+            </motion.div>
+          );
+        })}
+        {items.length === 0 && <p className="text-muted-foreground text-sm text-center py-6">Нема података</p>}
+      </div>
+    </div>
+  );
+}
+
+function VatBreakdown({ vat_breakdown }: { vat_breakdown: Record<string, { base: number; vat: number; total: number }> }) {
+  const entries = Object.entries(vat_breakdown || {});
+  if (entries.length === 0) return null;
+  return (
+    <div className="rounded-xl border border-border bg-card p-5 shadow-card">
+      <h3 className="font-semibold text-foreground mb-4">ПДВ разбивка</h3>
+      <div className="overflow-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr>
+              <th className="text-left pb-2 text-xs font-medium text-muted-foreground">Стопа</th>
+              <th className="text-right pb-2 text-xs font-medium text-muted-foreground">Основица</th>
+              <th className="text-right pb-2 text-xs font-medium text-muted-foreground">ПДВ</th>
+              <th className="text-right pb-2 text-xs font-medium text-muted-foreground">Укупно</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {entries.map(([rate, vals]) => (
+              <tr key={rate}>
+                <td className="py-2 font-mono text-foreground">{(parseFloat(rate) * 100).toFixed(0)}%</td>
+                <td className="py-2 text-right font-mono text-muted-foreground">{fmt(vals.base)} РСД</td>
+                <td className="py-2 text-right font-mono text-primary">{fmt(vals.vat)} РСД</td>
+                <td className="py-2 text-right font-mono font-medium text-foreground">{fmt(vals.total)} РСД</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function HourlySales({ hourly_sales }: { hourly_sales: [string, { transactions: number; revenue: number }][] }) {
+  if (!hourly_sales || hourly_sales.length === 0) return null;
+  const maxRev = Math.max(...hourly_sales.map(([, v]) => v.revenue), 1);
+  return (
+    <div className="rounded-xl border border-border bg-card p-5 shadow-card">
+      <div className="flex items-center gap-2 mb-4">
+        <Clock className="h-4 w-4 text-primary" />
+        <h3 className="font-semibold text-foreground">Продаја по сатима</h3>
+      </div>
+      <div className="flex items-end gap-1.5 h-28">
+        {hourly_sales.map(([hour, data]) => (
+          <div key={hour} className="flex-1 flex flex-col items-center gap-1 group">
+            <div className="w-full flex flex-col justify-end h-20 relative">
+              <div
+                className="w-full rounded-t gradient-primary opacity-80 group-hover:opacity-100 transition-opacity"
+                style={{ height: `${(data.revenue / maxRev) * 100}%`, minHeight: 2 }}
+                title={`${data.transactions} трансакција, ${fmt(data.revenue)} РСД`}
+              />
+            </div>
+            <span className="text-[10px] text-muted-foreground font-mono">{hour}h</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function RefundSummary({ refunds, total_refunds, refund_count }: { refunds: any[]; total_refunds: number; refund_count: number }) {
+  if (refund_count === 0 && refunds?.length === 0) return null;
+  return (
+    <div className="rounded-xl border border-border bg-card p-5 shadow-card">
+      <div className="flex items-center gap-2 mb-3">
+        <RefreshCw className="h-4 w-4 text-destructive" />
+        <h3 className="font-semibold text-foreground">Повраћаји</h3>
+        <span className="ml-auto font-mono font-bold text-destructive">{fmt(total_refunds)} РСД</span>
+      </div>
+      <p className="text-sm text-muted-foreground mb-3">{refund_count} повраћаја</p>
+      {refunds && refunds.length > 0 && (
+        <div className="space-y-1 max-h-32 overflow-auto">
+          {refunds.map((r: any, idx: number) => (
+            <div key={idx} className="flex items-center justify-between text-sm">
+              <span className="text-foreground truncate">{r.item_name || r.item}</span>
+              <span className="font-mono text-destructive ml-4 shrink-0">-{fmt(r.refund_amount)} РСД</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DailyTotalsTable({ daily_totals }: { daily_totals: any[] }) {
+  if (!daily_totals || daily_totals.length === 0) return null;
+  return (
+    <div className="rounded-xl border border-border bg-card p-5 shadow-card">
+      <h3 className="font-semibold text-foreground mb-4">Дневни промет</h3>
+      <div className="overflow-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr>
+              <th className="text-left pb-2 text-xs font-medium text-muted-foreground">Датум</th>
+              <th className="text-right pb-2 text-xs font-medium text-muted-foreground hidden sm:table-cell">Трансакције</th>
+              <th className="text-right pb-2 text-xs font-medium text-muted-foreground hidden md:table-cell">Готовина</th>
+              <th className="text-right pb-2 text-xs font-medium text-muted-foreground hidden md:table-cell">Картица</th>
+              <th className="text-right pb-2 text-xs font-medium text-muted-foreground">Промет</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {daily_totals.map((row: any, idx: number) => (
+              <tr key={idx}>
+                <td className="py-2 font-mono text-foreground text-xs">{row.date}</td>
+                <td className="py-2 text-right text-muted-foreground hidden sm:table-cell">{row.transaction_count ?? row.transactions ?? 0}</td>
+                <td className="py-2 text-right font-mono text-muted-foreground hidden md:table-cell">{fmt(row.cash)} РСД</td>
+                <td className="py-2 text-right font-mono text-muted-foreground hidden md:table-cell">{fmt(row.card)} РСД</td>
+                <td className="py-2 text-right font-mono font-medium text-primary">{fmt(row.total_revenue ?? row.revenue)} РСД</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function CashReconciliationTab() {
+  const [date, setDate] = useState(today());
+  const [actualCash, setActualCash] = useState("");
+
+  const { data, isLoading, refetch } = useQuery({
+    queryKey: ["cash-reconciliation", date, actualCash],
+    queryFn: () => reportsApi.cashReconciliation(date, parseFloat(actualCash) || 0),
+  });
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-3 flex-wrap">
+        <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
+          className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary" />
+        <input
+          type="number" step="0.01" value={actualCash}
+          onChange={(e) => setActualCash(e.target.value)}
+          placeholder="Стварна готовина у кеш-клади (опц.)"
+          className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary w-60"
+        />
+        <button onClick={() => refetch()}
+          className="rounded-lg gradient-primary px-4 py-2 text-sm font-medium text-primary-foreground">
+          Освежи
+        </button>
+      </div>
+
+      {isLoading && <p className="text-muted-foreground text-sm">Учитавање...</p>}
+
+      {data && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          <div className="rounded-xl border border-border bg-card p-5">
+            <p className="text-xs text-muted-foreground mb-1">Очекивана готовина</p>
+            <p className="font-mono text-xl font-bold text-foreground">{fmt(data.expected_cash)} РСД</p>
+          </div>
+          <div className="rounded-xl border border-border bg-card p-5">
+            <p className="text-xs text-muted-foreground mb-1">Кусур (укупно дат)</p>
+            <p className="font-mono text-xl font-bold text-foreground">{fmt(data.total_change_given)} РСД</p>
+          </div>
+          <div className="rounded-xl border border-border bg-card p-5">
+            <p className="text-xs text-muted-foreground mb-1">Трансакција</p>
+            <p className="font-mono text-xl font-bold text-foreground">{data.sales_count ?? 0}</p>
+          </div>
+          <div className="rounded-xl border border-border bg-card p-5">
+            <p className="text-xs text-muted-foreground mb-1">Повраћаји</p>
+            <p className="font-mono text-xl font-bold text-destructive">{fmt(data.refunds_cash)} РСД</p>
+          </div>
+          {actualCash && (
+            <>
+              <div className="rounded-xl border border-border bg-card p-5">
+                <p className="text-xs text-muted-foreground mb-1">Стварна готовина</p>
+                <p className="font-mono text-xl font-bold text-foreground">{fmt(data.actual_cash)} РСД</p>
+              </div>
+              <div className={`rounded-xl border p-5 ${data.is_balanced ? "border-success bg-success/10" : "border-destructive bg-destructive/10"}`}>
+                <p className="text-xs text-muted-foreground mb-1">Разлика</p>
+                <p className={`font-mono text-xl font-bold ${data.is_balanced ? "text-success" : "text-destructive"}`}>
+                  {data.difference >= 0 ? "+" : ""}{fmt(data.difference)} РСД
+                </p>
+                <p className="text-xs mt-1 font-medium">{data.is_balanced ? "✓ Балансирано" : "✗ Неусклађено"}</p>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+type Tab = "daily" | "weekly" | "monthly" | "top" | "cash";
+const TABS: { id: Tab; label: string }[] = [
+  { id: "daily", label: "Данас" },
+  { id: "weekly", label: "Недеља" },
+  { id: "monthly", label: "Месец" },
+  { id: "top", label: "Топ артикли" },
+  { id: "cash", label: "Каса" },
+];
+
+function normalizeReport(d: any) {
+  if (!d?.has_sales) return null;
+  return {
+    total_revenue: d.summary?.total_revenue ?? 0,
+    transaction_count: d.summary?.total_transactions ?? 0,
+    cash_total: d.payments?.cash ?? 0,
+    card_total: d.payments?.card ?? 0,
+    avg_transaction: d.summary?.avg_transaction ?? 0,
+    avg_daily_revenue: d.summary?.avg_daily_revenue ?? 0,
+    days_with_sales: d.summary?.days_with_sales ?? 0,
+    total_refunds: d.summary?.total_refunds ?? 0,
+    refund_count: d.summary?.refund_count ?? 0,
+    top_items: (d.top_items ?? []).map(([name, stats]: [string, any]) => ({
+      name, quantity: stats.quantity ?? 0, revenue: stats.revenue ?? 0,
+    })),
+    vat_breakdown: d.vat_breakdown ?? {},
+    hourly_sales: d.hourly_sales ?? [],
+    daily_totals: d.daily_totals ?? [],
+    refunds: d.refunds ?? [],
+  };
+}
+
+const ReportsPage = () => {
+  const [tab, setTab] = useState<Tab>("daily");
+  const [date, setDate] = useState(today());
+  const [year, setYear] = useState(thisYear);
+  const [week, setWeek] = useState(1);
+  const [month, setMonth] = useState(thisMonth);
+  const [topDays, setTopDays] = useState(30);
+
+  const { data: daily, isLoading: l1 } = useQuery({
+    queryKey: ["report-daily", date],
+    queryFn: () => reportsApi.daily(date),
+    select: normalizeReport,
+    enabled: tab === "daily",
+  });
+  const { data: weekly, isLoading: l2 } = useQuery({
+    queryKey: ["report-weekly", year, week],
+    queryFn: () => reportsApi.weekly(year, week),
+    select: normalizeReport,
+    enabled: tab === "weekly",
+  });
+  const { data: monthly, isLoading: l3 } = useQuery({
+    queryKey: ["report-monthly", year, month],
+    queryFn: () => reportsApi.monthly(year, month),
+    select: normalizeReport,
+    enabled: tab === "monthly",
+  });
+  const { data: topRaw, isLoading: l4 } = useQuery({
+    queryKey: ["report-top", topDays],
+    queryFn: () => reportsApi.topSellers(topDays, 20),
+    enabled: tab === "top",
+  });
+
+  const data = tab === "daily" ? daily : tab === "weekly" ? weekly : tab === "monthly" ? monthly : null;
+  const loading = l1 || l2 || l3 || l4;
+  const topItems = Array.isArray(topRaw) ? topRaw : topRaw?.items ?? [];
+  const isPeriod = tab === "weekly" || tab === "monthly";
+
+  return (
+    <div className="flex flex-col h-[calc(100vh-48px)] overflow-auto p-4 lg:p-6 gap-6">
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-foreground font-display">Извештаји</h1>
+          <p className="text-sm text-muted-foreground">Преглед продаје и статистика</p>
+        </div>
+        <div className="flex items-center gap-1 rounded-lg bg-card border border-border p-1 flex-wrap">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id)}
+              className={`rounded-md px-3 py-2 text-sm font-medium transition-all touch-target ${
+                tab === t.id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground hover:bg-muted"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Date controls */}
+      {tab !== "cash" && (
+        <div className="flex items-center gap-3 flex-wrap">
+          {tab === "daily" && (
+            <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
+              className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary" />
+          )}
+          {tab === "weekly" && (<>
+            <input type="number" value={year} onChange={(e) => setYear(+e.target.value)} min={2020} max={2030}
+              className="w-24 rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary" />
+            <span className="text-sm text-muted-foreground">Нед.</span>
+            <input type="number" value={week} onChange={(e) => setWeek(+e.target.value)} min={1} max={53}
+              className="w-16 rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary" />
+          </>)}
+          {tab === "monthly" && (<>
+            <input type="number" value={year} onChange={(e) => setYear(+e.target.value)} min={2020} max={2030}
+              className="w-24 rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary" />
+            <select value={month} onChange={(e) => setMonth(+e.target.value)}
+              className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary">
+              {MONTHS.map((m, i) => <option key={i+1} value={i+1}>{m}</option>)}
+            </select>
+          </>)}
+          {tab === "top" && (
+            <div className="flex gap-2">
+              {[7,30,90,365].map((d) => (
+                <button key={d} onClick={() => setTopDays(d)}
+                  className={`rounded-lg px-4 py-2 text-sm font-medium transition-all ${
+                    topDays === d ? "bg-primary text-primary-foreground" : "bg-card border border-border text-muted-foreground hover:text-foreground"
+                  }`}>
+                  {d}д
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {loading && <p className="text-muted-foreground">Учитавање...</p>}
+
+      {/* Cash reconciliation tab */}
+      {tab === "cash" && <CashReconciliationTab />}
+
+      {/* Summary cards */}
+      {data && (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <StatCard label="Промет" value={`${fmt(data.total_revenue)} РСД`} icon={DollarSign} />
+            <StatCard label="Трансакције" value={String(data.transaction_count ?? 0)} icon={ShoppingBag} />
+            <StatCard label="Готовина / Картица"
+              value={`${fmt(data.cash_total)} / ${fmt(data.card_total)}`} icon={BarChart3} />
+            {isPeriod && data.avg_daily_revenue > 0 && (
+              <StatCard label={`Просечан дневни промет (${data.days_with_sales} дана)`}
+                value={`${fmt(data.avg_daily_revenue)} РСД`} icon={Wallet} />
+            )}
+            {!isPeriod && data.avg_transaction > 0 && (
+              <StatCard label="Просечна трансакција" value={`${fmt(data.avg_transaction)} РСД`} icon={Wallet} />
+            )}
+          </div>
+
+          {/* VAT breakdown */}
+          {Object.keys(data.vat_breakdown).length > 0 && (
+            <VatBreakdown vat_breakdown={data.vat_breakdown} />
+          )}
+
+          {/* Hourly sales (daily only) */}
+          {tab === "daily" && data.hourly_sales.length > 0 && (
+            <HourlySales hourly_sales={data.hourly_sales} />
+          )}
+
+          {/* Refunds */}
+          {data.refund_count > 0 && (
+            <RefundSummary refunds={data.refunds} total_refunds={data.total_refunds} refund_count={data.refund_count} />
+          )}
+
+          {/* Daily totals table for period reports */}
+          {isPeriod && data.daily_totals.length > 0 && (
+            <DailyTotalsTable daily_totals={data.daily_totals} />
+          )}
+
+          {/* Top items */}
+          {data.top_items.length > 0 && <TopItems items={data.top_items} />}
+        </>
+      )}
+
+      {/* Top sellers tab */}
+      {tab === "top" && !l4 && <TopItems items={topItems} />}
+    </div>
+  );
+};
+
+export default ReportsPage;

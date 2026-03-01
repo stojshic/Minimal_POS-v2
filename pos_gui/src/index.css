@@ -1,0 +1,108 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
+
+@layer base {
+  :root {
+    --background: 220 14% 10%;
+    --foreground: 40 20% 95%;
+
+    --card: 220 14% 13%;
+    --card-foreground: 40 20% 95%;
+
+    --popover: 220 14% 15%;
+    --popover-foreground: 40 20% 95%;
+
+    --primary: 36 95% 54%;
+    --primary-foreground: 220 14% 8%;
+
+    --secondary: 220 14% 18%;
+    --secondary-foreground: 40 20% 85%;
+
+    --muted: 220 14% 16%;
+    --muted-foreground: 220 10% 55%;
+
+    --accent: 36 95% 54%;
+    --accent-foreground: 220 14% 8%;
+
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
+
+    --success: 142 71% 45%;
+    --success-foreground: 0 0% 100%;
+
+    --border: 220 14% 20%;
+    --input: 220 14% 20%;
+    --ring: 36 95% 54%;
+
+    --radius: 0.75rem;
+
+    --sidebar-background: 220 14% 8%;
+    --sidebar-foreground: 40 20% 85%;
+    --sidebar-primary: 36 95% 54%;
+    --sidebar-primary-foreground: 220 14% 8%;
+    --sidebar-accent: 220 14% 14%;
+    --sidebar-accent-foreground: 40 20% 95%;
+    --sidebar-border: 220 14% 16%;
+    --sidebar-ring: 36 95% 54%;
+
+    --font-display: 'Space Grotesk', sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+
+    --shadow-glow: 0 0 20px hsl(36 95% 54% / 0.15);
+    --shadow-card: 0 4px 24px hsl(220 14% 4% / 0.5);
+    --gradient-primary: linear-gradient(135deg, hsl(36 95% 54%), hsl(28 90% 48%));
+    --gradient-surface: linear-gradient(180deg, hsl(220 14% 14%), hsl(220 14% 10%));
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground;
+    font-family: var(--font-display);
+    -webkit-tap-highlight-color: transparent;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Touch-friendly scrollbar */
+  ::-webkit-scrollbar {
+    width: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: hsl(var(--background));
+  }
+  ::-webkit-scrollbar-thumb {
+    background: hsl(var(--muted-foreground) / 0.3);
+    border-radius: 3px;
+  }
+}
+
+@layer utilities {
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+  .font-display {
+    font-family: var(--font-display);
+  }
+  .touch-target {
+    @apply min-h-[56px] min-w-[56px];
+  }
+  .glow-primary {
+    box-shadow: var(--shadow-glow);
+  }
+  .shadow-card {
+    box-shadow: var(--shadow-card);
+  }
+  .gradient-primary {
+    background: var(--gradient-primary);
+  }
+  .gradient-surface {
+    background: var(--gradient-surface);
+  }
+}
