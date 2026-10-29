@@ -2,6 +2,7 @@ import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, CreditCard, Banknote, ArrowLeftRight, Check, Printer } from "lucide-react";
 import { Payment } from "@/api/sales";
+import { getQuickAmounts } from "@/pages/SettingsPage";
 
 interface PaymentDialogProps {
   open: boolean;
@@ -19,16 +20,18 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
   const [confirmed, setConfirmed] = useState(false);
   const [loading, setLoading] = useState(false);
 
+  const cashEmpty = cashAmount.trim() === "";
   const cashValue = parseFloat(cashAmount) || 0;
   const cardValue = parseFloat(cardAmount) || 0;
-  const change = method === "cash" ? Math.max(0, cashValue - total) : 0;
+  const change = method === "cash" ? Math.max(0, (cashEmpty ? total : cashValue) - total) : 0;
   const comboValid = method !== "combo" || cashValue + cardValue >= total;
-  const quickAmounts = [500, 1000, 2000, 5000];
+  const quickAmounts = getQuickAmounts();
 
   async function handleConfirm() {
     let payment: Payment;
     if (method === "cash") {
-      payment = { payment_type: "cash", cash_amount: total, amount_tendered: cashValue || total, change_given: change };
+      const tendered = cashEmpty ? total : cashValue;
+      payment = { payment_type: "cash", cash_amount: total, amount_tendered: tendered, change_given: Math.max(0, tendered - total) };
     } else if (method === "card") {
       payment = { payment_type: "card", card_amount: total };
     } else {
@@ -147,19 +150,33 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
                         autoFocus
                         className="w-full touch-target rounded-lg border border-border bg-secondary px-4 py-3 font-mono text-xl text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary transition-all"
                       />
-                      {method === "cash" && (
-                        <div className="flex gap-2 mt-2">
-                          {quickAmounts.map((amt) => (
-                            <button
-                              key={amt}
-                              onClick={() => setCashAmount((prev) => String((parseFloat(prev) || 0) + amt))}
-                              className="flex-1 rounded-md bg-muted py-2 text-sm font-mono text-foreground hover:bg-primary hover:text-primary-foreground transition-colors touch-target"
-                            >
-                              {amt.toLocaleString("sr-RS")}
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                      {method === "cash" && quickAmounts.length > 0 && (() => {
+                        const n = quickAmounts.length;
+                        const row1Count = n > 4 ? Math.ceil(n / 2) : n;
+                        const row1 = quickAmounts.slice(0, row1Count);
+                        const row2 = quickAmounts.slice(row1Count);
+                        const btnClass = "flex-1 rounded-md bg-muted py-2 text-sm font-mono text-foreground hover:bg-primary hover:text-primary-foreground transition-colors touch-target";
+                        return (
+                          <div className="flex flex-col gap-2 mt-2">
+                            <div className="flex gap-2">
+                              {row1.map((amt) => (
+                                <button key={amt} onClick={() => setCashAmount(String(amt))} className={btnClass}>
+                                  {amt.toLocaleString("sr-RS")}
+                                </button>
+                              ))}
+                            </div>
+                            {row2.length > 0 && (
+                              <div className="flex gap-2">
+                                {row2.map((amt) => (
+                                  <button key={amt} onClick={() => setCashAmount(String(amt))} className={btnClass}>
+                                    {amt.toLocaleString("sr-RS")}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
 
@@ -193,7 +210,7 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
                 <div className="px-6 pb-6">
                   <button
                     onClick={handleConfirm}
-                    disabled={loading || (method === "cash" && cashValue < total) || (method === "combo" && !comboValid)}
+                    disabled={loading || (method === "cash" && !cashEmpty && cashValue < total) || (method === "combo" && !comboValid)}
                     className="w-full touch-target rounded-lg gradient-primary py-4 text-base font-bold text-primary-foreground transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-30 disabled:cursor-not-allowed glow-primary"
                   >
                     {loading ? "Обрада..." : "Потврди плаћање"}

@@ -39,6 +39,7 @@ data.db
 # Generated files
 invoices/
 *.pdf
+exports/
 
 # Markdown files (internal docs, checklists, analysis)
 *.md

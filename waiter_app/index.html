@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="sr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="theme-color" content="#2563eb">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <title>Konobar</title>
+    <link rel="manifest" href="manifest.json">
+    <link rel="apple-touch-icon" href="icons/icon-192.svg">
+    <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+    <!-- Login Screen -->
+    <div id="login-screen" class="screen active">
+        <div class="login-container">
+            <h1>Konobar</h1>
+            <form id="login-form">
+                <div class="form-group">
+                    <label for="username">Korisnik</label>
+                    <input type="text" id="username" name="username" autocomplete="username" required>
+                </div>
+                <div class="form-group">
+                    <label for="password">Lozinka</label>
+                    <input type="password" id="password" name="password" autocomplete="current-password" required>
+                </div>
+                <div class="form-group checkbox">
+                    <input type="checkbox" id="remember" name="remember">
+                    <label for="remember">Zapamti me</label>
+                </div>
+                <button type="submit" class="btn btn-primary btn-block">Prijava</button>
+                <p id="login-error" class="error-message"></p>
+            </form>
+        </div>
+    </div>
+
+    <!-- Tables Screen -->
+    <div id="tables-screen" class="screen">
+        <header class="app-header">
+            <h1>Stolovi</h1>
+            <button id="logout-btn" class="btn btn-small">Odjava</button>
+        </header>
+        <div id="tables-grid" class="tables-grid">
+            <!-- Tables will be rendered here -->
+        </div>
+    </div>
+
+    <!-- Order Screen -->
+    <div id="order-screen" class="screen">
+        <header class="app-header">
+            <button id="back-to-tables" class="btn btn-small">Nazad</button>
+            <h1 id="table-name">Sto 1</h1>
+            <span id="table-total" class="total">0 RSD</span>
+        </header>
+
+        <!-- Categories tabs -->
+        <div id="categories-tabs" class="categories-tabs">
+            <!-- Category buttons rendered here -->
+        </div>
+
+        <!-- Menu items -->
+        <div id="menu-items" class="menu-items">
+            <!-- Items rendered here -->
+        </div>
+
+        <!-- Current order -->
+        <div id="current-order" class="current-order">
+            <div class="order-header">
+                <span>Porudzbina</span>
+                <span id="order-total">0 RSD</span>
+            </div>
+            <div id="order-items" class="order-items">
+                <!-- Order items rendered here -->
+            </div>
+            <div class="order-actions">
+                <button id="send-to-kitchen-btn" class="btn btn-success btn-block">Posalji u kuhinju</button>
+                <button id="close-table-btn" class="btn btn-warning btn-block">Zatvori sto</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Notes Modal -->
+    <div id="notes-modal" class="modal">
+        <div class="modal-content">
+            <h3>Dodaj napomenu</h3>
+            <input type="text" id="item-notes" placeholder="npr. bez luka, extra sir...">
+            <div class="modal-actions">
+                <button id="notes-cancel" class="btn">Odustani</button>
+                <button id="notes-confirm" class="btn btn-primary">Dodaj</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Payment Modal -->
+    <div id="payment-modal" class="modal">
+        <div class="modal-content">
+            <h3>Nacin placanja</h3>
+            <p id="payment-total" class="payment-total">Ukupno: 0 RSD</p>
+            <div class="payment-buttons">
+                <button id="pay-cash" class="btn btn-large">Gotovina</button>
+                <button id="pay-card" class="btn btn-large">Kartica</button>
+            </div>
+            <button id="payment-cancel" class="btn btn-block">Odustani</button>
+        </div>
+    </div>
+
+    <!-- Toast notifications -->
+    <div id="toast" class="toast"></div>
+
+    <!-- Loading overlay -->
+    <div id="loading" class="loading-overlay">
+        <div class="spinner"></div>
+    </div>
+
+    <script src="js/api.js"></script>
+    <script src="js/app.js"></script>
+</body>
+</html>

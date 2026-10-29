@@ -6,6 +6,7 @@ Shares the same SQLite database and all business-logic services as the TUI.
 Port 8000 is reserved for the Waiter API (api_server.py).
 """
 
+import json
 import os
 from datetime import datetime, timedelta
 from typing import Optional, List
@@ -305,6 +306,10 @@ class StockAdjustRequest(BaseModel):
     notes: str = ""
 
 
+class PinnedItemsUpdate(BaseModel):
+    item_ids: List[int]
+
+
 # ============================================================
 # Health
 # ============================================================
@@ -360,6 +365,117 @@ def get_me(token_data: dict = Depends(verify_token)):
 # ============================================================
 # Inventory — static sub-paths declared before /{item_id}
 # ============================================================
+
+@app.get("/api/inventory/top-sellers-items")
+def top_sellers_items(
+    days: int = Query(30, ge=1, le=365),
+    limit: int = Query(30, ge=1, le=100),
+    token_data: dict = Depends(verify_token),
+):
+    """Return top-selling inventory items with pinned items first."""
+    svc = get_services()
+    db = get_db()
+    settings_repo: SettingsRepository = svc["settings"]
+
+    start_date = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+
+    # Load pinned IDs
+    pinned_json = settings_repo.get("top_sellers_pinned", "[]")
+    try:
+        pinned_ids: List[int] = json.loads(pinned_json)
+    except (json.JSONDecodeError, TypeError):
+        pinned_ids = []
+
+    # Top sellers by quantity sold
+    with db.get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT si.item_id,
+                   i.item, i.price, i.quantity, i.barcode,
+                   i.category_id, i.vat_rate, i.item_type,
+                   c.name  AS category_name,
+                   c.icon  AS category_icon,
+                   SUM(si.quantity) AS qty_sold
+            FROM sold_items si
+            JOIN inventory i ON si.item_id = i.id
+            LEFT JOIN categories c ON i.category_id = c.id
+            LEFT JOIN sales s ON si.sale_id = s.id
+            WHERE COALESCE(s.created_at, si.time) >= ?
+              AND si.item_id IS NOT NULL
+            GROUP BY si.item_id
+            ORDER BY qty_sold DESC
+            LIMIT ?
+            """,
+            (start_date, limit),
+        )
+        top_rows = [dict(row) for row in cursor.fetchall()]
+
+    top_by_id = {row["item_id"]: row for row in top_rows}
+    top_ids_set = set(top_by_id)
+
+    # Fetch pinned items that didn't appear in top sellers
+    pinned_missing = [pid for pid in pinned_ids if pid not in top_ids_set]
+    if pinned_missing:
+        with db.get_connection() as conn:
+            cursor = conn.cursor()
+            placeholders = ",".join("?" * len(pinned_missing))
+            cursor.execute(
+                f"""
+                SELECT i.id AS item_id,
+                       i.item, i.price, i.quantity, i.barcode,
+                       i.category_id, i.vat_rate, i.item_type,
+                       c.name AS category_name,
+                       c.icon AS category_icon,
+                       0 AS qty_sold
+                FROM inventory i
+                LEFT JOIN categories c ON i.category_id = c.id
+                WHERE i.id IN ({placeholders})
+                """,
+                pinned_missing,
+            )
+            for row in cursor.fetchall():
+                r = dict(row)
+                top_by_id[r["item_id"]] = r
+
+    pinned_ids_set = set(pinned_ids)
+
+    # Build result: pinned items first (preserving pin order), then unpinned top sellers
+    result = []
+    for pid in pinned_ids:
+        if pid in top_by_id:
+            item = top_by_id[pid].copy()
+            item["is_pinned"] = True
+            result.append(item)
+    for row in top_rows:
+        if row["item_id"] not in pinned_ids_set:
+            item = row.copy()
+            item["is_pinned"] = False
+            result.append(item)
+
+    return result
+
+
+@app.get("/api/settings/top-sellers-pinned")
+def get_top_sellers_pinned(token_data: dict = Depends(verify_token)):
+    svc = get_services()
+    pinned_json = svc["settings"].get("top_sellers_pinned", "[]")
+    try:
+        pinned_ids = json.loads(pinned_json)
+    except (json.JSONDecodeError, TypeError):
+        pinned_ids = []
+    return {"pinned_ids": pinned_ids}
+
+
+@app.put("/api/settings/top-sellers-pinned")
+def set_top_sellers_pinned(
+    body: PinnedItemsUpdate,
+    token_data: dict = Depends(verify_token),
+):
+    svc = get_services()
+    svc["settings"].set("top_sellers_pinned", json.dumps(body.item_ids))
+    return {"pinned_ids": body.item_ids}
+
 
 @app.get("/api/inventory/adjustments")
 def list_adjustments(

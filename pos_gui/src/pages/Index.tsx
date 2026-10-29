@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCart } from "@/hooks/useCart";
 import { SearchBar } from "@/components/pos/SearchBar";
 import { CategoryTabs } from "@/components/pos/CategoryTabs";
@@ -8,7 +8,8 @@ import { CartPanel } from "@/components/pos/CartPanel";
 import { PaymentDialog } from "@/components/pos/PaymentDialog";
 import { ShoppingCart, X, Receipt } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
-import { inventoryApi, InventoryItem, Category } from "@/api/inventory";
+import { inventoryApi, InventoryItem, Category, TopSellerItem } from "@/api/inventory";
+import { TOP_SELLERS_LIMIT_KEY, TOP_SELLERS_LIMIT_DEFAULT } from "./SettingsPage";
 import { salesApi, Payment, SaleResult } from "@/api/sales";
 import { useToast } from "@/hooks/use-toast";
 import { Product } from "@/data/products";
@@ -126,8 +127,11 @@ function SaleReceiptDialog({ receipt, onClose }: { receipt: SaleReceipt | null; 
   );
 }
 
+const TOP_SELLERS_TAB = "top-sellers";
+
 const Index = () => {
   const { toast } = useToast();
+  const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [categoryId, setCategoryId] = useState<number | null>(null);
   const [paymentOpen, setPaymentOpen] = useState(false);
@@ -135,6 +139,10 @@ const Index = () => {
   const [lastReceipt, setLastReceipt] = useState<SaleReceipt | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const cart = useCart();
+
+  const [activeTab, setActiveTab] = useState(TOP_SELLERS_TAB);
+
+  const isTopSellers = activeTab === TOP_SELLERS_TAB && !search;
 
   const { data: categoriesRaw = [] } = useQuery({
     queryKey: ["categories"],
@@ -146,18 +154,61 @@ const Index = () => {
     queryFn: () =>
       inventoryApi.list({ q: search, category_id: categoryId, per_page: 200 }),
     placeholderData: (prev: any) => prev,
+    enabled: !isTopSellers,
   });
+
+  const topSellersLimit = parseInt(
+    localStorage.getItem(TOP_SELLERS_LIMIT_KEY) || String(TOP_SELLERS_LIMIT_DEFAULT),
+    10
+  );
+
+  const { data: topSellersData = [] } = useQuery({
+    queryKey: ["top-sellers-items", topSellersLimit],
+    queryFn: () => inventoryApi.getTopSellersItems(30, topSellersLimit),
+    enabled: isTopSellers,
+    staleTime: 60_000,
+  });
+
+  const { data: pinnedData } = useQuery({
+    queryKey: ["top-sellers-pinned"],
+    queryFn: () => inventoryApi.getPinnedTopSellers(),
+  });
+
+  const pinnedIds = new Set<number>(pinnedData?.pinned_ids ?? []);
 
   const catIconMap: Record<number, string> = Object.fromEntries(
     categoriesRaw.map((c: Category) => [c.id, c.icon || ""])
   );
 
-  const products = (inventoryData?.items ?? []).map((item) => toProduct(item, catIconMap));
+  function topSellerToProduct(item: TopSellerItem): Product {
+    return {
+      id: String(item.item_id),
+      name: item.item,
+      price: item.price,
+      barcode: item.barcode || "",
+      category: String(item.category_id ?? "ostalo"),
+      icon: (item.category_id && catIconMap[item.category_id]) || "🏷️",
+      stock: item.quantity,
+    };
+  }
+
+  function sortPinnedFirst(items: Product[]): Product[] {
+    const pinned = items.filter((p) => pinnedIds.has(Number(p.id)));
+    const rest = items.filter((p) => !pinnedIds.has(Number(p.id)));
+    return [...pinned, ...rest];
+  }
+
+  const rawProducts = isTopSellers
+    ? topSellersData.map(topSellerToProduct)
+    : (inventoryData?.items ?? []).map((item) => toProduct(item, catIconMap));
+
+  const products = sortPinnedFirst(rawProducts);
 
   const apiCategories = [
+    { id: TOP_SELLERS_TAB, name: "Најпродаваније", icon: "🔥", display_order: -2 },
     { id: "all", name: "Све", icon: "🏪", display_order: -1 },
     ...categoriesRaw
-      .filter((c: Category) => c.icon)           // skip "Bez kategorije" (no icon)
+      .filter((c: Category) => c.icon)
       .map((c: Category) => ({
         id: String(c.id),
         name: c.name,
@@ -166,11 +217,19 @@ const Index = () => {
       })),
   ];
 
-  const [activeTab, setActiveTab] = useState("all");
+  async function handleTogglePin(productId: number) {
+    const current = pinnedData?.pinned_ids ?? [];
+    const newIds = current.includes(productId)
+      ? current.filter((id) => id !== productId)
+      : [...current, productId];
+    await inventoryApi.setPinnedTopSellers(newIds);
+    queryClient.invalidateQueries({ queryKey: ["top-sellers-pinned"] });
+    queryClient.invalidateQueries({ queryKey: ["top-sellers-items"] });
+  }
 
   function handleCategorySelect(id: string) {
     setActiveTab(id);
-    setCategoryId(id === "all" ? null : Number(id));
+    setCategoryId(id === "all" || id === TOP_SELLERS_TAB ? null : Number(id));
   }
 
   useEffect(() => {
@@ -235,7 +294,13 @@ const Index = () => {
           categories={apiCategories}
         />
         <div className="flex-1 overflow-y-auto pr-1">
-          <ProductGrid products={products} onAddToCart={cart.addItem} />
+          <ProductGrid
+            products={products}
+            onAddToCart={cart.addItem}
+            showPinButton={true}
+            pinnedIds={pinnedIds}
+            onTogglePin={handleTogglePin}
+          />
         </div>
       </div>
 

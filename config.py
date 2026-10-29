@@ -34,3 +34,31 @@ CONFIG = {
     "max_login_attempts": 5,         # Lock account after N failed login attempts
     "lockout_duration_minutes": 15,  # Account lockout duration after max failed attempts
 }
+
+# REST API Configuration (used by pos_api.py)
+API_CONFIG = {
+    "secret_key": "change-me-in-production-use-a-long-random-string",
+    "token_expiry_hours": 12,
+}
+
+# API server bind settings
+POS_API_CONFIG = {
+    "host": "0.0.0.0",
+    "port": 8001,
+}
+
+# Thermal printer configuration (used by api_server.py / waiter app)
+PRINTER_CONFIG = {
+    "kitchen": {
+        "enabled": False,
+        "ip": "192.168.1.100",
+        "port": 9100,
+        "width": 32,
+    },
+    "bar": {
+        "enabled": False,
+        "ip": "192.168.1.101",
+        "port": 9100,
+        "width": 32,
+    },
+}

@@ -1,12 +1,26 @@
 import { useState, useEffect } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
+
 import { motion } from "framer-motion";
-import { Save, Palette, Store, Receipt } from "lucide-react";
+import { Save, Store, Receipt } from "lucide-react";
 import { settingsApi } from "@/api/settings";
 import { useToast } from "@/hooks/use-toast";
-import { useTheme } from "@/components/ThemeProvider";
 
 const RECEIPT_CLOSE_KEY = "pos-receipt-close-ms";
+export const TOP_SELLERS_LIMIT_KEY = "top-sellers-limit";
+export const TOP_SELLERS_LIMIT_DEFAULT = 30;
+export const QUICK_AMOUNTS_KEY = "quick-amounts";
+export const ALL_BILLS = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000];
+export const QUICK_AMOUNTS_DEFAULT = [500, 1000, 2000, 5000];
+const MAX_QUICK_AMOUNTS = 8;
+
+export function getQuickAmounts(): number[] {
+  try {
+    const stored = localStorage.getItem(QUICK_AMOUNTS_KEY);
+    if (stored) return JSON.parse(stored);
+  } catch {}
+  return QUICK_AMOUNTS_DEFAULT;
+}
 const RECEIPT_CLOSE_OPTIONS = [
   { value: 2000, label: "2 секунде" },
   { value: 3000, label: "3 секунде" },
@@ -17,14 +31,16 @@ const RECEIPT_CLOSE_OPTIONS = [
 
 const SettingsPage = () => {
   const { toast } = useToast();
-  const { currentTheme, themes, setTheme } = useTheme();
-
   const [form, setForm] = useState({
     name: "", address: "", pib: "", pfr_number: "", cashier: "",
   });
   const [receiptCloseMs, setReceiptCloseMs] = useState<number>(
     () => parseInt(localStorage.getItem(RECEIPT_CLOSE_KEY) || "3000", 10)
   );
+  const [topSellersLimit, setTopSellersLimit] = useState<string>(
+    () => localStorage.getItem(TOP_SELLERS_LIMIT_KEY) || String(TOP_SELLERS_LIMIT_DEFAULT)
+  );
+  const [quickAmounts, setQuickAmounts] = useState<number[]>(() => getQuickAmounts());
 
   const { data: serverSettings, isLoading } = useQuery({
     queryKey: ["settings"],
@@ -49,15 +65,6 @@ const SettingsPage = () => {
     onError: () => toast({ variant: "destructive", description: "Грешка при чувању" }),
   });
 
-  const themeMutation = useMutation({
-    mutationFn: (id: string) => settingsApi.setTheme(id),
-  });
-
-  function handleThemeChange(id: string) {
-    setTheme(id);
-    themeMutation.mutate(id);
-  }
-
   function set(field: string, value: string) {
     setForm((prev) => ({ ...prev, [field]: value }));
   }
@@ -65,6 +72,27 @@ const SettingsPage = () => {
   function handleReceiptCloseChange(ms: number) {
     setReceiptCloseMs(ms);
     localStorage.setItem(RECEIPT_CLOSE_KEY, String(ms));
+  }
+
+  function handleToggleBill(bill: number) {
+    const enabled = quickAmounts.includes(bill);
+    let next: number[];
+    if (enabled) {
+      next = quickAmounts.filter((b) => b !== bill);
+    } else {
+      if (quickAmounts.length >= MAX_QUICK_AMOUNTS) return;
+      next = [...ALL_BILLS.filter((b) => quickAmounts.includes(b) || b === bill)];
+    }
+    setQuickAmounts(next);
+    localStorage.setItem(QUICK_AMOUNTS_KEY, JSON.stringify(next));
+  }
+
+  function handleTopSellersLimitChange(raw: string) {
+    setTopSellersLimit(raw);
+    const n = parseInt(raw, 10);
+    if (!isNaN(n) && n >= 1 && n <= 200) {
+      localStorage.setItem(TOP_SELLERS_LIMIT_KEY, String(n));
+    }
   }
 
   return (
@@ -113,61 +141,86 @@ const SettingsPage = () => {
             </button>
           </motion.div>
 
-          {/* Theme picker */}
-          <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }}
-            className="rounded-xl border border-border bg-card p-5 shadow-card">
-            <div className="flex items-center gap-2 mb-5">
-              <Palette className="h-4 w-4 text-primary" />
-              <h3 className="font-semibold text-foreground">Тема</h3>
-            </div>
-            <div className="grid grid-cols-1 gap-2">
-              {themes.map((theme) => {
-                const isActive = theme.id === currentTheme;
-                return (
-                  <button
-                    key={theme.id}
-                    onClick={() => handleThemeChange(theme.id)}
-                    className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target ${
-                      isActive
-                        ? "border-primary bg-primary/10 text-primary"
-                        : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
-                    }`}
-                  >
-                    <div className={`h-4 w-4 rounded-full gradient-primary shrink-0 ${isActive ? "glow-primary" : ""}`} />
-                    {theme.name}
-                    {isActive && <span className="ml-auto text-xs text-primary font-normal">Активна</span>}
-                  </button>
-                );
-              })}
-            </div>
-          </motion.div>
-
           {/* POS behaviour */}
-          <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }}
+          <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }}
             className="rounded-xl border border-border bg-card p-5 shadow-card">
             <div className="flex items-center gap-2 mb-5">
               <Receipt className="h-4 w-4 text-primary" />
               <h3 className="font-semibold text-foreground">POS подешавања</h3>
             </div>
-            <div>
-              <label className="text-xs text-muted-foreground mb-2 block">
-                Аутоматско затварање рачуна
-              </label>
-              <div className="grid grid-cols-1 gap-2">
-                {RECEIPT_CLOSE_OPTIONS.map(({ value, label }) => (
-                  <button
-                    key={value}
-                    onClick={() => handleReceiptCloseChange(value)}
-                    className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target ${
-                      receiptCloseMs === value
-                        ? "border-primary bg-primary/10 text-primary"
-                        : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
-                    }`}
-                  >
-                    {label}
-                    {receiptCloseMs === value && <span className="ml-auto text-xs text-primary font-normal">Активно</span>}
-                  </button>
-                ))}
+            <div className="space-y-5">
+              <div>
+                <label className="text-xs text-muted-foreground mb-2 block">
+                  Аутоматско затварање рачуна
+                </label>
+                <div className="grid grid-cols-1 gap-2">
+                  {RECEIPT_CLOSE_OPTIONS.map(({ value, label }) => (
+                    <button
+                      key={value}
+                      onClick={() => handleReceiptCloseChange(value)}
+                      className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target ${
+                        receiptCloseMs === value
+                          ? "border-primary bg-primary/10 text-primary"
+                          : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
+                      }`}
+                    >
+                      {label}
+                      {receiptCloseMs === value && <span className="ml-auto text-xs text-primary font-normal">Активно</span>}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs text-muted-foreground mb-1 block">
+                  🔥 Број артикала у „Најпродаваније"
+                </label>
+                <p className="text-xs text-muted-foreground/70 mb-2">
+                  Закачени артикли нису укључени у овај број — увек се приказују на врху.
+                </p>
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  value={topSellersLimit}
+                  onChange={(e) => handleTopSellersLimitChange(e.target.value)}
+                  className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors touch-target"
+                  placeholder="30"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs text-muted-foreground">Брзи износи (новчанице)</label>
+                  <span className={`text-xs font-medium ${quickAmounts.length >= MAX_QUICK_AMOUNTS ? "text-destructive" : "text-muted-foreground"}`}>
+                    {quickAmounts.length}/{MAX_QUICK_AMOUNTS}
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground/70 mb-2">
+                  Видљиви на екрану плаћања. Максимум {MAX_QUICK_AMOUNTS}.
+                </p>
+                <div className="grid grid-cols-3 gap-2">
+                  {ALL_BILLS.map((bill) => {
+                    const active = quickAmounts.includes(bill);
+                    const disabled = !active && quickAmounts.length >= MAX_QUICK_AMOUNTS;
+                    return (
+                      <button
+                        key={bill}
+                        onClick={() => handleToggleBill(bill)}
+                        disabled={disabled}
+                        className={`rounded-lg border px-3 py-2.5 text-sm font-mono font-medium transition-all touch-target ${
+                          active
+                            ? "border-primary bg-primary/10 text-primary"
+                            : disabled
+                            ? "border-border bg-secondary/10 text-muted-foreground/40 cursor-not-allowed"
+                            : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
+                        }`}
+                      >
+                        {bill.toLocaleString("sr-RS")}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           </motion.div>

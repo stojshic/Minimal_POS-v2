@@ -27,6 +27,12 @@ export interface InventoryListResponse {
   pages: number;
 }
 
+export interface TopSellerItem extends InventoryItem {
+  item_id: number;
+  qty_sold: number;
+  is_pinned: boolean;
+}
+
 export interface StockAdjustment {
   id: number;
   item_id: number;
@@ -84,4 +90,15 @@ export const inventoryApi = {
     api
       .get("/inventory/adjustments", { params: item_id ? { item_id } : {} })
       .then((r) => r.data),
+
+  getTopSellersItems: (days = 30, limit = 30): Promise<TopSellerItem[]> =>
+    api
+      .get("/inventory/top-sellers-items", { params: { days, limit } })
+      .then((r) => r.data),
+
+  getPinnedTopSellers: (): Promise<{ pinned_ids: number[] }> =>
+    api.get("/settings/top-sellers-pinned").then((r) => r.data),
+
+  setPinnedTopSellers: (item_ids: number[]): Promise<{ pinned_ids: number[] }> =>
+    api.put("/settings/top-sellers-pinned", { item_ids }).then((r) => r.data),
 };
