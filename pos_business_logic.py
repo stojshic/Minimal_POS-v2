@@ -950,11 +950,39 @@ class RefundService:
         self.refunds = refund_repo
         self.unified_sales = unified_sales_repo
 
-    def _restore_inventory(self, item_name: str, quantity: float) -> None:
-        """Return items to inventory stock."""
+    def _restore_inventory_in_tx(self, cursor, item_id: Optional[int], item_name: str, quantity: float) -> None:
+        """
+        Return items to inventory stock using the caller's cursor, so this
+        commits/rolls back together with the refund record it belongs to.
+
+        Prefers the sold item's own item_id (exact match). Only falls back to
+        a name search for legacy rows with no item_id link - a name search
+        alone can match the wrong item when two products have similar names.
+        """
+        if item_id is not None:
+            cursor.execute(
+                "UPDATE inventory SET quantity = quantity + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (quantity, item_id)
+            )
+            if cursor.rowcount > 0:
+                return
         inv_items = self.inventory.search(item_name)
         if inv_items:
-            self.inventory.update_quantity(inv_items[0]['id'], quantity)
+            cursor.execute(
+                "UPDATE inventory SET quantity = quantity + ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (quantity, inv_items[0]['id'])
+            )
+
+    def _record_refund_in_tx(self, cursor, original_sale_id: int, item: str, quantity: float,
+                              refund_amount: float, refund_method: str, reason: str,
+                              processed_by: Optional[int]) -> int:
+        cursor.execute(
+            """INSERT INTO refunds
+               (original_sale_id, item, quantity, refund_amount, reason, refund_method, processed_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (original_sale_id, item, quantity, refund_amount, reason, refund_method, processed_by)
+        )
+        return cursor.lastrowid
 
     def process_refund(
         self,
@@ -973,6 +1001,10 @@ class RefundService:
         remaining (not yet refunded) items on the sale are refunded.
         Quantity validation ensures we never refund more than was sold minus
         what has already been refunded.
+
+        The refund record(s) and the inventory restore run in one DB
+        transaction, so a failure partway through never leaves refunded
+        stock un-restored (or vice versa).
         """
         if self.unified_sales is None:
             return False, "Servis nije pravilno konfiguran (nedostaje unified_sales_repo)"
@@ -987,27 +1019,23 @@ class RefundService:
         if whole_receipt:
             total_refund = 0.0
             refunded_lines: List[str] = []
-            for sold_item in sold_items:
-                iname = sold_item['item']
-                sold_qty = sold_item['quantity']
-                prev_refunded = already_refunded.get(iname, 0.0)
-                remaining = sold_qty - prev_refunded
-                if remaining <= 0:
-                    continue
-                price = sold_item['item_price']
-                amount = price * remaining
-                self.refunds.record_refund(
-                    original_sale_id=sale_id,
-                    item=iname,
-                    quantity=remaining,
-                    refund_amount=amount,
-                    refund_method=refund_method,
-                    reason=reason,
-                    processed_by=user_id,
-                )
-                self._restore_inventory(iname, remaining)
-                total_refund += amount
-                refunded_lines.append(f"{remaining}x {iname}")
+            with self.inventory.db.get_connection() as conn:
+                cursor = conn.cursor()
+                for sold_item in sold_items:
+                    iname = sold_item['item']
+                    sold_qty = sold_item['quantity']
+                    prev_refunded = already_refunded.get(iname, 0.0)
+                    remaining = sold_qty - prev_refunded
+                    if remaining <= 0:
+                        continue
+                    price = sold_item['item_price']
+                    amount = price * remaining
+                    self._record_refund_in_tx(
+                        cursor, sale_id, iname, remaining, amount, refund_method, reason, user_id
+                    )
+                    self._restore_inventory_in_tx(cursor, sold_item.get('item_id'), iname, remaining)
+                    total_refund += amount
+                    refunded_lines.append(f"{remaining}x {iname}")
 
             if not refunded_lines:
                 return False, "Sve stavke su već refundirane"
@@ -1033,16 +1061,12 @@ class RefundService:
 
         price = sold_item['item_price']
         refund_amount = price * quantity
-        self.refunds.record_refund(
-            original_sale_id=sale_id,
-            item=item_name,
-            quantity=quantity,
-            refund_amount=refund_amount,
-            refund_method=refund_method,
-            reason=reason,
-            processed_by=user_id,
-        )
-        self._restore_inventory(item_name, quantity)
+        with self.inventory.db.get_connection() as conn:
+            cursor = conn.cursor()
+            self._record_refund_in_tx(
+                cursor, sale_id, item_name, quantity, refund_amount, refund_method, reason, user_id
+            )
+            self._restore_inventory_in_tx(cursor, sold_item.get('item_id'), item_name, quantity)
         return True, f"Povraćaj: {quantity}x {item_name} = {refund_amount:.2f} RSD"
 
 

@@ -2,6 +2,18 @@
  * Waiter App - Main Application Logic
  */
 
+/**
+ * Escape text before interpolating it into innerHTML, so free-text fields
+ * like order notes can't inject markup/scripts.
+ * @param {string} text
+ * @returns {string}
+ */
+function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text ?? '';
+    return div.innerHTML;
+}
+
 const App = {
     // Current state
     currentScreen: 'login',
@@ -317,8 +329,8 @@ const App = {
             <div class="order-item" data-id="${order.id}">
                 <div class="item-info">
                     <span class="item-qty">${order.quantity}x</span>
-                    <span>${order.item_name}</span>
-                    ${order.notes ? `<div class="item-notes">${order.notes}</div>` : ''}
+                    <span>${escapeHtml(order.item_name)}</span>
+                    ${order.notes ? `<div class="item-notes">${escapeHtml(order.notes)}</div>` : ''}
                 </div>
                 <span class="item-total">${this.formatPrice(order.total_price)}</span>
                 <button class="remove-btn" data-id="${order.id}">&times;</button>

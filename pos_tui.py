@@ -694,7 +694,7 @@ class TableHistoryScreen(Screen):
                     end = datetime.strptime(closed[:19], "%Y-%m-%d %H:%M:%S")
                     mins = int((end - start).total_seconds() / 60)
                     duration = f"{mins} min"
-                except:
+                except (ValueError, TypeError):
                     duration = "-"
 
             # Format timestamps for display
