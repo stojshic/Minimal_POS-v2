@@ -47,7 +47,7 @@ class POSService:
 
     def __init__(self, inventory_repo, sales_repo, invoice_repo,
                  customer_repo=None, unified_sales_repo=None,
-                 payment_repo=None, receipt_repo=None):
+                 payment_repo=None, receipt_repo=None, settings_repo=None):
         self.inventory = inventory_repo
         self.sales = sales_repo  # Old SalesRepository (for backward compat)
         self.invoices = invoice_repo
@@ -55,7 +55,8 @@ class POSService:
         self.receipts = receipt_repo  # Deprecated - only used in legacy fallback
         self.customers = customer_repo
         self.unified_sales = unified_sales_repo  # New UnifiedSalesRepository
-        self.fiscal_printer = FiscalReceipt(STORE_CONFIG)
+        self.settings = settings_repo
+        self.fiscal_printer = FiscalReceipt(STORE_CONFIG, settings_repo)
     
     def sell_items(self, items: List[dict], payment_info: PaymentInfo,
                    allow_oversell: bool = False) -> SaleResult:
@@ -241,41 +242,6 @@ class POSService:
         """
         return self.inventory.get_by_barcode(barcode)
 
-    def sell_item_by_barcode(self, barcode: str, quantity: float = 1.0,
-                             payment_info: Optional[PaymentInfo] = None,
-                             allow_oversell: bool = False) -> SaleResult:
-        """
-        Sell item using barcode instead of ID
-
-        Args:
-            barcode: Scanned barcode
-            quantity: How many to sell (default 1)
-            payment_info: Payment details (required for sale)
-            allow_oversell: Allow selling when out of stock
-
-        Returns:
-            SaleResult with success/failure info
-        """
-        item = self.inventory.get_by_barcode(barcode)
-
-        if not item:
-            return SaleResult(
-                success=False,
-                message=f"Barcode '{barcode}' not found in system"
-            )
-
-        if not payment_info:
-            return SaleResult(
-                success=False,
-                message="Payment info is required"
-            )
-
-        return self.sell_items(
-            items=[{'id': item['id'], 'quantity': quantity}],
-            payment_info=payment_info,
-            allow_oversell=allow_oversell
-        )
-
     def search_sales(self, search_term: str) -> List[dict]:
         """Search sales history"""
         return self.sales.search_sales(search_term)
@@ -283,43 +249,6 @@ class POSService:
     def get_recent_sales(self, limit: int = 10) -> List[dict]:
         """Get recent sales"""
         return self.sales.get_recent_sales(limit)
-    
-    def find_or_create_inventory_item(self, item_name: str) -> Tuple[Optional[int], List[dict]]:
-        """
-        Search for existing item by name
-        Returns: (suggested_id, matching_items)
-        """
-        matches = self.inventory.search(item_name)
-        
-        if len(matches) == 1:
-            # Exact or close match - suggest it
-            return matches[0]['id'], matches
-        
-        return None, matches
-    
-    def add_or_update_inventory(
-        self, 
-        item_name: str, 
-        price: float, 
-        quantity: float,
-        item_id: Optional[int] = None,
-        barcode: Optional[str] = None
-    ) -> Tuple[bool, str, int]:
-        """
-        Add new item or update existing
-        
-        Returns: (success, message, item_id)
-        """
-        if item_id:
-            # Update existing item
-            success = self.inventory.update(item_id, price, quantity)
-            if success:
-                return True, f"Updated {item_name}", item_id
-            return False, f"Failed to update item {item_id}", item_id
-        else:
-            # Add new item
-            new_id = self.inventory.add(item_name, price, quantity, barcode)
-            return True, f"Added new item: {item_name}", new_id
     
     def create_invoice_from_items(
         self, 
@@ -374,47 +303,6 @@ class POSService:
         """Get complete invoice details"""
         return self.invoices.get_invoice_details(invoice_id)
 
-    def generate_and_print_receipt(self, sale_id: int, item_data: dict, payment_info: PaymentInfo) -> str:
-        """
-        Generate fiscal receipt for a sale
-
-        Args:
-            sale_id: ID of the sale
-            item_data: Item details (name, price, quantity, vat_rate)
-            payment_info: Payment information
-
-        Returns:
-            Receipt text
-        """
-        timestamp = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
-
-        # Prepare sale data for receipt
-        sale_data = {
-            'sale_id': sale_id,
-            'timestamp': timestamp,
-            'items': [item_data],  # Single item (can extend to multiple items per sale)
-            'payment_info': {
-                'payment_type': payment_info.payment_type,
-                'cash_amount': payment_info.cash_amount,
-                'card_amount': payment_info.card_amount,
-                'amount_tendered': payment_info.amount_tendered,
-                'change_given': payment_info.change_given,
-            }
-        }
-
-        # Generate receipt
-        receipt_text = self.fiscal_printer.generate_receipt(sale_data)
-
-        # Save to database
-        self.receipts.save_receipt(
-            sale_id=sale_id,
-            receipt_number=self.fiscal_printer.receipt_counter - 1,  # Counter already incremented
-            receipt_text=receipt_text
-        )
-
-        return receipt_text
-
-
 class ReportService:
     """Service for generating reports"""
     
@@ -451,21 +339,47 @@ class ReportService:
         }
 
     def top_sellers_report(self, days: int = 30, limit: int = 20) -> List[dict]:
-        """Get top selling items by revenue over the last N days."""
+        """
+        Get top selling items by quantity and revenue.
+
+        Args:
+            days: Number of days to look back
+            limit: Maximum items to return
+
+        Returns:
+            List of dicts with item stats sorted by revenue
+        """
         from datetime import datetime, timedelta
         start_date = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
-        all_sales = self.sales.get_recent_sales(10000)
-        item_stats: Dict[str, dict] = {}
+
+        # Get all sales from the period
+        all_sales = self.sales.get_recent_sales(10000)  # Get lots of sales
+
+        # Filter by date and aggregate
+        item_stats = {}
         for sale in all_sales:
+            # Use sale_date from joined query, fallback to time or created_at
             sale_date = sale.get('sale_date') or sale.get('time') or sale.get('created_at') or ''
             if sale_date and sale_date[:10] >= start_date:
-                name = sale['item']
-                if name not in item_stats:
-                    item_stats[name] = {'item': name, 'quantity_sold': 0, 'revenue': 0, 'transactions': 0}
-                item_stats[name]['quantity_sold'] += sale['quantity']
-                item_stats[name]['revenue'] += sale['total']
-                item_stats[name]['transactions'] += 1
-        return sorted(item_stats.values(), key=lambda x: x['revenue'], reverse=True)[:limit]
+                item_name = sale['item']
+                if item_name not in item_stats:
+                    item_stats[item_name] = {
+                        'item': item_name,
+                        'quantity_sold': 0,
+                        'revenue': 0,
+                        'transactions': 0
+                    }
+                item_stats[item_name]['quantity_sold'] += sale['quantity']
+                item_stats[item_name]['revenue'] += sale['total']
+                item_stats[item_name]['transactions'] += 1
+
+        # Sort by revenue and return top N
+        sorted_items = sorted(
+            item_stats.values(),
+            key=lambda x: x['revenue'],
+            reverse=True
+        )
+        return sorted_items[:limit]
 
 
 class DailyReportService:
@@ -897,6 +811,71 @@ class DailyReportService:
             'refunds': refunds
         }
 
+    def generate_restaurant_report(self, date: str, session_repo) -> dict:
+        """
+        Generate restaurant-specific daily report
+
+        Args:
+            date: Date in format 'YYYY-MM-DD'
+            session_repo: TableSessionRepository instance
+
+        Returns:
+            Dict containing restaurant report data
+        """
+        # Get session data for the date
+        sessions = session_repo.get_sessions_by_date(date)
+        sales_by_table = session_repo.get_sales_by_table(date)
+        sales_by_waiter = session_repo.get_sales_by_waiter(date)
+        turnover_stats = session_repo.get_turnover_stats(date)
+
+        if not sessions:
+            return {
+                'date': date,
+                'has_data': False,
+                'message': 'Nema podataka za ovaj datum'
+            }
+
+        # Calculate totals
+        total_revenue = sum(s['total_amount'] or 0 for s in sessions)
+        total_sessions = len(sessions)
+
+        # Payment breakdown
+        payment_breakdown = {}
+        for session in sessions:
+            ptype = session.get('payment_type', 'cash')
+            if ptype not in payment_breakdown:
+                payment_breakdown[ptype] = {'count': 0, 'total': 0}
+            payment_breakdown[ptype]['count'] += 1
+            payment_breakdown[ptype]['total'] += session['total_amount'] or 0
+
+        # Hourly breakdown
+        hourly_sessions = {}
+        for session in sessions:
+            if session.get('closed_at'):
+                hour = session['closed_at'].split('T')[1].split(':')[0] if 'T' in session['closed_at'] else session['closed_at'].split()[1].split(':')[0]
+                if hour not in hourly_sessions:
+                    hourly_sessions[hour] = {'count': 0, 'revenue': 0}
+                hourly_sessions[hour]['count'] += 1
+                hourly_sessions[hour]['revenue'] += session['total_amount'] or 0
+
+        return {
+            'date': date,
+            'has_data': True,
+            'summary': {
+                'total_revenue': total_revenue,
+                'total_sessions': total_sessions,
+                'avg_ticket': total_revenue / total_sessions if total_sessions > 0 else 0,
+                'avg_duration_minutes': turnover_stats.get('avg_duration_minutes') or 0,
+                'min_duration_minutes': turnover_stats.get('min_duration_minutes') or 0,
+                'max_duration_minutes': turnover_stats.get('max_duration_minutes') or 0
+            },
+            'sales_by_table': sales_by_table,
+            'sales_by_waiter': sales_by_waiter,
+            'payment_breakdown': payment_breakdown,
+            'hourly_sessions': sorted(hourly_sessions.items()),
+            'sessions': sessions
+        }
+
 
 class UserService:
     """Service for user management and authentication"""
@@ -906,7 +885,7 @@ class UserService:
 
     def login(self, username: str, password: str) -> Tuple[bool, Optional[dict], str]:
         """
-        Authenticate user
+        Authenticate user with brute-force protection.
 
         Returns:
             (success, user_dict, message)
@@ -914,54 +893,28 @@ class UserService:
         if not username or not password:
             return False, None, "Korisničko ime i lozinka su obavezni!"
 
-        user = self.users.authenticate(username, password)
+        # Get lockout settings from config
+        from config import CONFIG
+        max_attempts = CONFIG.get('max_login_attempts', 5)
+        lockout_minutes = CONFIG.get('lockout_duration_minutes', 15)
+
+        user, error = self.users.authenticate(
+            username, password,
+            max_attempts=max_attempts,
+            lockout_minutes=lockout_minutes
+        )
 
         if user:
             return True, user, f"Dobrodošli, {user['full_name']}!"
+        elif error and error.startswith("locked:"):
+            remaining = error.split(":")[1]
+            return False, None, f"Nalog zaključan! Pokušajte ponovo za {remaining} minuta."
         else:
             return False, None, "Pogrešno korisničko ime ili lozinka!"
-
-    def create_cashier(self, username: str, password: str, full_name: str) -> Tuple[bool, str]:
-        """
-        Create new cashier user (admin only)
-
-        Returns:
-            (success, message)
-        """
-        if len(password) < 3:
-            return False, "Lozinka mora imati najmanje 3 karaktera"
-
-        try:
-            user_id = self.users.create_user(username, password, full_name, "cashier")
-            return True, f"Korisnik {username} uspešno kreiran"
-        except Exception as e:
-            return False, f"Greška: {str(e)}"
 
     def get_all_users(self) -> List[dict]:
         """Get all users (admin only)"""
         return self.users.get_all_users()
-
-    def change_password(self, user_id: str, old_password: str, new_password: str) -> Tuple[bool, str]:
-        """
-        Change user's own password
-
-        Returns:
-            (success, message)
-        """
-        if len(new_password) < 3:
-            return False, "Lozinka mora imati najmanje 3 karaktera"
-
-        # Verify old passowrd first
-        # TODO: Add Verification
-
-        success = self.users.update_password(user_id, new_password)
-        if success:
-            return True, "Lozinka uspešno promenjena"
-        else:
-            return False, "Greška pri promeni lozinke"
-
-
-    # In pos_business_logic.py, UserService class
 
     def delete_user(self, user_id: int) -> Tuple[bool, str]:
         """
@@ -998,6 +951,7 @@ class RefundService:
         self.unified_sales = unified_sales_repo
 
     def _restore_inventory(self, item_name: str, quantity: float) -> None:
+        """Return items to inventory stock."""
         inv_items = self.inventory.search(item_name)
         if inv_items:
             self.inventory.update_quantity(inv_items[0]['id'], quantity)
@@ -1015,8 +969,10 @@ class RefundService:
         """
         Process a refund for a single item or the entire receipt.
 
-        Validates quantity against (sold - already refunded) so items can never
-        be refunded more times than they were sold.
+        When whole_receipt=True, item_name and quantity are ignored and all
+        remaining (not yet refunded) items on the sale are refunded.
+        Quantity validation ensures we never refund more than was sold minus
+        what has already been refunded.
         """
         if self.unified_sales is None:
             return False, "Servis nije pravilno konfiguran (nedostaje unified_sales_repo)"
@@ -1033,7 +989,9 @@ class RefundService:
             refunded_lines: List[str] = []
             for sold_item in sold_items:
                 iname = sold_item['item']
-                remaining = sold_item['quantity'] - already_refunded.get(iname, 0.0)
+                sold_qty = sold_item['quantity']
+                prev_refunded = already_refunded.get(iname, 0.0)
+                remaining = sold_qty - prev_refunded
                 if remaining <= 0:
                     continue
                 price = sold_item['item_price']
@@ -1050,22 +1008,29 @@ class RefundService:
                 self._restore_inventory(iname, remaining)
                 total_refund += amount
                 refunded_lines.append(f"{remaining}x {iname}")
+
             if not refunded_lines:
                 return False, "Sve stavke su već refundirane"
             return True, f"Povraćaj celog računa: {', '.join(refunded_lines)} = {total_refund:.2f} RSD"
 
-        # Single-item refund
+        # --- Single-item refund ---
         if not item_name:
             return False, "Naziv artikla je obavezan za delimičan povraćaj"
+
         sold_item = next((i for i in sold_items if i['item'] == item_name), None)
         if not sold_item:
             return False, f"Artikal '{item_name}' nije prodat u prodaji #{sale_id}"
-        remaining = sold_item['quantity'] - already_refunded.get(item_name, 0.0)
+
+        sold_qty = sold_item['quantity']
+        prev_refunded = already_refunded.get(item_name, 0.0)
+        remaining = sold_qty - prev_refunded
+
         if quantity > remaining:
             return False, (
                 f"Nije moguće refundirati {quantity}x '{item_name}'. "
                 f"Dostupno za povraćaj: {remaining}"
             )
+
         price = sold_item['item_price']
         refund_amount = price * quantity
         self.refunds.record_refund(
@@ -1088,22 +1053,52 @@ class StockAdjustmentService:
         self.inventory = inventory_repo
         self.adjustments = adjustment_repo
 
-    def adjust_stock(self, item_id: int, new_quantity: float, reason_code: str,
-                     notes: str = "", user_id: Optional[int] = None) -> Tuple[bool, str]:
+    def adjust_stock(
+        self,
+        item_id: int,
+        new_quantity: float,
+        reason_code: str,
+        notes: str = "",
+        user_id: Optional[int] = None
+    ) -> Tuple[bool, str]:
+        """
+        Adjust stock to a specific quantity.
+
+        Args:
+            item_id: Inventory item ID
+            new_quantity: New absolute quantity to set
+            reason_code: Reason code for adjustment
+            notes: Optional notes
+            user_id: User making the adjustment
+
+        Returns:
+            (success, message)
+        """
+        # Get current item
         item = self.inventory.get_by_id(item_id)
         if not item:
             return False, "Artikal nije pronađen"
+
         old_quantity = item['quantity']
         quantity_change = new_quantity - old_quantity
+
         if quantity_change == 0:
             return False, "Količina je ista, nema promene"
+
         adjustment_type = "increase" if quantity_change > 0 else "decrease"
+
+        # Update inventory
+        # We need to set the absolute quantity, not add to it
         with self.inventory.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "UPDATE inventory SET quantity = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                """UPDATE inventory
+                   SET quantity = ?, updated_at = CURRENT_TIMESTAMP
+                   WHERE id = ?""",
                 (new_quantity, item_id)
             )
+
+        # Record adjustment
         self.adjustments.record_adjustment(
             item_id=item_id,
             item_name=item['item'],
@@ -1113,18 +1108,256 @@ class StockAdjustmentService:
             quantity_after=new_quantity,
             reason_code=reason_code,
             notes=notes,
-            adjusted_by=user_id,
+            adjusted_by=user_id
         )
+
         reason_label = self.adjustments.REASON_CODES.get(reason_code, reason_code)
         return True, f"Korekcija: {item['item']} {old_quantity} → {new_quantity} ({reason_label})"
 
     def get_adjustment_history(self, item_id: int = None, limit: int = 100) -> List[dict]:
+        """Get adjustment history, optionally filtered by item"""
         if item_id:
             return self.adjustments.get_adjustments_by_item(item_id, limit)
         return self.adjustments.get_recent_adjustments(limit)
 
     def get_reason_codes(self) -> dict:
+        """Get available reason codes with labels"""
         return self.adjustments.REASON_CODES
+
+
+class TableService:
+    """Service for restaurant table management"""
+
+    def __init__(self, table_repo, session_repo, order_repo, inventory_repo):
+        self.tables = table_repo
+        self.sessions = session_repo
+        self.orders = order_repo
+        self.inventory = inventory_repo
+
+    # ============================================================
+    # Table Management
+    # ============================================================
+
+    def get_all_tables(self) -> List[dict]:
+        """Get all tables"""
+        return self.tables.get_all()
+
+    def get_tables_with_status(self) -> List[dict]:
+        """Get all active tables with their current status (for grid display)"""
+        tables = self.tables.get_tables_with_status()
+
+        # Enhance with calculated totals from orders
+        for table in tables:
+            if table.get('session_id'):
+                table['total'] = self.orders.get_session_total(table['session_id'])
+                # Only mark as occupied if there are actual orders (total > 0)
+                table['occupied'] = table['total'] > 0
+            else:
+                table['total'] = 0.0
+                table['occupied'] = False
+
+        return tables
+
+    def create_table(self, name: str, row: int, col: int, capacity: int) -> Tuple[bool, str, int]:
+        """Create a new table"""
+        try:
+            table_id = self.tables.create(name, row, col, capacity)
+            return True, f"Sto '{name}' kreiran", table_id
+        except Exception as e:
+            return False, f"Greška: {str(e)}", 0
+
+    def update_table(self, table_id: int, name: str, row: int, col: int, capacity: int) -> Tuple[bool, str]:
+        """Update table info"""
+        success = self.tables.update(table_id, name, row, col, capacity)
+        if success:
+            return True, f"Sto '{name}' ažuriran"
+        return False, "Greška pri ažuriranju"
+
+    def delete_table(self, table_id: int) -> Tuple[bool, str]:
+        """Delete a table (only if not occupied)"""
+        # Check if table has open session
+        session = self.sessions.get_open_session(table_id)
+        if session:
+            return False, "Ne možete obrisati zauzet sto!"
+
+        success = self.tables.delete(table_id)
+        if success:
+            return True, "Sto obrisan"
+        return False, "Greška pri brisanju"
+
+    def toggle_table_active(self, table_id: int) -> Tuple[bool, str]:
+        """Toggle table active status"""
+        table = self.tables.get_by_id(table_id)
+        if not table:
+            return False, "Sto nije pronađen"
+
+        # Check if trying to deactivate occupied table
+        if table['is_active']:
+            session = self.sessions.get_open_session(table_id)
+            if session:
+                return False, "Ne možete deaktivirati zauzet sto!"
+
+        new_status = not table['is_active']
+        success = self.tables.set_active(table_id, new_status)
+        if success:
+            status_text = "aktiviran" if new_status else "deaktiviran"
+            return True, f"Sto {status_text}"
+        return False, "Greška pri promeni statusa"
+
+    # ============================================================
+    # Session Management
+    # ============================================================
+
+    def open_table(self, table_id: int, waiter_id: int = None) -> Tuple[bool, str, Optional[int]]:
+        """Open a table (start new session)"""
+        # Check if already open
+        existing = self.sessions.get_open_session(table_id)
+        if existing:
+            return True, "Sto je već otvoren", existing['id']
+
+        session_id = self.sessions.open_session(table_id, waiter_id)
+        return True, "Sto otvoren", session_id
+
+    def close_table(self, session_id: int, payment_type: str = 'cash') -> Tuple[bool, str]:
+        """Close a table (finalize payment)"""
+        session = self.sessions.get_by_id(session_id)
+        if not session:
+            return False, "Sesija nije pronađena"
+
+        if session['status'] != 'open':
+            return False, "Sesija je već zatvorena"
+
+        # Calculate final total
+        total = self.orders.get_session_total(session_id)
+        self.sessions.update_total(session_id, total)
+
+        # Close the session
+        success = self.sessions.close_session(session_id, payment_type)
+        if success:
+            return True, f"Sto zatvoren. Ukupno: {total:.2f} RSD"
+        return False, "Greška pri zatvaranju stola"
+
+    # ============================================================
+    # Order Management
+    # ============================================================
+
+    def add_order(
+        self,
+        session_id: int,
+        item_id: int,
+        quantity: float = 1.0,
+        notes: str = ""
+    ) -> Tuple[bool, str]:
+        """Add an item to a table's order (aggregates if item already exists)"""
+        # Get item from inventory
+        item = self.inventory.get_by_id(item_id)
+        if not item:
+            return False, "Artikal nije pronađen"
+
+        # Check if this item already exists in the session
+        existing_order = self.orders.find_order_by_item(session_id, item_id)
+
+        if existing_order:
+            # Item exists - increment quantity
+            new_qty = existing_order['quantity'] + quantity
+            self.orders.increment_quantity(existing_order['id'], quantity)
+            msg = f"Ažurirano: {new_qty:.0f}x {item['item']}"
+        else:
+            # New item - add to orders
+            item_type = item.get('item_type', 'other')
+            order_id = self.orders.add_order(
+                session_id=session_id,
+                item_id=item_id,
+                item_name=item['item'],
+                quantity=quantity,
+                unit_price=item['price'],
+                item_type=item_type,
+                notes=notes
+            )
+            msg = f"Dodato: {quantity:.0f}x {item['item']}"
+
+        # Update session total
+        total = self.orders.get_session_total(session_id)
+        self.sessions.update_total(session_id, total)
+
+        return True, msg
+
+    def remove_order(self, order_id: int) -> Tuple[bool, str]:
+        """Remove an order from a table"""
+        order = self.orders.get_by_id(order_id)
+        if not order:
+            return False, "Porudžbina nije pronađena"
+
+        session_id = order['session_id']
+        item_name = order['item_name']
+
+        success = self.orders.delete_order(order_id)
+        if success:
+            # Update session total
+            total = self.orders.get_session_total(session_id)
+            self.sessions.update_total(session_id, total)
+            return True, f"Uklonjeno: {item_name}"
+        return False, "Greška pri uklanjanju"
+
+    def update_order_quantity(self, order_id: int, new_quantity: float) -> Tuple[bool, str]:
+        """Update quantity of an existing order"""
+        order = self.orders.get_by_id(order_id)
+        if not order:
+            return False, "Porudžbina nije pronađena"
+
+        if new_quantity <= 0:
+            return self.remove_order(order_id)
+
+        success = self.orders.update_quantity(order_id, new_quantity, order['unit_price'])
+        if success:
+            # Update session total
+            total = self.orders.get_session_total(order['session_id'])
+            self.sessions.update_total(order['session_id'], total)
+            return True, f"Količina ažurirana: {new_quantity}x {order['item_name']}"
+        return False, "Greška pri ažuriranju"
+
+    def get_table_orders(self, session_id: int) -> List[dict]:
+        """Get all orders for a session"""
+        return self.orders.get_session_orders(session_id)
+
+    def get_table_total(self, session_id: int) -> float:
+        """Get total for a session"""
+        return self.orders.get_session_total(session_id)
+
+    def update_order_status(self, order_id: int, status: str) -> Tuple[bool, str]:
+        """Update order status (ordered -> preparing -> served)"""
+        valid_statuses = ['ordered', 'preparing', 'served']
+        if status not in valid_statuses:
+            return False, f"Nevažeći status. Dozvoljeni: {', '.join(valid_statuses)}"
+
+        success = self.orders.update_status(order_id, status)
+        if success:
+            return True, f"Status ažuriran: {status}"
+        return False, "Greška pri ažuriranju statusa"
+
+    # ============================================================
+    # Kitchen / Bar Display
+    # ============================================================
+
+    def get_pending_orders(self) -> List[dict]:
+        """Get all pending orders for kitchen display"""
+        return self.orders.get_pending_orders()
+
+    def get_open_sessions(self) -> List[dict]:
+        """Get all currently open sessions"""
+        return self.sessions.get_open_sessions()
+
+    def get_new_orders_by_type(self, session_id: int, item_type: str) -> List[dict]:
+        """Get new (not yet printed) orders filtered by item type"""
+        return self.orders.get_new_orders_by_type(session_id, item_type)
+
+    def save_last_ticket(self, session_id: int, ticket_text: str) -> bool:
+        """Save last printed ticket for re-printing"""
+        return self.sessions.save_last_ticket(session_id, ticket_text)
+
+    def get_last_ticket(self, session_id: int) -> Optional[str]:
+        """Get last printed ticket for a session"""
+        return self.sessions.get_last_ticket(session_id)
 
 
 class CategoryService:
@@ -1135,17 +1368,28 @@ class CategoryService:
         self.inventory = inventory_repo
 
     def get_all_categories(self, include_inactive: bool = False) -> List[dict]:
+        """Get all categories, optionally including inactive ones"""
         return self.categories.get_all(include_inactive)
 
     def get_category(self, category_id: int) -> Optional[dict]:
+        """Get a specific category by ID"""
         return self.categories.get_by_id(category_id)
 
     def create_category(self, name: str, display_order: int = 0, icon: str = "") -> Tuple[bool, str, Optional[int]]:
+        """
+        Create a new category
+
+        Returns:
+            (success, message, category_id)
+        """
         if not name or not name.strip():
             return False, "Naziv kategorije je obavezan!", None
+
+        # Check for duplicate name
         existing = self.categories.get_by_name(name.strip())
         if existing:
             return False, f"Kategorija '{name}' već postoji!", None
+
         try:
             category_id = self.categories.create(name.strip(), display_order, icon)
             return True, f"Kategorija '{name}' kreirana", category_id
@@ -1153,24 +1397,45 @@ class CategoryService:
             return False, f"Greška: {str(e)}", None
 
     def update_category(self, category_id: int, name: str, display_order: int, icon: str) -> Tuple[bool, str]:
+        """
+        Update a category
+
+        Returns:
+            (success, message)
+        """
         if not name or not name.strip():
             return False, "Naziv kategorije je obavezan!"
+
+        # Check for duplicate name (excluding current category)
         existing = self.categories.get_by_name(name.strip())
         if existing and existing['id'] != category_id:
             return False, f"Kategorija '{name}' već postoji!"
+
         try:
             success = self.categories.update(category_id, name.strip(), display_order, icon)
-            return (True, f"Kategorija '{name}' ažurirana") if success else (False, "Greška pri ažuriranju")
+            if success:
+                return True, f"Kategorija '{name}' ažurirana"
+            return False, "Greška pri ažuriranju kategorije"
         except Exception as e:
             return False, f"Greška: {str(e)}"
 
     def delete_category(self, category_id: int) -> Tuple[bool, str]:
+        """
+        Delete a category (prevents deleting "Bez kategorije")
+
+        Returns:
+            (success, message)
+        """
+        # Prevent deleting the default "Bez kategorije" category (id=1)
         if category_id == 1:
             return False, "Ne možete obrisati kategoriju 'Bez kategorije'!"
+
         category = self.categories.get_by_id(category_id)
         if not category:
             return False, "Kategorija nije pronađena!"
+
         item_count = self.categories.get_item_count(category_id)
+
         try:
             success = self.categories.delete(category_id)
             if success:
@@ -1182,5 +1447,31 @@ class CategoryService:
         except Exception as e:
             return False, f"Greška: {str(e)}"
 
+    def toggle_category_active(self, category_id: int) -> Tuple[bool, str]:
+        """
+        Toggle category active status
+
+        Returns:
+            (success, message)
+        """
+        # Prevent deactivating the default category
+        if category_id == 1:
+            return False, "Ne možete deaktivirati kategoriju 'Bez kategorije'!"
+
+        category = self.categories.get_by_id(category_id)
+        if not category:
+            return False, "Kategorija nije pronađena!"
+
+        new_status = not category['is_active']
+        try:
+            success = self.categories.set_active(category_id, new_status)
+            if success:
+                status_text = "aktivirana" if new_status else "deaktivirana"
+                return True, f"Kategorija '{category['name']}' {status_text}"
+            return False, "Greška pri promeni statusa"
+        except Exception as e:
+            return False, f"Greška: {str(e)}"
+
     def get_items_by_category(self, category_id: Optional[int] = None, search: str = "") -> List[dict]:
+        """Get inventory items filtered by category and search term"""
         return self.inventory.get_by_category(category_id, search)

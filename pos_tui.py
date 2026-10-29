@@ -5,20 +5,65 @@ Beautiful terminal interface
 from typing import Optional
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Header, Footer, Button, DataTable, Input, Label, Static
+from textual.widgets import Header, Footer, Button, DataTable, Input, Label, Static, Select
 from textual.binding import Binding
 from textual.screen import Screen 
 from time import time
 from pos_db_layer import (
     Database, InventoryRepository, SalesRepository,
     InvoiceRepository, UserRepository, RefundRepository,
-    CustomerRepository, UnifiedSalesRepository
+    CustomerRepository, UnifiedSalesRepository,
+    TableRepository, TableSessionRepository, TableOrderRepository,
+    CategoryRepository, SettingsRepository, StockAdjustmentRepository
 )
 from pos_business_logic import (
-        POSService, ReportService, PaymentInfo, DailyReportService, 
-        UserService, RefundService
+        POSService, ReportService, PaymentInfo, DailyReportService,
+        UserService, RefundService, TableService, CategoryService,
+        StockAdjustmentService
 )
 from config import STORE_CONFIG, CONFIG
+from receipt_printer import OrderTicketPrinter
+import csv
+import os
+from datetime import datetime
+
+
+def export_to_csv(data: list, filename: str, headers: list = None) -> tuple:
+    """
+    Export data to CSV file.
+
+    Args:
+        data: List of dicts to export
+        filename: Output filename (will be placed in exports/ folder)
+        headers: Optional list of column headers (keys to include)
+
+    Returns:
+        (success: bool, filepath: str or error message)
+    """
+    try:
+        # Create exports directory if it doesn't exist
+        os.makedirs("exports", exist_ok=True)
+
+        # Add timestamp to filename
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        base_name = os.path.splitext(filename)[0]
+        filepath = f"exports/{base_name}_{timestamp}.csv"
+
+        if not data:
+            return False, "Nema podataka za izvoz"
+
+        # Get headers from first row if not specified
+        if not headers:
+            headers = list(data[0].keys())
+
+        with open(filepath, 'w', newline='', encoding='utf-8') as f:
+            writer = csv.DictWriter(f, fieldnames=headers, extrasaction='ignore')
+            writer.writeheader()
+            writer.writerows(data)
+
+        return True, filepath
+    except Exception as e:
+        return False, str(e)
 
 
 USER = ""
@@ -126,6 +171,1589 @@ class LoginScreen(Screen):
             # Clear password field
             self.query_one("#password-input", Input).value = ""
             self.query_one("#password-input", Input).focus()
+
+
+class RestaurantScreen(Screen):
+    """Restaurant mode - table grid view"""
+
+    CSS = """
+    RestaurantScreen {
+        background: $surface;
+    }
+
+    #restaurant-container {
+        height: 100%;
+        padding: 1;
+    }
+
+    #restaurant-title {
+        text-align: center;
+        text-style: bold;
+        color: $accent;
+        padding: 1;
+        dock: top;
+    }
+
+    #tables-grid {
+        height: 1fr;
+        padding: 1;
+        align: center middle;
+    }
+
+    .table-row {
+        height: auto;
+        width: 100%;
+        align: center middle;
+        padding: 1;
+    }
+
+    .table-btn {
+        width: 24;
+        height: 7;
+        margin: 1;
+    }
+
+    .table-free {
+        background: $success;
+    }
+
+    .table-occupied {
+        background: $warning;
+    }
+
+    .table-placeholder {
+        width: 24;
+        height: 7;
+        margin: 1;
+    }
+    """
+
+    BINDINGS = [
+        Binding("f3", "inventory", "Inventar", show=True),
+        Binding("f4", "reports", "Izveštaji", show=True),
+        Binding("f6", "table_history", "Istorija", show=True),
+        Binding("f7", "sales_history", "Računi", show=True),
+        Binding("f8", "manage_tables", "Stolovi", show=True),
+        Binding("f9", "back", "Odjava", show=True),
+        Binding("f11", "manage_categories", "Kategorije", show=True),
+        Binding("r", "refresh", "Osveži"),
+    ]
+
+    def check_action(self, action: str, parameters: tuple) -> bool | None:
+        """Control binding visibility based on user role"""
+        admin_only = {"manage_tables", "inventory", "manage_categories"}
+        if action in admin_only:
+            return self.app.is_admin()
+        return True
+
+    def action_reports(self) -> None:
+        """F4 - Show restaurant reports"""
+        self.app.push_screen(
+            RestaurantReportScreen(
+                self.app.daily_reports,
+                self.app.table_service.sessions
+            )
+        )
+
+    def action_table_history(self) -> None:
+        """F6 - Show table session history"""
+        self.app.push_screen(
+            TableHistoryScreen(self.app.table_service.sessions)
+        )
+
+    def action_sales_history(self) -> None:
+        """F7 - Show sales history"""
+        self.app.action_sales_history()
+
+    def action_manage_categories(self) -> None:
+        """F11 - Manage item categories"""
+        self.app.push_screen(CategoryManagementScreen(self.app.category_service))
+
+    def __init__(self):
+        super().__init__()
+        self.tables = []
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with Vertical(id="restaurant-container"):
+            yield Static("🍽️  RESTORAN - STOLOVI", id="restaurant-title")
+            yield Vertical(id="tables-grid")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        """Load tables from database"""
+        self.load_tables()
+
+    def load_tables(self) -> None:
+        """Load tables from database and update display"""
+        # Get tables with status from database
+        self.tables = self.app.table_service.get_tables_with_status()
+
+        # Convert DB format to display format
+        for table in self.tables:
+            table['row'] = table.get('position_row', 0)
+            table['col'] = table.get('position_col', 0)
+
+        # Clear and rebuild the grid
+        grid = self.query_one("#tables-grid", Vertical)
+        grid.remove_children()
+
+        if not self.tables:
+            return
+
+        # Build a position map: (row, col) -> table
+        table_map = {}
+        for table in self.tables:
+            table_map[(table['row'], table['col'])] = table
+
+        # Find grid dimensions - only consider rows that have tables
+        rows_with_tables = sorted(set(t['row'] for t in self.tables))
+        max_col = max(t['col'] for t in self.tables)
+
+        # Create rows (only rows that have at least one table)
+        for row_num in rows_with_tables:
+            row_container = Horizontal(classes="table-row")
+            grid.mount(row_container)
+
+            # Render all columns (0 to max_col), with placeholders for empty spots
+            for col_num in range(max_col + 1):
+                table = table_map.get((row_num, col_num))
+
+                if table:
+                    # Render table button
+                    btn_class = "table-btn table-occupied" if table.get("occupied") else "table-btn table-free"
+                    total_text = f"\n{table.get('total', 0):.0f} RSD" if table.get("total", 0) > 0 else "\nSlobodan"
+                    btn = Button(
+                        f"{table['name']}{total_text}",
+                        id=f"table-{table['id']}",
+                        classes=btn_class
+                    )
+                    row_container.mount(btn)
+                else:
+                    # Render empty placeholder (same size as table button)
+                    placeholder = Static("", classes="table-placeholder")
+                    row_container.mount(placeholder)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Handle table button clicks"""
+        btn_id = event.button.id
+
+        if btn_id and btn_id.startswith("table-"):
+            table_id = int(btn_id.split("-")[1])
+            table = next((t for t in self.tables if t["id"] == table_id), None)
+            if table:
+                self.app.push_screen(
+                    TableOrderScreen(table, self.app.table_service, self.app.category_service),
+                    self.handle_table_closed
+                )
+
+    def handle_table_closed(self, result: dict) -> None:
+        """Handle when table order screen is closed"""
+        # Always refresh from database
+        self.load_tables()
+
+    def refresh_tables(self) -> None:
+        """Refresh table display from database"""
+        self.load_tables()
+
+    def action_back(self) -> None:
+        """Go back - for restaurant this logs out"""
+        self.app.action_logout()
+
+    def action_manage_tables(self) -> None:
+        """Open table management (admin only)"""
+        if self.app.require_admin("Upravljanje stolovima"):
+            self.app.push_screen(
+                TableManagementScreen(self.app.table_service),
+                self.handle_tables_updated
+            )
+
+    def action_inventory(self) -> None:
+        """Open inventory management (admin only)"""
+        if self.app.require_admin("Inventar"):
+            self.app.push_screen(InventoryManagementScreen(
+                self.app.pos, self.app.category_service, self.app.adjustment_service
+            ))
+
+    def action_refresh(self) -> None:
+        """Refresh table display"""
+        self.load_tables()
+        self.notify("Osveženo!", severity="information")
+
+    def handle_tables_updated(self, result) -> None:
+        """Handle when tables are updated from management screen"""
+        # Always refresh from database
+        self.load_tables()
+
+
+class RestaurantReportScreen(Screen):
+    """Restaurant-specific reports screen"""
+
+    CSS = """
+    RestaurantReportScreen {
+        background: $surface;
+    }
+
+    #report-container {
+        height: 100%;
+        padding: 1;
+    }
+
+    #report-header {
+        dock: top;
+        height: 3;
+        padding: 1;
+        background: $primary;
+        text-align: center;
+    }
+
+    #report-content {
+        height: 1fr;
+        padding: 1;
+        overflow-y: auto;
+    }
+
+    #controls {
+        dock: bottom;
+        height: auto;
+        layout: horizontal;
+        padding: 1;
+        background: $panel;
+    }
+
+    .section-title {
+        text-style: bold;
+        color: $accent;
+        padding: 1 0;
+    }
+
+    DataTable {
+        height: auto;
+        max-height: 15;
+        margin-bottom: 1;
+    }
+    """
+
+    BINDINGS = [
+        Binding("escape", "close", "Nazad"),
+        Binding("left", "prev_day", "Prethodni dan"),
+        Binding("right", "next_day", "Sledeći dan"),
+        Binding("t", "today", "Danas"),
+    ]
+
+    def __init__(self, daily_reports, session_repo):
+        super().__init__()
+        self.daily_reports = daily_reports
+        self.session_repo = session_repo
+        self.current_date = None
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with Vertical(id="report-container"):
+            yield Static("📊 IZVEŠTAJ RESTORANA", id="report-header")
+
+            with Vertical(id="report-content"):
+                yield Input(placeholder="Datum (YYYY-MM-DD)", id="date-input")
+
+                yield Label("📋 REZIME", classes="section-title")
+                yield Static("", id="summary-content")
+
+                yield Label("🍽️ PRODAJA PO STOLOVIMA", classes="section-title")
+                yield DataTable(id="table-sales", zebra_stripes=True)
+
+                yield Label("👤 PRODAJA PO KONOBARIMA", classes="section-title")
+                yield DataTable(id="waiter-sales", zebra_stripes=True)
+
+                yield Label("⏱️ PROMET PO SATIMA", classes="section-title")
+                yield DataTable(id="hourly-sales", zebra_stripes=True)
+
+            with Horizontal(id="controls"):
+                yield Button("◀ Prethodni", id="prev-btn", variant="default")
+                yield Button("Danas", id="today-btn", variant="primary")
+                yield Button("Sledeći ▶", id="next-btn", variant="default")
+                yield Button("Zatvori [Esc]", id="close-btn", variant="error")
+
+        yield Footer()
+
+    def on_mount(self) -> None:
+        """Setup tables and load today's report"""
+        from datetime import datetime
+        self.current_date = datetime.now().strftime("%Y-%m-%d")
+        self.query_one("#date-input", Input).value = self.current_date
+
+        # Setup data tables
+        table_sales = self.query_one("#table-sales", DataTable)
+        table_sales.add_columns("Sto", "Sesija", "Promet", "Prosek (min)")
+
+        waiter_sales = self.query_one("#waiter-sales", DataTable)
+        waiter_sales.add_columns("Konobar", "Sesija", "Promet", "Prosečan račun")
+
+        hourly_sales = self.query_one("#hourly-sales", DataTable)
+        hourly_sales.add_columns("Sat", "Broj", "Promet")
+
+        self.load_report(self.current_date)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        """Handle date input"""
+        if event.input.id == "date-input":
+            self.current_date = event.value.strip()
+            self.load_report(self.current_date)
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Handle button clicks"""
+        if event.button.id == "prev-btn":
+            self.action_prev_day()
+        elif event.button.id == "next-btn":
+            self.action_next_day()
+        elif event.button.id == "today-btn":
+            self.action_today()
+        elif event.button.id == "close-btn":
+            self.action_close()
+
+    def action_prev_day(self) -> None:
+        """Go to previous day"""
+        from datetime import datetime, timedelta
+        current = datetime.strptime(self.current_date, "%Y-%m-%d")
+        self.current_date = (current - timedelta(days=1)).strftime("%Y-%m-%d")
+        self.query_one("#date-input", Input).value = self.current_date
+        self.load_report(self.current_date)
+
+    def action_next_day(self) -> None:
+        """Go to next day"""
+        from datetime import datetime, timedelta
+        current = datetime.strptime(self.current_date, "%Y-%m-%d")
+        self.current_date = (current + timedelta(days=1)).strftime("%Y-%m-%d")
+        self.query_one("#date-input", Input).value = self.current_date
+        self.load_report(self.current_date)
+
+    def action_today(self) -> None:
+        """Go to today"""
+        from datetime import datetime
+        self.current_date = datetime.now().strftime("%Y-%m-%d")
+        self.query_one("#date-input", Input).value = self.current_date
+        self.load_report(self.current_date)
+
+    def action_close(self) -> None:
+        """Close screen"""
+        self.dismiss()
+
+    def load_report(self, date: str) -> None:
+        """Load and display restaurant report"""
+        report = self.daily_reports.generate_restaurant_report(date, self.session_repo)
+
+        # Update summary
+        summary = self.query_one("#summary-content", Static)
+        if not report.get('has_data'):
+            summary.update(f"\n  {report.get('message', 'Nema podataka')}\n")
+            self._clear_tables()
+            return
+
+        s = report['summary']
+        summary_text = f"""
+  Ukupan promet:     {s['total_revenue']:>12.2f} RSD
+  Broj sesija:       {s['total_sessions']:>12}
+  Prosečan račun:    {s['avg_ticket']:>12.2f} RSD
+  Prosečno trajanje: {s['avg_duration_minutes']:>12.1f} min
+  Min trajanje:      {s['min_duration_minutes']:>12.1f} min
+  Max trajanje:      {s['max_duration_minutes']:>12.1f} min
+"""
+        summary.update(summary_text)
+
+        # Update table sales
+        table_sales = self.query_one("#table-sales", DataTable)
+        table_sales.clear()
+        for row in report.get('sales_by_table', []):
+            if row['session_count'] > 0:
+                table_sales.add_row(
+                    row['table_name'],
+                    str(row['session_count']),
+                    f"{row['total_revenue']:.2f}",
+                    f"{row['avg_duration_minutes'] or 0:.1f}"
+                )
+
+        # Update waiter sales
+        waiter_sales = self.query_one("#waiter-sales", DataTable)
+        waiter_sales.clear()
+        for row in report.get('sales_by_waiter', []):
+            waiter_sales.add_row(
+                row['waiter_name'] or 'Nepoznat',
+                str(row['session_count']),
+                f"{row['total_revenue']:.2f}",
+                f"{row['avg_ticket'] or 0:.2f}"
+            )
+
+        # Update hourly sales
+        hourly_sales = self.query_one("#hourly-sales", DataTable)
+        hourly_sales.clear()
+        for hour, data in report.get('hourly_sessions', []):
+            hourly_sales.add_row(
+                f"{hour}:00",
+                str(data['count']),
+                f"{data['revenue']:.2f}"
+            )
+
+    def _clear_tables(self) -> None:
+        """Clear all data tables"""
+        self.query_one("#table-sales", DataTable).clear()
+        self.query_one("#waiter-sales", DataTable).clear()
+        self.query_one("#hourly-sales", DataTable).clear()
+
+
+class TableHistoryScreen(Screen):
+    """Screen for viewing past table sessions"""
+
+    CSS = """
+    TableHistoryScreen {
+        background: $surface;
+    }
+
+    #history-container {
+        height: 100%;
+        padding: 1;
+    }
+
+    #history-header {
+        dock: top;
+        height: 3;
+        padding: 1;
+        background: $primary;
+        text-align: center;
+    }
+
+    #session-details {
+        height: auto;
+        max-height: 10;
+        padding: 1;
+        background: $panel;
+        margin-bottom: 1;
+    }
+
+    #controls {
+        dock: bottom;
+        height: auto;
+        layout: horizontal;
+        padding: 1;
+        background: $panel;
+    }
+
+    DataTable {
+        height: 1fr;
+    }
+    """
+
+    BINDINGS = [
+        Binding("escape", "close", "Nazad"),
+        Binding("enter", "view_details", "Detalji"),
+    ]
+
+    def __init__(self, session_repo, table_id: int = None):
+        super().__init__()
+        self.session_repo = session_repo
+        self.table_id = table_id  # Optional filter by table
+        self.sessions = []
+
+    def compose(self) -> ComposeResult:
+        title = "📜 ISTORIJA SESIJA"
+        if self.table_id:
+            title += f" (Sto #{self.table_id})"
+
+        yield Header()
+        with Vertical(id="history-container"):
+            yield Static(title, id="history-header")
+            yield Static("Izaberite sesiju za detalje", id="session-details")
+            yield DataTable(id="sessions-table", zebra_stripes=True)
+            with Horizontal(id="controls"):
+                yield Button("Detalji [Enter]", id="details-btn", variant="primary")
+                yield Button("Zatvori [Esc]", id="close-btn", variant="error")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        """Setup table and load data"""
+        table = self.query_one("#sessions-table", DataTable)
+        table.add_columns("ID", "Sto", "Konobar", "Početak", "Kraj", "Trajanje", "Iznos", "Plaćanje")
+        table.cursor_type = "row"
+        self.load_sessions()
+
+    def load_sessions(self) -> None:
+        """Load session history from database"""
+        self.sessions = self.session_repo.get_session_history(limit=100, table_id=self.table_id)
+
+        table = self.query_one("#sessions-table", DataTable)
+        table.clear()
+
+        for session in self.sessions:
+            # Calculate duration
+            duration = ""
+            if session.get('opened_at') and session.get('closed_at'):
+                try:
+                    from datetime import datetime
+                    # Handle ISO format with T separator
+                    opened = session['opened_at'].replace('T', ' ')
+                    closed = session['closed_at'].replace('T', ' ')
+                    start = datetime.strptime(opened[:19], "%Y-%m-%d %H:%M:%S")
+                    end = datetime.strptime(closed[:19], "%Y-%m-%d %H:%M:%S")
+                    mins = int((end - start).total_seconds() / 60)
+                    duration = f"{mins} min"
+                except:
+                    duration = "-"
+
+            # Format timestamps for display
+            opened_display = session.get('opened_at', '')[:16].replace('T', ' ')
+            closed_display = session.get('closed_at', '')[:16].replace('T', ' ') if session.get('closed_at') else '-'
+
+            table.add_row(
+                str(session['id']),
+                session.get('table_name', '-'),
+                session.get('waiter_name', '-') or '-',
+                opened_display,
+                closed_display,
+                duration,
+                f"{session.get('total_amount', 0) or 0:.2f}",
+                session.get('payment_type', '-') or '-'
+            )
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Handle button clicks"""
+        if event.button.id == "details-btn":
+            self.action_view_details()
+        elif event.button.id == "close-btn":
+            self.action_close()
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        """Show session details when row selected"""
+        self.show_session_details(event.cursor_row)
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        """Update details when cursor moves"""
+        if event.cursor_row is not None and event.cursor_row < len(self.sessions):
+            self.show_session_details(event.cursor_row)
+
+    def show_session_details(self, row_index: int) -> None:
+        """Show details for selected session"""
+        if row_index >= len(self.sessions):
+            return
+
+        session = self.sessions[row_index]
+        details = self.query_one("#session-details", Static)
+
+        detail_text = f"""
+  Sesija #{session['id']} - {session.get('table_name', '-')}
+  Konobar: {session.get('waiter_name', '-') or 'Nepoznat'}
+  Status: {session.get('status', '-')}
+  Ukupno: {session.get('total_amount', 0) or 0:.2f} RSD
+  Plaćanje: {session.get('payment_type', '-') or '-'}
+"""
+        details.update(detail_text)
+
+    def action_view_details(self) -> None:
+        """View full details of selected session"""
+        table = self.query_one("#sessions-table", DataTable)
+        if table.cursor_row is not None and table.cursor_row < len(self.sessions):
+            self.show_session_details(table.cursor_row)
+
+    def action_close(self) -> None:
+        """Close screen"""
+        self.dismiss()
+
+
+class TableManagementScreen(Screen):
+    """Admin screen for managing restaurant tables"""
+
+    CSS = """
+    TableManagementScreen {
+        background: $surface;
+    }
+
+    #table-mgmt-container {
+        height: 100%;
+        padding: 1;
+    }
+
+    #table-mgmt-title {
+        text-align: center;
+        text-style: bold;
+        color: $accent;
+        padding: 1;
+        dock: top;
+    }
+
+    #tables-list {
+        height: 1fr;
+        border: solid $primary;
+        margin: 1 0;
+    }
+
+    #controls {
+        dock: bottom;
+        height: auto;
+        layout: horizontal;
+        padding: 1;
+        background: $panel;
+    }
+
+    Button {
+        margin: 0 1;
+    }
+    """
+
+    BINDINGS = [
+        Binding("escape", "close", "Zatvori"),
+        Binding("n", "new_table", "Novi sto"),
+        Binding("e", "edit_table", "Izmeni"),
+        Binding("d", "delete_table", "Obriši"),
+        Binding("a", "toggle_active", "Aktiviraj/Deaktiviraj"),
+    ]
+
+    def __init__(self, table_service):
+        super().__init__()
+        self.table_service = table_service
+        self.tables = []
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        with Vertical(id="table-mgmt-container"):
+            yield Static("🪑 UPRAVLJANJE STOLOVIMA", id="table-mgmt-title")
+            yield DataTable(id="tables-list")
+
+            with Horizontal(id="controls"):
+                yield Button("Novi sto [N]", id="new-btn", variant="success")
+                yield Button("Izmeni [E]", id="edit-btn", variant="primary")
+                yield Button("Aktiviraj/Deakt. [A]", id="toggle-btn", variant="warning")
+                yield Button("Obriši [D]", id="delete-btn", variant="error")
+                yield Button("Zatvori [Esc]", id="close-btn", variant="default")
+
+        yield Footer()
+
+    def on_mount(self) -> None:
+        """Setup table"""
+        table = self.query_one("#tables-list", DataTable)
+        table.add_columns("ID", "Naziv", "Red", "Kolona", "Kapacitet", "Aktivan")
+        table.cursor_type = "row"
+        self.load_tables()
+
+    def load_tables(self) -> None:
+        """Load tables from database"""
+        table = self.query_one("#tables-list", DataTable)
+        table.clear()
+
+        # Get tables from database
+        self.tables = self.table_service.get_all_tables()
+
+        # Sort by row, then column
+        sorted_tables = sorted(self.tables, key=lambda t: (t.get("position_row", 0), t.get("position_col", 0)))
+
+        for t in sorted_tables:
+            table.add_row(
+                str(t["id"]),
+                t["name"],
+                str(t.get("position_row", 0)),
+                str(t.get("position_col", 0)),
+                str(t.get("capacity", 4)),
+                "DA" if t.get("is_active", True) else "NE"
+            )
+
+    def get_selected_table(self) -> Optional[dict]:
+        """Get currently selected table"""
+        table = self.query_one("#tables-list", DataTable)
+        if table.cursor_row is not None:
+            row = table.get_row_at(table.cursor_row)
+            table_id = int(row[0])
+            return next((t for t in self.tables if t["id"] == table_id), None)
+        return None
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Handle button clicks"""
+        btn_id = event.button.id
+
+        if btn_id == "new-btn":
+            self.action_new_table()
+        elif btn_id == "edit-btn":
+            self.action_edit_table()
+        elif btn_id == "toggle-btn":
+            self.action_toggle_active()
+        elif btn_id == "delete-btn":
+            self.action_delete_table()
+        elif btn_id == "close-btn":
+            self.action_close()
+
+    def action_new_table(self) -> None:
+        """Add new table"""
+        # Find next table number for default name
+        max_num = len(self.tables) + 1
+        new_table = {
+            "id": 0,  # Will be assigned by database
+            "name": f"Sto {max_num}",
+            "position_row": 0,
+            "position_col": 0,
+            "capacity": 4,
+            "is_active": True
+        }
+        self.app.push_screen(
+            AddEditTableScreen(new_table, self.table_service, is_new=True),
+            self.handle_table_saved
+        )
+
+    def action_edit_table(self) -> None:
+        """Edit selected table"""
+        table = self.get_selected_table()
+        if table:
+            self.app.push_screen(
+                AddEditTableScreen(table.copy(), self.table_service, is_new=False),
+                self.handle_table_saved
+            )
+        else:
+            self.notify("Izaberite sto!", severity="warning")
+
+    def handle_table_saved(self, result: dict) -> None:
+        """Handle saved table from AddEditTableScreen"""
+        if result and result.get("saved"):
+            self.load_tables()
+            self.notify("Sto sačuvan!", severity="success")
+
+    def action_toggle_active(self) -> None:
+        """Toggle table active status"""
+        table = self.get_selected_table()
+        if table:
+            success, msg = self.table_service.toggle_table_active(table["id"])
+            if success:
+                self.load_tables()
+                self.notify(msg, severity="success")
+            else:
+                self.notify(msg, severity="error")
+        else:
+            self.notify("Izaberite sto!", severity="warning")
+
+    def action_delete_table(self) -> None:
+        """Delete selected table"""
+        table = self.get_selected_table()
+        if table:
+            success, msg = self.table_service.delete_table(table["id"])
+            if success:
+                self.load_tables()
+                self.notify(msg, severity="warning")
+            else:
+                self.notify(msg, severity="error")
+        else:
+            self.notify("Izaberite sto!", severity="warning")
+
+    def action_close(self) -> None:
+        """Close screen"""
+        self.dismiss({"updated": True})
+
+
+class AddEditTableScreen(Screen):
+    """Screen for adding or editing a table"""
+
+    CSS = """
+    AddEditTableScreen {
+        align: center middle;
+        background: $surface-darken-1;
+    }
+
+    #form-container {
+        width: 60;
+        height: auto;
+        border: thick $accent;
+        background: $surface;
+        padding: 2;
+    }
+
+    #form-title {
+        text-align: center;
+        text-style: bold;
+        color: $accent;
+        padding: 1;
+    }
+
+    .form-label {
+        padding: 1 0 0 0;
+        color: $text;
+    }
+
+    Input {
+        margin-bottom: 1;
+    }
+
+    #form-row {
+        height: auto;
+        width: 100%;
+    }
+
+    .half-input {
+        width: 1fr;
+        margin: 0 1;
+    }
+
+    #buttons {
+        height: auto;
+        layout: horizontal;
+        padding: 1 0;
+    }
+
+    #buttons Button {
+        width: 1fr;
+        margin: 0 1;
+    }
+    """
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Odustani"),
+    ]
+
+    def __init__(self, table: dict, table_service, is_new: bool = False):
+        super().__init__()
+        self.table = table
+        self.table_service = table_service
+        self.is_new = is_new
+
+    def compose(self) -> ComposeResult:
+        title = "NOVI STO" if self.is_new else f"IZMENI - {self.table['name']}"
+
+        with Vertical(id="form-container"):
+            yield Static(f"🪑 {title}", id="form-title")
+
+            yield Label("Naziv stola:", classes="form-label")
+            yield Input(value=self.table.get("name", ""), id="name-input")
+
+            with Horizontal(id="form-row"):
+                with Vertical(classes="half-input"):
+                    yield Label("Red (0-9):", classes="form-label")
+                    yield Input(value=str(self.table.get("position_row", 0)), id="row-input", type="integer")
+
+                with Vertical(classes="half-input"):
+                    yield Label("Kolona (0-9):", classes="form-label")
+                    yield Input(value=str(self.table.get("position_col", 0)), id="col-input", type="integer")
+
+            yield Label("Kapacitet (broj mesta):", classes="form-label")
+            yield Input(value=str(self.table.get("capacity", 4)), id="capacity-input", type="integer")
+
+            with Horizontal(id="buttons"):
+                yield Button("Sačuvaj", id="save-btn", variant="success")
+                yield Button("Odustani", id="cancel-btn", variant="default")
+
+    def on_mount(self) -> None:
+        """Focus first input"""
+        self.query_one("#name-input", Input).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Handle button clicks"""
+        if event.button.id == "save-btn":
+            self.action_save()
+        elif event.button.id == "cancel-btn":
+            self.action_cancel()
+
+    def action_save(self) -> None:
+        """Save table to database"""
+        name = self.query_one("#name-input", Input).value.strip()
+        row_str = self.query_one("#row-input", Input).value.strip()
+        col_str = self.query_one("#col-input", Input).value.strip()
+        capacity_str = self.query_one("#capacity-input", Input).value.strip()
+
+        # Validate
+        if not name:
+            self.notify("Unesite naziv stola!", severity="error")
+            return
+
+        try:
+            row = int(row_str) if row_str else 0
+            col = int(col_str) if col_str else 0
+            capacity = int(capacity_str) if capacity_str else 4
+
+            if row < 0 or row > 9 or col < 0 or col > 9:
+                self.notify("Red i kolona moraju biti 0-9!", severity="error")
+                return
+
+            if capacity < 1:
+                self.notify("Kapacitet mora biti bar 1!", severity="error")
+                return
+
+        except ValueError:
+            self.notify("Unesite ispravne brojeve!", severity="error")
+            return
+
+        # Save to database
+        if self.is_new:
+            success, msg, table_id = self.table_service.create_table(name, row, col, capacity)
+        else:
+            success, msg = self.table_service.update_table(self.table["id"], name, row, col, capacity)
+
+        if success:
+            self.dismiss({"saved": True})
+        else:
+            self.notify(msg, severity="error")
+
+    def action_cancel(self) -> None:
+        """Cancel without saving"""
+        self.dismiss({"saved": False})
+
+
+class TableOrderScreen(Screen):
+    """Screen for managing orders at a single table"""
+
+    CSS = """
+    TableOrderScreen {
+        background: $surface;
+    }
+
+    #table-order-container {
+        height: 100%;
+        padding: 1;
+    }
+
+    #table-header {
+        dock: top;
+        height: auto;
+        padding: 1;
+        background: $primary;
+        text-align: center;
+    }
+
+    #main-content {
+        height: 1fr;
+    }
+
+    #menu-panel {
+        width: 3fr;
+        border: solid $primary;
+        padding: 1;
+    }
+
+    #order-panel {
+        width: 2fr;
+        border: solid $accent;
+        padding: 1;
+    }
+
+    #order-total {
+        padding: 1;
+        text-style: bold;
+        background: $success;
+        color: $text;
+        text-align: center;
+    }
+
+    #controls {
+        dock: bottom;
+        height: auto;
+        layout: horizontal;
+        padding: 1;
+        background: $panel;
+    }
+
+    .panel-label {
+        padding: 1 0;
+        text-style: bold;
+        color: $accent;
+    }
+
+    DataTable {
+        height: 1fr;
+    }
+
+    #search-input {
+        margin-bottom: 1;
+    }
+
+    #category-tabs {
+        height: auto;
+        margin-bottom: 1;
+        overflow-x: auto;
+    }
+
+    .category-tab {
+        min-width: 10;
+        margin-right: 1;
+    }
+
+    .category-tab-active {
+        background: $accent;
+    }
+    """
+
+    BINDINGS = [
+        Binding("escape", "back", "Nazad"),
+        Binding("enter", "add_item", "Dodaj"),
+        Binding("-", "remove_item", "Ukloni"),
+        Binding("q", "change_quantity", "Količina"),
+        Binding("c", "clear_orders", "Očisti"),
+        Binding("f4", "reports", "Izveštaji"),
+        Binding("f5", "print_bill", "Račun"),
+        Binding("f7", "sales_history", "Prethodni"),
+        Binding("p", "print_order", "Štampaj"),
+        Binding("r", "reprint_order", "Ponovi"),
+    ]
+
+    def __init__(self, table: dict, table_service, category_service=None):
+        super().__init__()
+        self.table = table
+        self.table_service = table_service
+        self.category_service = category_service
+        self.session_id = None
+        self.orders = []
+        self.selected_category_id = None  # None means "all categories"
+        self.categories = []
+        # Note: last_printed_ticket is now stored in session (database) for persistence
+
+    def compose(self) -> ComposeResult:
+        # Load categories for tabs
+        if self.category_service:
+            self.categories = self.category_service.get_all_categories()
+
+        yield Header()
+        with Vertical(id="table-order-container"):
+            yield Static(f"🍽️  {self.table['name'].upper()}", id="table-header")
+
+            with Horizontal(id="main-content"):
+                # Left panel - Menu items
+                with Vertical(id="menu-panel"):
+                    yield Label("📋 MENI", classes="panel-label")
+
+                    # Category filter tabs
+                    with Horizontal(id="category-tabs"):
+                        yield Button("Sve", id="cat-all", variant="primary", classes="category-tab category-tab-active")
+                        for cat in self.categories:
+                            label = f"{cat['icon']} {cat['name']}" if cat['icon'] else cat['name']
+                            yield Button(label, id=f"cat-{cat['id']}", variant="default", classes="category-tab")
+
+                    yield Input(placeholder="Pretraga artikala...", id="search-input")
+                    yield DataTable(id="menu-table", zebra_stripes=True)
+
+                # Right panel - Current orders
+                with Vertical(id="order-panel"):
+                    yield Label("📝 PORUDŽBINA", classes="panel-label")
+                    yield DataTable(id="order-table", zebra_stripes=True)
+                    yield Static(f"UKUPNO: {self.calculate_total():.2f} RSD", id="order-total")
+
+            with Horizontal(id="controls"):
+                yield Button("Dodaj [Enter]", id="add-btn", variant="primary")
+                yield Button("Ukloni [-]", id="remove-btn", variant="error")
+                yield Button("Štampaj [P]", id="print-order-btn", variant="default")
+                yield Button("Naplati [F5]", id="print-bill-btn", variant="success")
+                yield Button("Nazad [Esc]", id="back-btn", variant="default")
+
+        yield Footer()
+
+    def on_mount(self) -> None:
+        """Setup tables and open/get session"""
+        # Get or create session for this table
+        waiter_id = self.app.current_user.get('id') if self.app.current_user else None
+        success, msg, session_id = self.table_service.open_table(self.table['id'], waiter_id)
+        self.session_id = session_id
+
+        # Restore last selected category from app
+        if hasattr(self.app, 'last_category_id') and self.app.last_category_id is not None:
+            self.selected_category_id = self.app.last_category_id
+
+        # Setup menu table
+        menu_table = self.query_one("#menu-table", DataTable)
+        menu_table.add_columns("ID", "Artikal", "Cena")
+        menu_table.cursor_type = "row"
+        self.load_menu()
+
+        # Update category tabs to reflect restored selection
+        self.update_category_tabs()
+
+        # Setup order table
+        order_table = self.query_one("#order-table", DataTable)
+        order_table.add_columns("ID", "Artikal", "Kol.", "Cena", "Ukupno")
+        order_table.cursor_type = "row"
+        self.load_orders()
+
+        # Focus search input for quick item entry
+        self.query_one("#search-input", Input).focus()
+
+    def load_menu(self, search: str = "") -> None:
+        """Load menu items from inventory, optionally filtered by category"""
+        menu_table = self.query_one("#menu-table", DataTable)
+        menu_table.clear()
+
+        # Use category filtering if category_service is available
+        if self.category_service and self.selected_category_id is not None:
+            items = self.category_service.get_items_by_category(
+                self.selected_category_id, search
+            )
+        else:
+            # No category filter - show all items (filtered by search if provided)
+            items = self.table_service.inventory.get_by_category(None, search)
+
+        for item in items:
+            menu_table.add_row(
+                str(item["id"]),
+                item["item"],
+                f"{item['price']:.2f}"
+            )
+
+    def update_category_tabs(self) -> None:
+        """Update category tab button appearances"""
+        # Reset all tabs to default
+        all_btn = self.query_one("#cat-all", Button)
+        all_btn.variant = "primary" if self.selected_category_id is None else "default"
+        all_btn.remove_class("category-tab-active")
+        if self.selected_category_id is None:
+            all_btn.add_class("category-tab-active")
+
+        for cat in self.categories:
+            try:
+                btn = self.query_one(f"#cat-{cat['id']}", Button)
+                is_selected = self.selected_category_id == cat['id']
+                btn.variant = "primary" if is_selected else "default"
+                btn.remove_class("category-tab-active")
+                if is_selected:
+                    btn.add_class("category-tab-active")
+            except Exception:
+                pass  # Button might not exist
+
+    def load_orders(self) -> None:
+        """Load current orders from database"""
+        order_table = self.query_one("#order-table", DataTable)
+        order_table.clear()
+
+        if self.session_id:
+            self.orders = self.table_service.get_table_orders(self.session_id)
+
+        for order in self.orders:
+            order_table.add_row(
+                str(order["id"]),
+                order["item_name"],
+                str(order["quantity"]),
+                f"{order['unit_price']:.2f}",
+                f"{order['total_price']:.2f}"
+            )
+
+        self.update_total()
+
+    def calculate_total(self) -> float:
+        """Calculate total for all orders"""
+        if self.session_id:
+            return self.table_service.get_table_total(self.session_id)
+        return 0.0
+
+    def update_total(self) -> None:
+        """Update total display"""
+        total = self.calculate_total()
+        self.query_one("#order-total", Static).update(f"UKUPNO: {total:.2f} RSD")
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        """Handle search input"""
+        if event.input.id == "search-input":
+            self.load_menu(event.value)
+
+    def handle_category_click(self, category_id: Optional[int]) -> None:
+        """Handle category tab selection"""
+        self.selected_category_id = category_id
+        self.update_category_tabs()
+        # Reload menu with current search term
+        search_input = self.query_one("#search-input", Input)
+        self.load_menu(search_input.value)
+
+        # Save to app for persistence across table switches
+        if hasattr(self.app, 'last_category_id'):
+            self.app.last_category_id = category_id
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        """Handle Enter/double-click on menu table to add item"""
+        if event.data_table.id == "menu-table":
+            self.action_add_item()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Handle button clicks"""
+        btn_id = event.button.id
+
+        # Handle category tab clicks
+        if btn_id == "cat-all":
+            self.handle_category_click(None)
+            return
+        elif btn_id.startswith("cat-"):
+            try:
+                category_id = int(btn_id.replace("cat-", ""))
+                self.handle_category_click(category_id)
+                return
+            except ValueError:
+                pass
+
+        if btn_id == "add-btn":
+            self.action_add_item()
+        elif btn_id == "remove-btn":
+            self.action_remove_item()
+        elif btn_id == "print-order-btn":
+            self.action_print_order()
+        elif btn_id == "print-bill-btn":
+            self.action_print_bill()
+        elif btn_id == "back-btn":
+            self.action_back()
+
+    def action_add_item(self) -> None:
+        """Add selected menu item to order"""
+        if not self.session_id:
+            self.notify("Greška: sesija nije otvorena!", severity="error")
+            return
+
+        menu_table = self.query_one("#menu-table", DataTable)
+        if menu_table.cursor_row is not None:
+            row = menu_table.get_row_at(menu_table.cursor_row)
+            item_id = int(row[0])
+            item_name = row[1]
+
+            # Add to database
+            success, msg = self.table_service.add_order(self.session_id, item_id)
+
+            if success:
+                self.load_orders()
+                self.notify(msg, severity="information")
+            else:
+                self.notify(msg, severity="error")
+
+    def action_remove_item(self) -> None:
+        """Remove selected item from order"""
+        order_table = self.query_one("#order-table", DataTable)
+        if order_table.cursor_row is not None and self.orders:
+            if order_table.cursor_row < len(self.orders):
+                order = self.orders[order_table.cursor_row]
+                order_id = order['id']
+
+                # Remove from database
+                success, msg = self.table_service.remove_order(order_id)
+
+                if success:
+                    self.load_orders()
+                    self.notify(msg, severity="warning")
+                else:
+                    self.notify(msg, severity="error")
+
+    def action_change_quantity(self) -> None:
+        """Change quantity of selected order item"""
+        order_table = self.query_one("#order-table", DataTable)
+        if order_table.cursor_row is not None and self.orders:
+            if order_table.cursor_row < len(self.orders):
+                order = self.orders[order_table.cursor_row]
+
+                # Get item info for the screen
+                item_info = {
+                    'item': order['item_name'],
+                    'quantity': order['quantity'],
+                    'price': order['unit_price']
+                }
+
+                def handle_quantity(new_qty):
+                    if new_qty is not None and new_qty > 0:
+                        success, msg = self.table_service.update_order_quantity(
+                            order['id'], new_qty
+                        )
+                        if success:
+                            self.load_orders()
+                            self.notify(msg, severity="information")
+                        else:
+                            self.notify(msg, severity="error")
+                    elif new_qty == 0:
+                        # Remove item if quantity is 0
+                        self.table_service.remove_order(order['id'])
+                        self.load_orders()
+                        self.notify(f"Uklonjeno: {order['item_name']}", severity="warning")
+
+                self.app.push_screen(QuantityInputScreen(item_info), handle_quantity)
+        else:
+            self.notify("Izaberite stavku za izmenu!", severity="warning")
+
+    def action_clear_orders(self) -> None:
+        """Clear all orders from this table"""
+        if not self.orders:
+            self.notify("Nema porudžbina za brisanje!", severity="warning")
+            return
+
+        def confirm_clear(confirmed):
+            if confirmed:
+                # Remove all orders
+                for order in self.orders:
+                    self.table_service.remove_order(order['id'])
+                self.load_orders()
+                self.notify("Sve porudžbine obrisane!", severity="warning")
+
+        self.app.push_screen(
+            ConfirmDialog(
+                "Da li ste sigurni da želite obrisati sve porudžbine?",
+                "Brisanje porudžbina"
+            ),
+            confirm_clear
+        )
+
+    def action_print_order(self) -> None:
+        """Print order ticket for kitchen/bar"""
+        # Get new orders (status='ordered')
+        new_orders = [o for o in self.orders if o.get('status') == 'ordered']
+        if not new_orders:
+            # No new orders - hint about re-print if there's a previous ticket
+            last_ticket = self.table_service.get_last_ticket(self.session_id)
+            if last_ticket:
+                self.notify("Nema novih porudžbina. Pritisnite R za ponovnu štampu.", severity="warning")
+            else:
+                self.notify("Nema porudžbina za štampu!", severity="warning")
+            return
+
+        # Get waiter name
+        waiter_name = self.app.current_user.get('full_name') if self.app.current_user else None
+
+        # Generate tickets using OrderTicketPrinter
+        ticket_printer = OrderTicketPrinter()
+        ticket_text = ticket_printer.generate_combined_ticket(
+            table_name=self.table['name'],
+            orders=new_orders,
+            waiter_name=waiter_name
+        )
+
+        if not ticket_text:
+            self.notify("Nema stavki za štampu!", severity="warning")
+            return
+
+        # Store ticket in session for re-printing (persists across screen exits)
+        self.table_service.save_last_ticket(self.session_id, ticket_text)
+
+        # Show ticket screen
+        def handle_ticket_result(result):
+            if result and result.get('printed'):
+                # Mark orders as 'preparing'
+                for order in new_orders:
+                    self.table_service.update_order_status(order['id'], 'preparing')
+                self.load_orders()
+                # Note: OrderTicketScreen already shows "Porudžbina poslata na štampanje!"
+
+        self.app.push_screen(OrderTicketScreen(ticket_text), handle_ticket_result)
+
+    def action_reprint_order(self) -> None:
+        """Re-print the last order ticket"""
+        # Get ticket from session (persists across screen exits)
+        last_ticket = self.table_service.get_last_ticket(self.session_id)
+        if not last_ticket:
+            self.notify("Nema prethodne porudžbine za štampu!", severity="warning")
+            return
+
+        # Show ticket screen for re-print (OrderTicketScreen handles the notification)
+        self.app.push_screen(OrderTicketScreen(last_ticket))
+
+    def action_print_bill(self) -> None:
+        """Print bill and close table - opens payment screen"""
+        if not self.orders:
+            self.notify("Nema porudžbina za naplatu!", severity="warning")
+            return
+
+        # Calculate total
+        total = self.calculate_total()
+
+        # Open payment screen
+        self.app.push_screen(
+            PaymentScreen(total, self.app.customer_repo),
+            self.handle_payment_result
+        )
+
+    def handle_payment_result(self, payment_info: PaymentInfo) -> None:
+        """Handle completed payment from PaymentScreen"""
+        if not payment_info:
+            self.notify("Plaćanje otkazano", severity="warning")
+            return
+
+        # Store payment info for after_payment_complete
+        self.last_payment_info = payment_info
+
+        # Convert orders to sale items format
+        sale_items = []
+        for order in self.orders:
+            sale_items.append({
+                'id': order['item_id'],
+                'quantity': order['quantity']
+            })
+
+        # Process the sale using POSService
+        try:
+            result = self.app.pos.sell_items(
+                items=sale_items,
+                payment_info=payment_info,
+                allow_oversell=CONFIG["allow_oversell"]
+            )
+
+            if not result.success:
+                self.notify(f"Greška: {result.message}", severity="error")
+                return
+
+            # Get the receipt
+            last_sale_id = result.sale_id
+            if last_sale_id:
+                sale_record = self.app.unified_sales.get_by_id(last_sale_id)
+
+                if sale_record and sale_record.get('receipt_text'):
+                    # Prepare sale_data for receipt viewer
+                    from datetime import datetime
+                    sale_data = {
+                        'items': result.sale_items,
+                        'customer_info': result.customer_info,
+                        'payment_info': {
+                            'payment_type': payment_info.payment_type,
+                            'cash_amount': payment_info.cash_amount,
+                            'card_amount': payment_info.card_amount,
+                            'amount_tendered': payment_info.amount_tendered,
+                            'change_given': payment_info.change_given,
+                        },
+                        'timestamp': datetime.now().strftime("%d.%m.%Y %H:%M:%S")
+                    }
+
+                    # Add table info to receipt
+                    table_header = f"\n{'=' * 40}\n"
+                    table_header += f"{self.table['name']}".center(40) + "\n"
+                    table_header += f"{'=' * 40}\n"
+                    receipt_text = table_header + sale_record['receipt_text']
+
+                    # Show receipt viewer
+                    self.app.push_screen(
+                        ReceiptViewerScreen(receipt_text, last_sale_id, sale_data),
+                        self.after_payment_complete
+                    )
+                else:
+                    self.after_payment_complete()
+            else:
+                self.after_payment_complete()
+
+        except Exception as e:
+            self.notify(f"Greška pri prodaji: {str(e)}", severity="error")
+
+    def after_payment_complete(self, result=None) -> None:
+        """Called after receipt is shown - close the table"""
+        # Get payment type from stored payment info
+        payment_type = getattr(self, 'last_payment_info', None)
+        payment_type = payment_type.payment_type if payment_type else 'cash'
+
+        # Close session
+        success, msg = self.table_service.close_table(self.session_id, payment_type)
+
+        if success:
+            self.notify(f"✅ {self.table['name']} zatvoreno!", severity="success")
+            self.dismiss({"closed": True})
+        else:
+            self.notify(msg, severity="error")
+
+    def action_reports(self) -> None:
+        """F4 - Show restaurant reports"""
+        self.app.push_screen(
+            RestaurantReportScreen(
+                self.app.daily_reports,
+                self.table_service.sessions
+            )
+        )
+
+    def action_sales_history(self) -> None:
+        """F7 - Show sales history"""
+        self.app.action_sales_history()
+
+    def action_back(self) -> None:
+        """Go back to table grid"""
+        # If no orders, close the empty session to keep table "free"
+        if not self.orders and self.session_id:
+            self.table_service.close_table(self.session_id)
+        self.dismiss({"closed": False})
+
+
+class OrderTicketScreen(Screen):
+    """Screen for displaying and printing order tickets for kitchen/bar"""
+
+    CSS = """
+    OrderTicketScreen {
+        align: center middle;
+    }
+
+    #ticket-dialog {
+        width: 50;
+        height: auto;
+        max-height: 90%;
+        border: thick $warning;
+        background: $surface;
+        padding: 1 2;
+    }
+
+    #ticket-header {
+        text-align: center;
+        padding: 1;
+        text-style: bold;
+        color: $warning;
+    }
+
+    #ticket-content {
+        height: auto;
+        max-height: 60%;
+        overflow-y: auto;
+        padding: 1;
+        background: $panel;
+        border: solid $primary;
+    }
+
+    #ticket-content Static {
+        width: 100%;
+    }
+
+    #ticket-buttons {
+        layout: horizontal;
+        height: auto;
+        padding: 1;
+        align: center middle;
+    }
+
+    #ticket-buttons Button {
+        margin: 0 1;
+    }
+
+    .ticket-type-label {
+        text-align: center;
+        padding: 0 0 1 0;
+        color: $text-muted;
+    }
+    """
+
+    BINDINGS = [
+        Binding("escape", "close", "Zatvori"),
+        Binding("p", "print", "Štampaj"),
+    ]
+
+    def __init__(self, ticket_text: str, ticket_type: str = "all"):
+        """
+        Initialize ticket screen
+
+        Args:
+            ticket_text: The formatted ticket text to display
+            ticket_type: Type of ticket ("kitchen", "bar", "all")
+        """
+        super().__init__()
+        self.ticket_text = ticket_text
+        self.ticket_type = ticket_type
+
+    def compose(self) -> ComposeResult:
+        type_labels = {
+            "kitchen": "KUHINJA",
+            "bar": "ŠANK",
+            "all": "SVE PORUDŽBINE"
+        }
+        type_label = type_labels.get(self.ticket_type, "PORUDŽBINA")
+
+        with Vertical(id="ticket-dialog"):
+            yield Static(f"PORUDŽBINA ZA: {type_label}", id="ticket-header")
+            with Vertical(id="ticket-content"):
+                yield Static(self.ticket_text, markup=False)
+            with Horizontal(id="ticket-buttons"):
+                yield Button("Štampaj [P]", id="print-btn", variant="success")
+                yield Button("Zatvori [ESC]", id="close-btn", variant="default")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Handle button clicks"""
+        if event.button.id == "print-btn":
+            self.action_print()
+        elif event.button.id == "close-btn":
+            self.action_close()
+
+    def action_print(self) -> None:
+        """Print the ticket"""
+        # In production, this would send to actual printer
+        # For now, we just show a confirmation
+        self.notify("Porudžbina poslata na štampanje!", severity="success")
+        self.dismiss({"printed": True})
+
+    def action_close(self) -> None:
+        """Close without printing"""
+        self.dismiss({"printed": False})
 
 
 class CustomerManagementScreen(Screen):
@@ -569,6 +2197,317 @@ class AddEditCustomerScreen(Screen):
             self.notify(f"❌ Greška: {str(e)}", severity="error")
 
 
+class CategoryManagementScreen(Screen):
+    """Screen for managing item categories"""
+
+    CSS = """
+    CategoryManagementScreen {
+        background: $surface;
+    }
+
+    #category-container {
+        height: 100%;
+        padding: 1;
+    }
+
+    #search-section {
+        height: auto;
+        margin-bottom: 1;
+    }
+
+    #categories-table {
+        height: 1fr;
+        border: solid $primary;
+        margin-bottom: 1;
+    }
+
+    #controls {
+        dock: bottom;
+        height: auto;
+        layout: horizontal;
+        background: $panel;
+        padding: 1;
+    }
+    """
+
+    BINDINGS = [
+        Binding("escape", "close", "Close"),
+        Binding("n", "new_category", "Nova kategorija"),
+        Binding("e", "edit_category", "Izmeni"),
+        Binding("t", "toggle_active", "Aktiviraj/Deaktiviraj"),
+        Binding("d", "delete_category", "Obriši"),
+    ]
+
+    def __init__(self, category_service):
+        super().__init__()
+        self.category_service = category_service
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="category-container"):
+            yield Label("📂 UPRAVLJANJE KATEGORIJAMA", classes="label")
+
+            yield DataTable(id="categories-table")
+
+            with Horizontal(id="controls"):
+                yield Button("Nova [N]", id="new-btn", variant="success")
+                yield Button("Izmeni [E]", id="edit-btn", variant="primary")
+                yield Button("Aktiviraj [T]", id="toggle-btn", variant="warning")
+                yield Button("Obriši [D]", id="delete-btn", variant="error")
+                yield Button("Zatvori [ESC]", id="close-btn", variant="default")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        """Setup table and load categories"""
+        table = self.query_one("#categories-table", DataTable)
+        table.add_columns("ID", "Ikona", "Naziv", "Redosled", "Artikala", "Status")
+        table.cursor_type = "row"
+
+        self.load_categories()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "new-btn":
+            self.action_new_category()
+        elif event.button.id == "edit-btn":
+            self.action_edit_category()
+        elif event.button.id == "toggle-btn":
+            self.action_toggle_active()
+        elif event.button.id == "delete-btn":
+            self.action_delete_category()
+        elif event.button.id == "close-btn":
+            self.action_close()
+
+    def load_categories(self) -> None:
+        """Load categories into table"""
+        table = self.query_one("#categories-table", DataTable)
+        table.clear()
+
+        categories = self.category_service.get_all_categories(include_inactive=True)
+
+        for cat in categories:
+            item_count = self.category_service.categories.get_item_count(cat['id'])
+            status = "Aktivna" if cat['is_active'] else "Neaktivna"
+            status_display = f"{'✓':^8}" if cat['is_active'] else f"{'✗':^8}"
+
+            table.add_row(
+                str(cat['id']),
+                cat['icon'] or "",
+                cat['name'],
+                str(cat['display_order']),
+                str(item_count),
+                status_display
+            )
+
+    def get_selected_category(self) -> Optional[dict]:
+        """Get currently selected category"""
+        table = self.query_one("#categories-table", DataTable)
+        if table.cursor_row is not None:
+            row = table.get_row_at(table.cursor_row)
+            category_id = int(row[0])
+            return self.category_service.get_category(category_id)
+        return None
+
+    def action_new_category(self) -> None:
+        """Create new category"""
+        self.app.push_screen(
+            AddEditCategoryScreen(self.category_service),
+            self.handle_category_changed
+        )
+
+    def action_edit_category(self) -> None:
+        """Edit selected category"""
+        category = self.get_selected_category()
+        if category:
+            self.app.push_screen(
+                AddEditCategoryScreen(self.category_service, category),
+                self.handle_category_changed
+            )
+        else:
+            self.notify("Izaberite kategoriju!", severity="warning")
+
+    def action_toggle_active(self) -> None:
+        """Toggle category active status"""
+        category = self.get_selected_category()
+        if category:
+            success, msg = self.category_service.toggle_category_active(category['id'])
+            if success:
+                self.notify(msg, severity="success")
+                self.load_categories()
+            else:
+                self.notify(msg, severity="error")
+        else:
+            self.notify("Izaberite kategoriju!", severity="warning")
+
+    def action_delete_category(self) -> None:
+        """Delete category (with confirmation)"""
+        category = self.get_selected_category()
+        if category:
+            if category['id'] == 1:
+                self.notify("Ne možete obrisati kategoriju 'Bez kategorije'!", severity="error")
+                return
+
+            self.app.push_screen(
+                ConfirmDialog(
+                    f"Da li ste sigurni da želite obrisati kategoriju '{category['name']}'?",
+                    "BRISANJE KATEGORIJE"
+                ),
+                lambda confirmed: self.handle_delete(category['id']) if confirmed else None
+            )
+        else:
+            self.notify("Izaberite kategoriju!", severity="warning")
+
+    def handle_delete(self, category_id: int) -> None:
+        """Actually delete category"""
+        success, msg = self.category_service.delete_category(category_id)
+        if success:
+            self.notify(msg, severity="success")
+            self.load_categories()
+        else:
+            self.notify(msg, severity="error")
+
+    def action_close(self) -> None:
+        self.dismiss()
+
+    def handle_category_changed(self, result) -> None:
+        """Callback after category add/edit"""
+        if result:
+            self.load_categories()
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        """Handle Enter/double-click on table"""
+        if event.data_table.id == "categories-table":
+            event.stop()
+            self.action_edit_category()
+
+
+class AddEditCategoryScreen(Screen):
+    """Screen for adding or editing a category"""
+
+    CSS = """
+    AddEditCategoryScreen {
+        align: center middle;
+    }
+
+    #category-dialog {
+        width: 60;
+        height: auto;
+        border: thick $success;
+        background: $surface;
+        padding: 2;
+    }
+
+    .input-label {
+        padding: 1 0 0 0;
+    }
+
+    Input {
+        margin-bottom: 1;
+    }
+
+    #buttons {
+        layout: horizontal;
+        height: auto;
+        margin-top: 1;
+    }
+    """
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Cancel"),
+    ]
+
+    def __init__(self, category_service, category: Optional[dict] = None):
+        super().__init__()
+        self.category_service = category_service
+        self.category = category
+        self.is_edit_mode = category is not None
+
+    def compose(self) -> ComposeResult:
+        title = "✏️  IZMENA KATEGORIJE" if self.is_edit_mode else "➕ NOVA KATEGORIJA"
+
+        with Vertical(id="category-dialog"):
+            yield Label(title, classes="label")
+
+            yield Label("Naziv kategorije:", classes="input-label")
+            yield Input(
+                placeholder="Npr. Pivo, Roštilj, Deserti...",
+                id="name-input",
+                value=self.category['name'] if self.category else ""
+            )
+
+            yield Label("Ikona (emoji):", classes="input-label")
+            yield Input(
+                placeholder="Npr. 🍺, 🍽️, 🍰...",
+                id="icon-input",
+                value=self.category.get('icon', '') if self.category else ""
+            )
+
+            yield Label("Redosled prikaza:", classes="input-label")
+            yield Input(
+                placeholder="0-99 (manji broj = ranije)",
+                id="order-input",
+                type="integer",
+                value=str(self.category['display_order']) if self.category else "0"
+            )
+
+            with Horizontal(id="buttons"):
+                yield Button("Sačuvaj", id="save-btn", variant="success")
+                yield Button("Otkaži [ESC]", id="cancel-btn", variant="error")
+
+    def on_mount(self) -> None:
+        """Focus name input"""
+        self.query_one("#name-input", Input).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        """Handle button clicks"""
+        if event.button.id == "save-btn":
+            self.save_category()
+        elif event.button.id == "cancel-btn":
+            self.action_cancel()
+
+    def save_category(self) -> None:
+        """Save the category"""
+        name = self.query_one("#name-input", Input).value.strip()
+        icon = self.query_one("#icon-input", Input).value.strip()
+        order_str = self.query_one("#order-input", Input).value.strip()
+
+        # Validation
+        if not name:
+            self.notify("Naziv je obavezan!", severity="error")
+            return
+
+        try:
+            display_order = int(order_str) if order_str else 0
+        except ValueError:
+            self.notify("Redosled mora biti broj!", severity="error")
+            return
+
+        try:
+            if self.is_edit_mode:
+                success, msg = self.category_service.update_category(
+                    self.category['id'], name, display_order, icon
+                )
+                if success:
+                    self.notify(f"✅ {msg}", severity="success")
+                    self.dismiss(True)
+                else:
+                    self.notify(f"❌ {msg}", severity="error")
+            else:
+                success, msg, category_id = self.category_service.create_category(
+                    name, display_order, icon
+                )
+                if success:
+                    self.notify(f"✅ {msg}", severity="success")
+                    self.dismiss(True)
+                else:
+                    self.notify(f"❌ {msg}", severity="error")
+
+        except Exception as e:
+            self.notify(f"❌ Greška: {str(e)}", severity="error")
+
+    def action_cancel(self) -> None:
+        """Cancel"""
+        self.dismiss(None)
+
+
 class CustomerSelectScreen(Screen):
     """Screen for selecting a customer during checkout"""
 
@@ -924,11 +2863,15 @@ class InventoryManagementScreen(Screen):
         Binding("e", "edit_item", "Edit Item"),
         Binding("delete", "delete_item", "Delete Item"),
         Binding("p", "change_price", "Change Price"),
+        Binding("a", "adjust_stock", "Korekcija stanja"),
+        Binding("h", "adjustment_history", "Istorija korekcija"),
     ]
 
-    def __init__(self, pos_service):
+    def __init__(self, pos_service, category_service=None, adjustment_service=None):
         super().__init__()
         self.pos_service = pos_service
+        self.category_service = category_service
+        self.adjustment_service = adjustment_service
 
     def compose(self) -> ComposeResult:
         with Vertical(id="inventory-container"):
@@ -940,9 +2883,11 @@ class InventoryManagementScreen(Screen):
             yield DataTable(id="inventory-table")
 
             with Horizontal(id="inventory-controls"):
-                yield Button("Novi artikal \\[N]", id="new-item-btn", variant="success")
+                yield Button("Novi \\[N]", id="new-item-btn", variant="success")
                 yield Button("Izmeni \\[E]", id="edit-item-btn", variant="primary")
-                yield Button("Promeni cenu \\[P]", id="price-btn", variant="warning")
+                yield Button("Cena \\[P]", id="price-btn", variant="warning")
+                yield Button("Korekcija \\[A]", id="adjust-btn", variant="warning")
+                yield Button("Istorija \\[H]", id="history-btn", variant="default")
                 yield Button("Obriši \\[Del]", id="delete-item-btn", variant="error")
                 yield Button("Zatvori \\[ESC]", id="close-btn", variant="default")
         yield Footer()
@@ -950,7 +2895,7 @@ class InventoryManagementScreen(Screen):
     def on_mount(self) -> None:
         """Setup table and load inventory"""
         table = self.query_one("#inventory-table", DataTable)
-        table.add_columns("ID", "Artikal", "Barkod", "Cena", "Količina", "PDV %")
+        table.add_columns("ID", "Artikal", "Kategorija", "Barkod", "Cena", "Količina", "PDV %")
         table.cursor_type = "row"
 
         self.load_inventory()
@@ -972,9 +2917,14 @@ class InventoryManagementScreen(Screen):
                 stock_display = f"{stock_display:<10}{'⛔':>2}"
             elif item['quantity'] < CONFIG['low_stock_threshold']:
                 stock_display = f"{stock_display:<10}{'🟡':>2}"
+            # Get category display
+            cat_icon = item.get('category_icon') or ""
+            cat_name = item.get('category_name') or "Bez kategorije"
+            category_display = f"{cat_icon} {cat_name}".strip()
             table.add_row(
                 str(item['id']),
                 item['item'],
+                category_display,
                 item.get('barcode') or "",
                 f"{item['price']:.2f}",
                 stock_display,
@@ -994,6 +2944,10 @@ class InventoryManagementScreen(Screen):
             self.action_edit_item()
         elif event.button.id == "price-btn":
             self.action_change_price()
+        elif event.button.id == "adjust-btn":
+            self.action_adjust_stock()
+        elif event.button.id == "history-btn":
+            self.action_adjustment_history()
         elif event.button.id == "delete-item-btn":
             self.action_delete_item()
         elif event.button.id == "close-btn":
@@ -1010,14 +2964,17 @@ class InventoryManagementScreen(Screen):
 
     def action_new_item(self) -> None:
         """Create new inventory item"""
-        self.app.push_screen(AddEditItemScreen(self.pos_service), self.handle_item_changed)
+        self.app.push_screen(
+            AddEditItemScreen(self.pos_service, category_service=self.category_service),
+            self.handle_item_changed
+        )
 
     def action_edit_item(self) -> None:
         """Edit selected item"""
         item = self.get_selected_item()
         if item:
             self.app.push_screen(
-                AddEditItemScreen(self.pos_service, item),
+                AddEditItemScreen(self.pos_service, item, category_service=self.category_service),
                 self.handle_item_changed
             )
         else:
@@ -1058,6 +3015,38 @@ class InventoryManagementScreen(Screen):
             self.load_inventory()
         except Exception as e:
             self.notify(f"Greška: {str(e)}", severity="error")
+
+    def action_adjust_stock(self) -> None:
+        """A - Open stock adjustment screen for selected item"""
+        if not self.adjustment_service:
+            self.notify("Servis za korekciju nije dostupan", severity="error")
+            return
+
+        item = self.get_selected_item()
+        if item:
+            user_id = self.app.current_user['id'] if self.app.current_user else None
+            self.app.push_screen(
+                StockAdjustmentScreen(
+                    self.adjustment_service,
+                    self.pos_service.inventory,
+                    item,
+                    user_id
+                ),
+                lambda changed: self.load_inventory() if changed else None
+            )
+        else:
+            self.notify("Izaberite artikal!", severity="warning")
+
+    def action_adjustment_history(self) -> None:
+        """H - Show adjustment history"""
+        if not self.adjustment_service:
+            self.notify("Servis za korekciju nije dostupan", severity="error")
+            return
+
+        # Show history for selected item or all items
+        item = self.get_selected_item()
+        item_id = item['id'] if item else None
+        self.app.push_screen(StockAdjustmentHistoryScreen(self.adjustment_service, item_id))
 
     def action_close(self) -> None:
         """Close screen"""
@@ -1101,7 +3090,17 @@ class AddEditItemScreen(Screen):
         margin-bottom: 1;
     }
 
+    Select {
+        margin-bottom: 1;
+    }
+
     #vat-selection {
+        layout: horizontal;
+        height: auto;
+        margin: 1 0;
+    }
+
+    #type-selection {
         layout: horizontal;
         height: auto;
         margin: 1 0;
@@ -1118,15 +3117,27 @@ class AddEditItemScreen(Screen):
         Binding("escape", "cancel", "Cancel"),
     ]
 
-    def __init__(self, pos_service, item: Optional[dict] = None):
+    def __init__(self, pos_service, item: Optional[dict] = None, category_service=None):
         super().__init__()
         self.pos_service = pos_service
+        self.category_service = category_service
         self.item = item  # None for new item, dict for editing
         self.is_edit_mode = item is not None
         self.selected_vat = item.get('vat_rate', 0.20) if item else 0.20
+        self.selected_item_type = item.get('item_type', 'other') if item else 'other'
+        self.selected_category_id = item.get('category_id', 1) if item else 1
 
     def compose(self) -> ComposeResult:
         title = "✏️  IZMENA ARTIKLA" if self.is_edit_mode else "➕ NOVI ARTIKAL"
+
+        # Get categories for dropdown
+        category_options = [(1, "Bez kategorije")]
+        if self.category_service:
+            categories = self.category_service.get_all_categories()
+            category_options = [
+                (cat['id'], f"{cat['icon']} {cat['name']}" if cat['icon'] else cat['name'])
+                for cat in categories
+            ]
 
         with Vertical(id="item-dialog"):
             yield Label(title, classes="label")
@@ -1161,11 +3172,25 @@ class AddEditItemScreen(Screen):
                 value=str(self.item['quantity']) if self.item else ""
             )
 
+            yield Label("Kategorija:", classes="input-label")
+            yield Select(
+                [(label, value) for value, label in category_options],
+                id="category-select",
+                value=self.selected_category_id,
+                allow_blank=False
+            )
+
             yield Label("PDV stopa:", classes="input-label")
             with Horizontal(id="vat-selection"):
                 yield Button("0%", id="vat-0", variant="default")
                 yield Button("10%", id="vat-10", variant="default")
                 yield Button("20%", id="vat-20", variant="primary")
+
+            yield Label("Tip artikla (za restoran):", classes="input-label")
+            with Horizontal(id="type-selection"):
+                yield Button("Hrana", id="type-food", variant="default")
+                yield Button("Piće", id="type-drink", variant="default")
+                yield Button("Ostalo", id="type-other", variant="primary")
 
             with Horizontal(id="buttons"):
                 yield Button("Sačuvaj", id="save-btn", variant="success")
@@ -1177,6 +3202,7 @@ class AddEditItemScreen(Screen):
 
         # Highlight correct VAT button
         self.update_vat_buttons()
+        self.update_type_buttons()
 
     def update_vat_buttons(self) -> None:
         """Update VAT button appearances"""
@@ -1189,6 +3215,17 @@ class AddEditItemScreen(Screen):
         for rate, button in vat_buttons.items():
             button.variant = "primary" if rate == self.selected_vat else "default"
 
+    def update_type_buttons(self) -> None:
+        """Update item type button appearances"""
+        type_buttons = {
+            'food': self.query_one("#type-food", Button),
+            'drink': self.query_one("#type-drink", Button),
+            'other': self.query_one("#type-other", Button),
+        }
+
+        for item_type, button in type_buttons.items():
+            button.variant = "primary" if item_type == self.selected_item_type else "default"
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         """Handle button clicks"""
         if event.button.id == "vat-0":
@@ -1200,10 +3237,24 @@ class AddEditItemScreen(Screen):
         elif event.button.id == "vat-20":
             self.selected_vat = 0.20
             self.update_vat_buttons()
+        elif event.button.id == "type-food":
+            self.selected_item_type = 'food'
+            self.update_type_buttons()
+        elif event.button.id == "type-drink":
+            self.selected_item_type = 'drink'
+            self.update_type_buttons()
+        elif event.button.id == "type-other":
+            self.selected_item_type = 'other'
+            self.update_type_buttons()
         elif event.button.id == "save-btn":
             self.save_item()
         elif event.button.id == "cancel-btn":
             self.action_cancel()
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        """Handle category selection change"""
+        if event.select.id == "category-select":
+            self.selected_category_id = event.value
 
     def save_item(self) -> None:
         """Save the item"""
@@ -1211,6 +3262,10 @@ class AddEditItemScreen(Screen):
         barcode = self.query_one("#barcode-input", Input).value.strip() or None
         price_str = self.query_one("#price-input", Input).value.strip()
         quantity_str = self.query_one("#quantity-input", Input).value.strip()
+
+        # Get selected category from Select widget
+        category_select = self.query_one("#category-select", Select)
+        category_id = category_select.value if category_select.value != Select.BLANK else 1
 
         # Validation
         if not name:
@@ -1230,16 +3285,18 @@ class AddEditItemScreen(Screen):
 
         try:
             if self.is_edit_mode:
-                # Update existing item - all fields including name, barcode, VAT
+                # Update existing item - all fields including name, barcode, VAT, item_type, category
                 item_id = self.item['id']
                 self.pos_service.inventory.update_item(
-                    item_id, name, barcode, price, quantity, self.selected_vat
+                    item_id, name, barcode, price, quantity, self.selected_vat,
+                    self.selected_item_type, category_id
                 )
                 self.notify(f"✅ Artikal '{name}' ažuriran!", severity="success")
             else:
-                # Add new item with VAT rate
+                # Add new item with VAT rate, item_type, and category
                 item_id = self.pos_service.inventory.add(
-                    name, price, quantity, barcode, self.selected_vat
+                    name, price, quantity, barcode, self.selected_vat,
+                    self.selected_item_type, category_id
                 )
                 self.notify(f"✅ Artikal '{name}' dodat!", severity="success")
 
@@ -1662,11 +3719,12 @@ class ReportsScreen(Screen):
         Binding("3", "low_stock", "Low Stock"),
     ]
 
-    def __init__(self, daily_reports, reports, is_admin: bool):
+    def __init__(self, daily_reports, reports, is_admin: bool, db=None):
         super().__init__()
         self.daily_reports = daily_reports
         self.reports = reports
         self.is_admin = is_admin
+        self.db = db
 
     def compose(self) -> ComposeResult:
         with Vertical(id="reports-dialog"):
@@ -1681,6 +3739,7 @@ class ReportsScreen(Screen):
                 yield Button("4. Nedeljni izveštaj", id="weekly-btn", variant="default", classes="menu-button")
                 yield Button("5. Mesečni izveštaj", id="monthly-btn", variant="default", classes="menu-button")
                 yield Button("6. Top artikli", id="top-btn", variant="default", classes="menu-button")
+                yield Button("7. Backup baze", id="backup-btn", variant="warning", classes="menu-button")
 
             yield Button("Zatvori \\[ESC]", id="close-btn", variant="error", classes="menu-button")
         yield Footer()
@@ -1698,6 +3757,8 @@ class ReportsScreen(Screen):
             self.action_monthly_report()
         elif event.button.id == "top-btn" and self.is_admin:
             self.show_top_items()
+        elif event.button.id == "backup-btn" and self.is_admin:
+            self.action_backup()
         elif event.button.id == "close-btn":
             self.action_close()
 
@@ -1724,7 +3785,19 @@ class ReportsScreen(Screen):
     def show_top_items(self) -> None:
         """Show top selling items"""
         self.app.push_screen(TopItemsScreen(self.reports))
-    
+
+    def action_backup(self) -> None:
+        """Create database backup"""
+        if not self.db:
+            self.notify("Database nije dostupna", severity="error")
+            return
+
+        success, result = self.db.backup()
+        if success:
+            self.notify(f"Backup kreiran: {result}", severity="information")
+        else:
+            self.notify(f"Greška: {result}", severity="error")
+
     def action_close(self) -> None:
         """Close reports"""
         self.dismiss()
@@ -2444,24 +4517,27 @@ class LowStockScreen(Screen):
     
     BINDINGS = [
         Binding("escape", "close", "Close"),
+        Binding("e", "export_csv", "Izvoz CSV"),
     ]
-    
+
     def __init__(self, reports):
         super().__init__()
         self.reports = reports
-    
+        self.low_stock_items = []  # Store for export
+
     def compose(self) -> ComposeResult:
         with Vertical(id="stock-container"):
             yield Label("🟡  NISKO STANJE ZALIHA", classes="label")
-            
+
             with Horizontal(id="input-row"):
                 yield Label("Minimalno stanje:")
                 yield Input(value="10", id="threshold-input", type="number")
                 yield Button("Prikaži", id="show-btn", variant="primary")
-            
+
             yield DataTable(id="stock-table")
-            
+
             with Horizontal(id="controls"):
+                yield Button("Izvoz CSV \\[E]", id="export-btn", variant="success")
                 yield Button("Zatvori \\[ESC]", id="close-btn", variant="default")
     
     def on_mount(self) -> None:
@@ -2475,66 +4551,207 @@ class LowStockScreen(Screen):
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "show-btn":
             self.load_from_input()
+        elif event.button.id == "export-btn":
+            self.action_export_csv()
         elif event.button.id == "close-btn":
             self.action_close()
-    
+
     def on_input_submitted(self, event: Input.Submitted) -> None:
         if event.input.id == "threshold-input":
             self.load_from_input()
-    
+
     def load_from_input(self) -> None:
         """Load based on threshold input"""
         threshold_str = self.query_one("#threshold-input", Input).value.strip()
-        
+
         try:
             threshold = float(threshold_str)
             self.load_low_stock(threshold)
         except ValueError:
             self.notify("Unesite ispravan broj!", severity="error")
-    
+
     def load_low_stock(self, threshold: float) -> None:
         """Load items below threshold"""
-        low_stock = self.reports.low_stock_report(threshold)
-        
+        self.low_stock_items = self.reports.low_stock_report(threshold)
+
         table = self.query_one("#stock-table", DataTable)
         table.clear()
-        
-        if not low_stock:
+
+        if not self.low_stock_items:
             self.notify("✅ Svi artikli imaju dovoljno zaliha!", severity="success")
             return
-        
-        for item in low_stock:
+
+        for item in self.low_stock_items:
             table.add_row(
                 str(item['id']),
                 item['item'],
                 f"{item['quantity']:.2f}",
                 item.get('barcode') or ""
             )
-        
-        self.notify(f"🟡  {len(low_stock)} artikala sa niskim stanjem", severity="warning")
-    
+
+        self.notify(f"🟡  {len(self.low_stock_items)} artikala sa niskim stanjem", severity="warning")
+
+    def action_export_csv(self) -> None:
+        """Export low stock items to CSV"""
+        if not self.low_stock_items:
+            self.notify("Nema podataka za izvoz", severity="warning")
+            return
+
+        success, result = export_to_csv(
+            self.low_stock_items,
+            "nisko_stanje_zaliha.csv",
+            ['id', 'item', 'barcode', 'price', 'quantity']
+        )
+
+        if success:
+            self.notify(f"Izvezeno: {result}", severity="information")
+        else:
+            self.notify(f"Greška: {result}", severity="error")
+
     def action_close(self) -> None:
         self.dismiss()
 
 
-class TopItemsScreen(Screen):
-    """Top selling items report"""
-    
+class StockAdjustmentScreen(Screen):
+    """Screen for adjusting stock quantities with reason codes"""
+
     CSS = """
-    TopItemsScreen {
+    StockAdjustmentScreen {
+        align: center middle;
+    }
+
+    #adjustment-dialog {
+        width: 70;
+        height: auto;
+        max-height: 90%;
+        border: thick $warning;
+        background: $surface;
+        padding: 2;
+    }
+
+    .input-row {
+        layout: horizontal;
+        height: auto;
+        margin: 1 0;
+    }
+
+    .input-label {
+        width: 20;
+        padding: 1 0;
+    }
+
+    Input, Select {
+        width: 1fr;
+    }
+
+    #buttons {
+        layout: horizontal;
+        height: auto;
+        margin-top: 2;
+        align: center middle;
+    }
+    """
+
+    BINDINGS = [
+        Binding("escape", "close", "Zatvori"),
+    ]
+
+    def __init__(self, adjustment_service, inventory_service, item: dict, user_id: int = None):
+        super().__init__()
+        self.adjustment_service = adjustment_service
+        self.inventory_service = inventory_service
+        self.item = item
+        self.user_id = user_id
+        self.reason_codes = adjustment_service.get_reason_codes()
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="adjustment-dialog"):
+            yield Label(f"KOREKCIJA STANJA: {self.item['item']}", classes="label")
+
+            with Horizontal(classes="input-row"):
+                yield Label("Trenutno stanje:", classes="input-label")
+                yield Static(f"{self.item['quantity']:.2f}", id="current-qty")
+
+            with Horizontal(classes="input-row"):
+                yield Label("Novo stanje:", classes="input-label")
+                yield Input(
+                    value=str(self.item['quantity']),
+                    id="new-qty",
+                    type="number"
+                )
+
+            with Horizontal(classes="input-row"):
+                yield Label("Razlog:", classes="input-label")
+                reason_options = [(v, k) for k, v in self.reason_codes.items()]
+                yield Select(reason_options, id="reason-select", value="count")
+
+            with Horizontal(classes="input-row"):
+                yield Label("Napomena:", classes="input-label")
+                yield Input(placeholder="Opciono...", id="notes-input")
+
+            with Horizontal(id="buttons"):
+                yield Button("Sačuvaj", id="save-btn", variant="success")
+                yield Button("Otkaži \\[ESC]", id="cancel-btn", variant="error")
+
+    def on_mount(self) -> None:
+        self.query_one("#new-qty", Input).focus()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "save-btn":
+            self.save_adjustment()
+        elif event.button.id == "cancel-btn":
+            self.action_close()
+
+    def save_adjustment(self) -> None:
+        """Save the stock adjustment"""
+        try:
+            new_qty = float(self.query_one("#new-qty", Input).value)
+            reason_code = self.query_one("#reason-select", Select).value
+            notes = self.query_one("#notes-input", Input).value
+
+            if new_qty < 0:
+                self.notify("Količina ne može biti negativna", severity="error")
+                return
+
+            success, message = self.adjustment_service.adjust_stock(
+                item_id=self.item['id'],
+                new_quantity=new_qty,
+                reason_code=reason_code,
+                notes=notes,
+                user_id=self.user_id
+            )
+
+            if success:
+                self.notify(message, severity="information")
+                self.dismiss(True)  # Signal that change was made
+            else:
+                self.notify(message, severity="warning")
+
+        except ValueError:
+            self.notify("Unesite validnu količinu", severity="error")
+
+    def action_close(self) -> None:
+        self.dismiss(False)
+
+
+class StockAdjustmentHistoryScreen(Screen):
+    """Screen showing history of stock adjustments"""
+
+    CSS = """
+    StockAdjustmentHistoryScreen {
         background: $surface;
     }
-    
-    #top-container {
+
+    #history-container {
         height: 100%;
         padding: 1;
     }
-    
-    #top-table {
+
+    #history-table {
         height: 1fr;
-        border: solid $success;
+        border: solid $accent;
     }
-    
+
     #controls {
         dock: bottom;
         height: auto;
@@ -2543,60 +4760,151 @@ class TopItemsScreen(Screen):
         background: $panel;
     }
     """
-    
+
     BINDINGS = [
-        Binding("escape", "close", "Close"),
+        Binding("escape", "close", "Zatvori"),
     ]
-    
-    def __init__(self, reports):
+
+    def __init__(self, adjustment_service, item_id: int = None):
         super().__init__()
-        self.reports = reports
-    
+        self.adjustment_service = adjustment_service
+        self.item_id = item_id
+
     def compose(self) -> ComposeResult:
-        with Vertical(id="top-container"):
-            yield Label("🏆 TOP PRODAVANI ARTIKLI", classes="label")
-            
-            yield DataTable(id="top-table")
-            
+        title = "ISTORIJA KOREKCIJA STANJA"
+        with Vertical(id="history-container"):
+            yield Label(title, classes="label")
+            yield DataTable(id="history-table", zebra_stripes=True)
+
             with Horizontal(id="controls"):
                 yield Button("Zatvori \\[ESC]", id="close-btn", variant="default")
-    
+
     def on_mount(self) -> None:
-        """Setup and load top items"""
-        table = self.query_one("#top-table", DataTable)
-        table.add_columns("Rank", "Artikal", "Prodato", "Prihod (RSD)")
-        
-        # Get sales summary and extract top items
-        summary = self.reports.sales_summary(1000)  # Get more sales for better data
-        
-        # Aggregate by item
-        from collections import defaultdict
-        item_stats = defaultdict(lambda: {'quantity': 0, 'revenue': 0})
-        
-        for sale in summary['sales']:
-            item_name = sale['item']
-            item_stats[item_name]['quantity'] += sale['quantity']
-            item_stats[item_name]['revenue'] += sale['total']
-        
-        # Sort by revenue
-        top_items = sorted(
-            item_stats.items(),
-            key=lambda x: x[1]['revenue'],
-            reverse=True
-        )[:20]  # Top 20
-        
-        for i, (item_name, stats) in enumerate(top_items, 1):
+        table = self.query_one("#history-table", DataTable)
+        table.add_columns("Datum", "Artikal", "Promena", "Razlog", "Korisnik", "Napomena")
+
+        adjustments = self.adjustment_service.get_adjustment_history(
+            item_id=self.item_id,
+            limit=100
+        )
+
+        reason_codes = self.adjustment_service.get_reason_codes()
+
+        for adj in adjustments:
+            change = adj['quantity_change']
+            change_str = f"+{change:.2f}" if change > 0 else f"{change:.2f}"
+            reason_label = reason_codes.get(adj['reason_code'], adj['reason_code'])
+
             table.add_row(
-                str(i),
-                item_name,
-                f"{stats['quantity']:.0f}",
-                f"{stats['revenue']:.2f}"
+                adj['created_at'][:16],
+                adj['item_name'][:20],
+                f"{adj['quantity_before']:.0f} → {adj['quantity_after']:.0f} ({change_str})",
+                reason_label,
+                adj.get('adjusted_by_name', '-') or '-',
+                (adj.get('notes') or '-')[:20]
             )
-    
+
+        if not adjustments:
+            self.notify("Nema korekcija za prikaz", severity="warning")
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "close-btn":
             self.action_close()
-    
+
+    def action_close(self) -> None:
+        self.dismiss()
+
+
+class TopItemsScreen(Screen):
+    """Top selling items report"""
+
+    CSS = """
+    TopItemsScreen {
+        background: $surface;
+    }
+
+    #top-container {
+        height: 100%;
+        padding: 1;
+    }
+
+    #top-table {
+        height: 1fr;
+        border: solid $success;
+    }
+
+    #controls {
+        dock: bottom;
+        height: auto;
+        layout: horizontal;
+        padding: 1;
+        background: $panel;
+    }
+    """
+
+    BINDINGS = [
+        Binding("escape", "close", "Close"),
+        Binding("e", "export_csv", "Izvoz CSV"),
+    ]
+
+    def __init__(self, reports):
+        super().__init__()
+        self.reports = reports
+        self.top_items = []  # Store for export
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="top-container"):
+            yield Label("🏆 TOP PRODAVANI ARTIKLI (poslednjih 30 dana)", classes="label")
+
+            yield DataTable(id="top-table")
+
+            with Horizontal(id="controls"):
+                yield Button("Izvoz CSV \\[E]", id="export-btn", variant="success")
+                yield Button("Zatvori \\[ESC]", id="close-btn", variant="default")
+
+    def on_mount(self) -> None:
+        """Setup and load top items"""
+        table = self.query_one("#top-table", DataTable)
+        table.add_columns("Rank", "Artikal", "Prodato kom.", "Transakcija", "Prihod (RSD)")
+
+        # Use the new top_sellers_report method
+        self.top_items = self.reports.top_sellers_report(days=30, limit=20)
+
+        for i, item in enumerate(self.top_items, 1):
+            table.add_row(
+                str(i),
+                item['item'],
+                f"{item['quantity_sold']:.0f}",
+                str(item['transactions']),
+                f"{item['revenue']:.2f}"
+            )
+
+        if not self.top_items:
+            self.notify("Nema podataka o prodaji", severity="warning")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "close-btn":
+            self.action_close()
+        elif event.button.id == "export-btn":
+            self.action_export_csv()
+
+    def action_export_csv(self) -> None:
+        """Export top items to CSV"""
+        if not self.top_items:
+            self.notify("Nema podataka za izvoz", severity="warning")
+            return
+
+        success, result = export_to_csv(
+            self.top_items,
+            "top_prodavani_artikli.csv",
+            ['item', 'quantity_sold', 'transactions', 'revenue']
+        )
+
+        if success:
+            self.notify(f"Izvezeno: {result}", severity="information")
+        else:
+            self.notify(f"Greška: {result}", severity="error")
+
     def action_close(self) -> None:
         self.dismiss()
 
@@ -2975,6 +5283,196 @@ class ConfirmDialog(Screen):
     def action_cancel(self) -> None:
         """User cancelled"""
         self.dismiss(False)
+
+
+class InfoDialog(Screen):
+    """Simple info dialog with just a Close button"""
+
+    CSS = """
+    InfoDialog {
+        align: center middle;
+    }
+
+    #info-dialog {
+        width: 50;
+        height: auto;
+        border: thick $primary;
+        background: $surface;
+        padding: 2;
+    }
+
+    #info-message {
+        padding: 2;
+        text-align: center;
+    }
+
+    #info-buttons {
+        layout: horizontal;
+        height: auto;
+        margin-top: 1;
+        align: center middle;
+    }
+    """
+
+    BINDINGS = [
+        Binding("escape", "close", "Zatvori"),
+        Binding("enter", "close", "Zatvori"),
+    ]
+
+    def __init__(self, message: str, title: str = "INFO"):
+        super().__init__()
+        self.message = message
+        self.title = title
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="info-dialog"):
+            yield Label(f"ℹ️  {self.title}", classes="label")
+            yield Static(self.message, id="info-message")
+
+            with Horizontal(id="info-buttons"):
+                yield Button("Zatvori \\[ESC]", id="close-btn", variant="primary")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "close-btn":
+            self.action_close()
+
+    def action_close(self) -> None:
+        """Close dialog"""
+        self.dismiss(None)
+
+
+class HelpScreen(Screen):
+    """Keyboard shortcuts help screen"""
+
+    CSS = """
+    HelpScreen {
+        align: center middle;
+    }
+
+    #help-dialog {
+        width: 80;
+        height: auto;
+        max-height: 90%;
+        border: thick $primary;
+        background: $surface;
+        padding: 2;
+    }
+
+    #help-title {
+        text-style: bold;
+        color: $accent;
+        text-align: center;
+        padding-bottom: 1;
+    }
+
+    .help-section {
+        padding: 1 0;
+    }
+
+    .help-section-title {
+        text-style: bold;
+        color: $success;
+    }
+
+    .help-content {
+        padding-left: 2;
+    }
+
+    #help-buttons {
+        layout: horizontal;
+        height: auto;
+        margin-top: 1;
+        align: center middle;
+    }
+    """
+
+    BINDINGS = [
+        Binding("escape", "close", "Zatvori"),
+        Binding("f1", "close", "Zatvori"),
+    ]
+
+    def __init__(self, is_shop_mode: bool = True):
+        super().__init__()
+        self.is_shop_mode = is_shop_mode
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="help-dialog"):
+            yield Label("PREČICE NA TASTATURI", id="help-title")
+
+            # Common shortcuts
+            with Vertical(classes="help-section"):
+                yield Label("Opšte prečice:", classes="help-section-title")
+                yield Static(
+                    "  F1  - Pomoć (ovaj ekran)\n"
+                    "  F9  - Odjava\n"
+                    "  Q   - Izlaz iz aplikacije\n"
+                    "  ESC - Zatvaranje dijaloga / Nazad",
+                    classes="help-content"
+                )
+
+            if self.is_shop_mode:
+                # Shop mode shortcuts
+                with Vertical(classes="help-section"):
+                    yield Label("Prodaja (Shop Mode):", classes="help-section-title")
+                    yield Static(
+                        "  F2  - Ekran prodaje\n"
+                        "  F3  - Upravljanje inventarom\n"
+                        "  F4  - Izveštaji\n"
+                        "  F5  - Naplata (checkout)\n"
+                        "  F6  - Otpremnice\n"
+                        "  F7  - Prethodni računi\n"
+                        "  F8  - Upravljanje korisnicima (admin)\n"
+                        "  F10 - Upravljanje kupcima",
+                        classes="help-content"
+                    )
+
+                with Vertical(classes="help-section"):
+                    yield Label("Korpa:", classes="help-section-title")
+                    yield Static(
+                        "  Enter - Dodaj izabrani artikal u korpu\n"
+                        "  -     - Ukloni artikal iz korpe\n"
+                        "  E     - Izmeni količinu artikla\n"
+                        "  C     - Očisti korpu\n"
+                        "  L     - Prikaži poslednju prodaju\n"
+                        "  D     - Ponovi poslednju prodaju",
+                        classes="help-content"
+                    )
+            else:
+                # Restaurant mode shortcuts
+                with Vertical(classes="help-section"):
+                    yield Label("Restoran Mode:", classes="help-section-title")
+                    yield Static(
+                        "  F3  - Upravljanje inventarom\n"
+                        "  F4  - Izveštaji\n"
+                        "  F7  - Prethodni računi\n"
+                        "  F8  - Upravljanje korisnicima (admin)\n"
+                        "  F10 - Upravljanje kupcima\n"
+                        "  F11 - Upravljanje kategorijama (admin)\n"
+                        "  N   - Novi sto\n"
+                        "  R   - Osveži prikaz stolova",
+                        classes="help-content"
+                    )
+
+                with Vertical(classes="help-section"):
+                    yield Label("Narudžbina za sto:", classes="help-section-title")
+                    yield Static(
+                        "  Enter - Dodaj artikal\n"
+                        "  -     - Ukloni artikal\n"
+                        "  P     - Štampaj porudžbenicu\n"
+                        "  F5    - Naplata stola",
+                        classes="help-content"
+                    )
+
+            with Horizontal(id="help-buttons"):
+                yield Button("Zatvori \\[ESC]", id="close-btn", variant="primary")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "close-btn":
+            self.action_close()
+
+    def action_close(self) -> None:
+        """Close help screen"""
+        self.dismiss(None)
 
 
 class CreateUserScreen(Screen):
@@ -3897,7 +6395,9 @@ class POSApp(App):
         Binding("c", "clear_cart", "Očisti korpu"),
         Binding("enter", "add_selected", "Ubaci u korpu"),
         Binding("-", "remove_selected", "Izbaci artikal"),
-        Binding("e", "edit_quantity", "Izmeni količinu")
+        Binding("e", "edit_quantity", "Izmeni količinu"),
+        Binding("l", "last_sale", "Poslednja prodaja"),
+        Binding("d", "duplicate_sale", "Ponovi prodaju"),
     ]
 
     def __init__(self):
@@ -3905,6 +6405,7 @@ class POSApp(App):
 
         # Initialize backend
         db = Database("data.db")
+        self.db = db  # Store for backup functionality
         inv_repo = InventoryRepository(db)
         sales_repo = SalesRepository(db)
         user_repo = UserRepository(db)
@@ -3913,13 +6414,26 @@ class POSApp(App):
         unified_sales_repo = UnifiedSalesRepository(db)
         invoice_repo = InvoiceRepository(db)
 
+        # Restaurant mode repositories
+        table_repo = TableRepository(db)
+        session_repo = TableSessionRepository(db)
+        order_repo = TableOrderRepository(db)
+
+        # Category repository
+        category_repo = CategoryRepository(db)
+
+        # Settings repository (for persistent counters, etc.)
+        settings_repo = SettingsRepository(db)
+
         self.pos = POSService(
             inv_repo,
             sales_repo,
             invoice_repo,
             customer_repo,
-            unified_sales_repo
+            unified_sales_repo,
+            settings_repo=settings_repo
         )
+        self.settings = settings_repo  # Store for direct access
 
         self.reports = ReportService(inv_repo, sales_repo)
         self.daily_reports = DailyReportService(
@@ -3931,12 +6445,36 @@ class POSApp(App):
         self.unified_sales = unified_sales_repo  # Store for direct access if needed
         self.invoice_repo = invoice_repo  # Store for otpremnice screen
 
+        # Restaurant mode service
+        self.table_service = TableService(table_repo, session_repo, order_repo, inv_repo)
+
+        # Category service
+        self.category_service = CategoryService(category_repo, inv_repo)
+
+        # Stock adjustment service
+        adjustment_repo = StockAdjustmentRepository(db)
+        self.adjustment_service = StockAdjustmentService(inv_repo, adjustment_repo)
+
         # Current logged in user
         self.current_user = None
 
         # Shopping cart
         self.cart = []
         self.cart_total = 0.0
+
+        # Store last cart for duplicate sale feature
+        self.last_cart = []
+
+        # Store last selected category for restaurant mode
+        self.last_category_id = None
+
+        # Store mode flag (set after login based on config)
+        self.is_shop_mode = False
+
+        # Session timeout tracking
+        self.last_activity_time = time()
+        self.session_timeout_minutes = CONFIG.get('session_timeout_minutes', 30)
+        self.timeout_warning_shown = False
 
     def compose(self) -> ComposeResult:
         """Create child widgets"""
@@ -3954,7 +6492,7 @@ class POSApp(App):
 
             # Right panel - Shopping Cart
             with Vertical(id="cart-panel"):
-                yield Label("🛒 KORPA", classes="label")
+                yield Label("🛒 KORPA (0)", classes="label", id="cart-label")
                 yield DataTable(id="cart-table", zebra_stripes=True, cursor_type="row")
                 yield Static("UKUPNO: 0.00 RSD", id="total-label")
 
@@ -3971,6 +6509,30 @@ class POSApp(App):
         """Called when app starts"""
         # Show login screen first
         self.push_screen(LoginScreen(self.user_service), self.handle_login)
+
+    def update_user_info_bar(self) -> None:
+        """Update user info bar with today's sales total"""
+        if not self.current_user:
+            return
+
+        user_info = self.query_one("#user-info", Static)
+
+        # Get today's sales total directly from DB
+        from datetime import date
+        today = date.today().strftime("%Y-%m-%d")
+        today_total = 0.0
+
+        try:
+            # Get today's sales directly
+            today_sales = self.unified_sales.get_sales_by_date(today)
+            today_total = sum(s.get('total_amount', 0) for s in today_sales)
+        except Exception:
+            pass  # If query fails, just show 0
+
+        user_info.update(
+            f"👤 {self.current_user['full_name']} ({self.current_user['role'].upper()}) | "
+            f"💰 Danas: {today_total:,.0f} RSD | F9: Odjava"
+        )
 
     def update_low_stock_banner(self) -> None:
         """Update low stock warning banner"""
@@ -4014,45 +6576,61 @@ class POSApp(App):
         if not self.require_admin("Upravljanje korisnicima"):
             return
 
-        self.open_main_screen(UserManagementScreen(self.user_service))
+        screen = UserManagementScreen(self.user_service)
+        if self.is_shop_mode:
+            self.open_main_screen(screen)
+        else:
+            self.push_screen(screen)
 
     def action_customers(self) -> None:
         """F10 - Customer management (admin only)"""
         if not self.require_admin("Upravljanje kupcima"):
             return
 
-        self.open_main_screen(CustomerManagementScreen(self.customer_repo))
+        screen = CustomerManagementScreen(self.customer_repo)
+        if self.is_shop_mode:
+            self.open_main_screen(screen)
+        else:
+            self.push_screen(screen)
 
     def action_sales_history(self):
         """F7 - Sales history view"""
-        self.open_main_screen(
-            SalesHistoryScreen(self.unified_sales, self.refund_service, self.current_user)
-        )
+        if self.is_shop_mode:
+            self.open_main_screen(
+                SalesHistoryScreen(self.unified_sales, self.refund_service, self.current_user)
+            )
+        else:
+            # In restaurant mode, just push on top of current screen
+            self.push_screen(
+                SalesHistoryScreen(self.unified_sales, self.refund_service, self.current_user)
+            )
 
     def action_otpremnice(self) -> None:
         """F6 - Otpremnice management (admin only)"""
         if not self.require_admin("Otpremnice"):
             return
 
-        self.open_main_screen(OtpremniceScreen(self.pos, self.invoice_repo))
+        screen = OtpremniceScreen(self.pos, self.invoice_repo)
+        if self.is_shop_mode:
+            self.open_main_screen(screen)
+        else:
+            self.push_screen(screen)
 
     def handle_login(self, user: dict) -> None:
         """Handle successful login"""
         if user:
             self.current_user = user
 
+            # Reset activity tracking and start timeout timer
+            self.reset_activity()
+            if self.session_timeout_minutes > 0:
+                self.set_interval(30, self.check_session_timeout)  # Check every 30 seconds
+
             # Refresh footer to show role-appropriate bindings
             self.refresh_bindings()
 
-            # Update user info bar
-            user_info = self.query_one("#user-info", Static)
-            user_info.update(
-                f"👤 {user['full_name']} ({user['role'].upper()}) | F9: Odjava"
-            )
-
-            # For admin users, show inventory management screen
-            # if user['role'] == "admin":
-            #    self.push_screen(InventoryManagementScreen(self.pos))
+            # Update user info bar with today's sales
+            self.update_user_info_bar()
 
             # Update header or show welcome message
             self.notify(
@@ -4061,25 +6639,85 @@ class POSApp(App):
                 timeout=5
             )
 
-            # Setup tables
-            inv_table = self.query_one("#inventory-table", DataTable)
-            inv_table.add_columns("ID", "Artikal", "Barkod", "Cena", "Stanje")
-            inv_table.cursor_type = "row"
+            # Route based on store type
+            store_type = STORE_CONFIG.get("store_type", "shop")
 
-            cart_table = self.query_one("#cart-table", DataTable)
-            cart_table.add_columns("Artikal", "Količina", "Cena", "Ukupno")
-
-            # Load inventory
-            self.load_inventory()
-
-            # Focus search input
-            self.query_one("#search-input", Input).focus()
-
-            # Update low stock banner
-            self.update_low_stock_banner()
+            if store_type == "restaurant":
+                # Restaurant mode - show table grid
+                self.is_shop_mode = False
+                self.push_screen(RestaurantScreen())
+            else:
+                # Shop mode - setup sales interface
+                self.is_shop_mode = True
+                self._setup_shop_mode()
         else:
             # Login failed or cancelled - quit app
             self.exit()
+
+    def reset_activity(self) -> None:
+        """Reset last activity time (call on user interaction)"""
+        self.last_activity_time = time()
+        self.timeout_warning_shown = False
+
+    def check_session_timeout(self) -> None:
+        """Check if session has timed out due to inactivity"""
+        if not self.current_user or self.session_timeout_minutes <= 0:
+            return
+
+        elapsed_minutes = (time() - self.last_activity_time) / 60
+        warning_threshold = self.session_timeout_minutes - 2  # Warn 2 minutes before logout
+
+        # Show warning at 2 minutes before timeout
+        if elapsed_minutes >= warning_threshold and not self.timeout_warning_shown:
+            self.timeout_warning_shown = True
+            remaining = int((self.session_timeout_minutes - elapsed_minutes) * 60)
+            self.notify(
+                f"Automatski izlaz za {remaining} sekundi zbog neaktivnosti",
+                severity="warning",
+                timeout=10
+            )
+
+        # Logout when timeout expires
+        if elapsed_minutes >= self.session_timeout_minutes:
+            self.notify("Sesija istekla - automatski izlaz", severity="warning")
+            self.action_force_logout()
+
+    def action_force_logout(self) -> None:
+        """Force logout without confirmation (used by timeout)"""
+        self.current_user = None
+        self.cart = []
+        self.cart_total = 0.0
+        # Pop all screens and show login
+        while len(self._screen_stack) > 1:
+            self.pop_screen()
+        self.push_screen(LoginScreen(self.user_service), self.handle_login)
+
+    def on_key(self, event) -> None:
+        """Track activity on any key press"""
+        self.reset_activity()
+
+    def on_click(self, event) -> None:
+        """Track activity on mouse click"""
+        self.reset_activity()
+
+    def _setup_shop_mode(self) -> None:
+        """Setup shop mode interface after login"""
+        # Setup tables
+        inv_table = self.query_one("#inventory-table", DataTable)
+        inv_table.add_columns("ID", "Artikal", "Barkod", "Cena", "Stanje")
+        inv_table.cursor_type = "row"
+
+        cart_table = self.query_one("#cart-table", DataTable)
+        cart_table.add_columns("Artikal", "Količina", "Cena", "Ukupno")
+
+        # Load inventory
+        self.load_inventory()
+
+        # Focus search input
+        self.query_one("#search-input", Input).focus()
+
+        # Update low stock banner
+        self.update_low_stock_banner()
 
     def is_admin(self) -> bool:
         """Check if current user is admin"""
@@ -4107,34 +6745,49 @@ class POSApp(App):
         if action in admin_only_actions:
             return self.is_admin()
 
+        # Shop-only actions - hide in restaurant mode
+        shop_only_actions = {"last_sale", "duplicate_sale"}
+        if action in shop_only_actions:
+            return self.is_shop_mode
+
         return True
 
     def action_logout(self) -> None:
-        """F9 - Logout current user"""
-        # Clear cart before logout for security
-        self.cart = []
-        self.cart_total = 0.0
+        """F9 - Logout current user (with confirmation)"""
+        def do_logout(confirmed):
+            if not confirmed:
+                return
 
-        # Clear current user
-        self.current_user = None
+            # Clear cart before logout for security
+            self.cart = []
+            self.cart_total = 0.0
 
-        # Refresh footer to hide admin-only bindings
-        self.refresh_bindings()
+            # Clear current user
+            self.current_user = None
 
-        # Pop all screens back to base to prevent restricted screens from remaining
-        # This fixes the bug where admin logs out on Users screen and cashier still sees it
-        while len(self.screen_stack) > 1:
-            self.pop_screen()
+            # Refresh footer to hide admin-only bindings
+            self.refresh_bindings()
 
-        # Reset cart display
-        self.update_cart_display()
+            # Pop all screens back to base to prevent restricted screens from remaining
+            # This fixes the bug where admin logs out on Users screen and cashier still sees it
+            while len(self.screen_stack) > 1:
+                self.pop_screen()
 
-        # Clear user info bar
-        user_info = self.query_one("#user-info", Static)
-        user_info.update("")
+            # Reset cart display
+            self.update_cart_display()
 
-        # Show login screen again
-        self.push_screen(LoginScreen(self.user_service), self.handle_login)
+            # Clear user info bar
+            user_info = self.query_one("#user-info", Static)
+            user_info.update("")
+
+            # Show login screen again
+            self.push_screen(LoginScreen(self.user_service), self.handle_login)
+
+        # Show confirmation dialog
+        self.push_screen(
+            ConfirmDialog("Da li ste sigurni da želite da se odjavite?", "ODJAVA"),
+            do_logout
+        )
 
     def action_edit_quantity(self) -> None:
         """E - Edit quantity of selected cart item"""
@@ -4211,6 +6864,10 @@ class POSApp(App):
     def on_input_changed(self, event: Input.Changed) -> None:
         """Live search as user types"""
         if event.input.id == "search-input":
+            # Only handle if we're in shop mode
+            if not self.is_shop_mode:
+                return
+
             search_term = event.value.strip()
 
             # Try as barcode first (only if looks like complete barcode)
@@ -4228,6 +6885,11 @@ class POSApp(App):
     def on_input_submitted(self, event: Input.Submitted) -> None:
         """Handle Enter key in search box"""
         if event.input.id == "search-input":
+            # Only handle if we're in shop mode
+            if not self.is_shop_mode:
+                return
+
+            inv_table = self.query_one("#inventory-table", DataTable)
             search_term = event.value.strip()
 
             if search_term:
@@ -4240,7 +6902,6 @@ class POSApp(App):
                     return
 
                 # Not a barcode - add first item from filtered list
-                inv_table = self.query_one("#inventory-table", DataTable)
                 if inv_table.row_count > 0:
                     # Get first row
                     row = inv_table.get_row_at(0)
@@ -4336,9 +6997,11 @@ class POSApp(App):
         cart_table.clear()
 
         total = 0.0
+        item_count = 0
         for item in self.cart:
             line_total = item['price'] * item['quantity']
             total += line_total
+            item_count += int(item['quantity'])
 
             cart_table.add_row(
                 item['item'],
@@ -4348,6 +7011,11 @@ class POSApp(App):
             )
 
         self.cart_total = total
+
+        # Update cart label with item count
+        cart_label = self.query_one("#cart-label", Label)
+        cart_label.update(f"🛒 KORPA ({item_count})")
+
         total_label = self.query_one("#total-label", Static)
         total_label.update(f"UKUPNO: {total:.2f} RSD")
 
@@ -4486,6 +7154,9 @@ class POSApp(App):
         # Success message
         self.notify(f"✅ Prodaja uspešna! Ukupno: {self.cart_total:.2f} RSD", severity="success")
 
+        # Save cart for duplicate sale feature before clearing
+        self.last_cart = list(self.cart)
+
         # Clear cart and reload inventory
         self.cart = []
         self.update_cart_display()
@@ -4494,8 +7165,75 @@ class POSApp(App):
         # Update low stock banner
         self.update_low_stock_banner()
 
+        # Update today's sales in header
+        self.update_user_info_bar()
+
         # Focus search for next sale
         self.query_one("#search-input", Input).focus()
+
+    def action_last_sale(self) -> None:
+        """L - Show last sale preview"""
+        if not self.is_shop_mode:
+            return
+
+        # Get the most recent sale
+        try:
+            recent_sales = self.unified_sales.get_recent_sales(limit=1)
+            if not recent_sales:
+                self.notify("Nema prethodnih prodaja", severity="warning")
+                return
+
+            last_sale = recent_sales[0]
+            sale_id = last_sale['id']
+
+            # Get full sale with items
+            sale_with_items = self.unified_sales.get_sale_with_items(sale_id)
+            if not sale_with_items:
+                self.notify("Greška pri učitavanju prodaje", severity="error")
+                return
+
+            sale = sale_with_items['sale']
+            items = sale_with_items['items']
+
+            # Build preview text
+            lines = [
+                f"POSLEDNJA PRODAJA #{sale_id}",
+                f"Vreme: {sale['created_at']}",
+                "-" * 30,
+            ]
+
+            for item in items:
+                lines.append(f"{item['item']} x{item['quantity']:.0f} = {item['total']:.2f}")
+
+            lines.extend([
+                "-" * 30,
+                f"UKUPNO: {sale['total_amount']:.2f} RSD",
+                f"Plaćanje: {sale['payment_type']}",
+            ])
+
+            # Show in info dialog
+            self.push_screen(InfoDialog("\n".join(lines), "POSLEDNJA PRODAJA"))
+
+        except Exception as e:
+            self.notify(f"Greška: {str(e)}", severity="error")
+
+    def action_duplicate_sale(self) -> None:
+        """D - Duplicate last sale (reload last cart)"""
+        if not self.is_shop_mode:
+            return
+
+        if not self.last_cart:
+            self.notify("Nema prethodne prodaje za ponavljanje", severity="warning")
+            return
+
+        # Clear current cart and load last cart
+        self.cart = []
+        for item in self.last_cart:
+            # Make a copy of each item to avoid reference issues
+            self.cart.append(dict(item))
+
+        self.update_cart_display()
+        self.notify(f"Učitana prethodna prodaja ({len(self.cart)} stavki)", severity="information")
 
     def action_sales(self) -> None:
         """F2 - Sales screen"""
@@ -4506,25 +7244,29 @@ class POSApp(App):
         if not self.require_admin("Upravljanje inventarom"):
             return
 
-        self.open_main_screen(InventoryManagementScreen(self.pos))
+        screen = InventoryManagementScreen(self.pos, self.category_service, self.adjustment_service)
+        if self.is_shop_mode:
+            self.open_main_screen(screen)
+        else:
+            self.push_screen(screen)
 
     def action_reports(self) -> None:
         # Cashiers can see basic reports, admins see all
         """F4 - Reports"""
-        self.open_main_screen(
-            ReportsScreen(
-                self.daily_reports,
-                self.reports,
-                self.is_admin()
-            )
-        ) 
+        screen = ReportsScreen(
+            self.daily_reports,
+            self.reports,
+            self.is_admin(),
+            self.db  # Pass db for backup functionality
+        )
+        if self.is_shop_mode:
+            self.open_main_screen(screen)
+        else:
+            self.push_screen(screen) 
 
     def action_show_help(self) -> None:
-        """F1 - Show help"""
-        self.notify(
-            "F2: Prodaja | F3: Inventar | F4: Izveštaji | Q: Izlaz",
-            severity="information"
-        )
+        """F1 - Show keyboard shortcuts help"""
+        self.push_screen(HelpScreen(self.is_shop_mode))
 
     def action_checkout(self) -> None:
         """F5 - Checkout"""
