@@ -19,9 +19,9 @@ from pos_db_layer import (
 from pos_business_logic import (
         POSService, ReportService, PaymentInfo, DailyReportService,
         UserService, RefundService, TableService, CategoryService,
-        StockAdjustmentService
+        StockAdjustmentService, LicenseService
 )
-from config import STORE_CONFIG, CONFIG
+from config import STORE_CONFIG, CONFIG, LICENSE_CONFIG
 from receipt_printer import OrderTicketPrinter
 import csv
 import os
@@ -6425,13 +6425,23 @@ class POSApp(App):
         # Settings repository (for persistent counters, etc.)
         settings_repo = SettingsRepository(db)
 
+        # License check (cached, at most once/day) - gates fiscal vs. training receipts
+        self.license_service = LicenseService(
+            settings_repo,
+            pib=STORE_CONFIG["pib"],
+            supabase_url=LICENSE_CONFIG["supabase_url"],
+            supabase_key=LICENSE_CONFIG["supabase_key"],
+            warning_days=LICENSE_CONFIG["warning_days"],
+        )
+
         self.pos = POSService(
             inv_repo,
             sales_repo,
             invoice_repo,
             customer_repo,
             unified_sales_repo,
-            settings_repo=settings_repo
+            settings_repo=settings_repo,
+            license_service=self.license_service
         )
         self.settings = settings_repo  # Store for direct access
 
@@ -6638,6 +6648,11 @@ class POSApp(App):
                 severity="information",
                 timeout=5
             )
+
+            # License check (cached, at most once/day) - warn as expiry nears
+            warning = self.license_service.get_expiry_warning()
+            if warning:
+                self.notify(warning, severity="warning", timeout=10)
 
             # Route based on store type
             store_type = STORE_CONFIG.get("store_type", "shop")

@@ -2,9 +2,10 @@
 Business logic layer for POS system
 Pure business rules - no UI dependencies
 """
+import json
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
-from datetime import datetime
+from datetime import datetime, date
 from receipt_printer import FiscalReceipt
 from config import STORE_CONFIG
 
@@ -42,12 +43,114 @@ class InvoiceItem:
     barcode: Optional[str] = None
 
 
+class LicenseService:
+    """
+    Checks and caches the store's subscription license.
+
+    Refreshes from the licensing server at most once per calendar day
+    (cached in the settings table), never on the hot checkout path. When the
+    license is invalid or expired, fiscalization falls back to Serbia's
+    "Training" invoice type instead of blocking the sale - see
+    receipt_printer.FiscalReceipt's fiscal_mode parameter.
+    """
+
+    CACHE_KEY = "license_cache"
+
+    def __init__(self, settings_repo, pib: str, supabase_url: str,
+                 supabase_key: str, warning_days: int = 10):
+        self.settings = settings_repo
+        self.pib = pib
+        self.supabase_url = supabase_url
+        self.supabase_key = supabase_key
+        self.warning_days = warning_days
+
+    def _load_cache(self) -> dict:
+        raw = self.settings.get(self.CACHE_KEY) if self.settings else None
+        if not raw:
+            return {}
+        try:
+            return json.loads(raw)
+        except (json.JSONDecodeError, TypeError):
+            return {}
+
+    def _save_cache(self, data: dict) -> None:
+        if self.settings:
+            self.settings.set(self.CACHE_KEY, json.dumps(data))
+
+    def _refresh(self) -> dict:
+        """Call the licensing server. Network/config failures keep the
+        previous cached verdict rather than treating a hiccup as invalid."""
+        previous = self._load_cache()
+        if not self.supabase_url or "YOUR_PROJECT" in self.supabase_url:
+            return previous
+
+        import requests
+        try:
+            resp = requests.post(
+                f"{self.supabase_url}/rest/v1/rpc/check_license",
+                headers={
+                    "apikey": self.supabase_key,
+                    "Authorization": f"Bearer {self.supabase_key}",
+                    "Content-Type": "application/json",
+                },
+                json={"pib_in": self.pib},
+                timeout=5,
+            )
+            resp.raise_for_status()
+            result = resp.json()
+        except Exception:
+            return previous
+
+        result["checked_at"] = date.today().isoformat()
+        self._save_cache(result)
+        return result
+
+    def get_status(self) -> dict:
+        """Cached license status, refreshed at most once per calendar day."""
+        cache = self._load_cache()
+        if cache.get("checked_at") != date.today().isoformat():
+            cache = self._refresh()
+        return cache
+
+    def is_fiscal_mode(self) -> bool:
+        """True = issue real ('Normal') fiscal receipts; False = 'Training'."""
+        status = self.get_status()
+        if not status.get("valid"):
+            return False
+        expires_at = status.get("expires_at")
+        if expires_at:
+            try:
+                if date.fromisoformat(expires_at[:10]) < date.today():
+                    return False
+            except ValueError:
+                return False
+        return True
+
+    def get_expiry_warning(self) -> Optional[str]:
+        """User-facing reminder string, or None if there's nothing to show."""
+        status = self.get_status()
+        if not status.get("valid") or not status.get("expires_at"):
+            return None
+        try:
+            expires = date.fromisoformat(status["expires_at"][:10])
+        except ValueError:
+            return None
+        days_left = (expires - date.today()).days
+        if days_left < 0:
+            return "Licenca je istekla - fiskalni računi se izdaju u trening režimu."
+        if days_left <= self.warning_days:
+            unit = "dan" if days_left == 1 else "dana"
+            return f"Licenca ističe za {days_left} {unit}."
+        return None
+
+
 class POSService:
     """Main business logic service for POS operations"""
 
     def __init__(self, inventory_repo, sales_repo, invoice_repo,
                  customer_repo=None, unified_sales_repo=None,
-                 payment_repo=None, receipt_repo=None, settings_repo=None):
+                 payment_repo=None, receipt_repo=None, settings_repo=None,
+                 license_service=None):
         self.inventory = inventory_repo
         self.sales = sales_repo  # Old SalesRepository (for backward compat)
         self.invoices = invoice_repo
@@ -56,7 +159,11 @@ class POSService:
         self.customers = customer_repo
         self.unified_sales = unified_sales_repo  # New UnifiedSalesRepository
         self.settings = settings_repo
+        self.license_service = license_service
         self.fiscal_printer = FiscalReceipt(STORE_CONFIG, settings_repo)
+
+    def _is_fiscal_mode(self) -> bool:
+        return self.license_service.is_fiscal_mode() if self.license_service else True
     
     def sell_items(self, items: List[dict], payment_info: PaymentInfo,
                    allow_oversell: bool = False) -> SaleResult:
@@ -142,7 +249,7 @@ class POSService:
                 'customer_info': customer_info
             }
 
-            receipt_text = self.fiscal_printer.generate_receipt(sale_data)
+            receipt_text = self.fiscal_printer.generate_receipt(sale_data, fiscal_mode=self._is_fiscal_mode())
 
             sale_id = self.unified_sales.create_sale_with_items(
                 receipt_number=receipt_number,
@@ -197,7 +304,7 @@ class POSService:
                 'customer_info': customer_info
             }
 
-            receipt_text = self.fiscal_printer.generate_receipt(sale_data)
+            receipt_text = self.fiscal_printer.generate_receipt(sale_data, fiscal_mode=self._is_fiscal_mode())
             self.receipts.save_receipt(
                 sale_id=sale_id,
                 receipt_number=self.fiscal_printer.receipt_counter - 1,

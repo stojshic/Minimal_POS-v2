@@ -47,6 +47,16 @@ POS_API_CONFIG = {
     "port": 8001,
 }
 
+# Subscription license check (used by LicenseService in pos_business_logic.py)
+# Checked at most once per day; when invalid/expired, the app keeps working
+# but fiscal receipts fall back to Serbia's "Training" (non-fiscal) mode
+# instead of being blocked. See admin/ for the matching Supabase schema.
+LICENSE_CONFIG = {
+    "supabase_url": "https://YOUR_PROJECT.supabase.co",
+    "supabase_key": "YOUR_SUPABASE_ANON_KEY",
+    "warning_days": 10,  # start showing "license expires in N days" at this threshold
+}
+
 # Thermal printer configuration (used by api_server.py / waiter app)
 PRINTER_CONFIG = {
     "kitchen": {

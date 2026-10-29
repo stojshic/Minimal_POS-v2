@@ -43,7 +43,21 @@ class FiscalReceipt:
 
         return "\n".join(ascii_qr)
 
-    def generate_receipt(self, sale_data: dict) -> str:
+    def _training_banner(self) -> str:
+        """
+        Non-fiscal watermark, per Serbia's eFiskalizacija spec: a receipt
+        issued without an active license is a "Training" document, not a
+        real fiscal receipt, and must say so clearly.
+        """
+        line = "*" * 40
+        return "\n".join([
+            line,
+            "OVO NIJE FISKALNI RACUN".center(40),
+            "(TRENING REZIM - PRETPLATA NEAKTIVNA)".center(40),
+            line,
+        ])
+
+    def generate_receipt(self, sale_data: dict, fiscal_mode: bool = True) -> str:
         """
         Generate fiscal receipt text
 
@@ -53,8 +67,16 @@ class FiscalReceipt:
                 - payment_info: Payment details (cash/card/split)
                 - sale_id: Transaction ID
                 - timestamp: When sale occurred
+            fiscal_mode: True for a real fiscal receipt, False to print a
+                clearly-marked non-fiscal "Training" receipt instead (used
+                when the store's license/subscription has lapsed - see
+                LicenseService). The sale itself is never blocked either way.
         """
         receipt = []
+
+        if not fiscal_mode:
+            receipt.append(self._training_banner())
+            receipt.append("")
 
         # Header - Store info
         receipt.append("=" * 40)
@@ -65,7 +87,7 @@ class FiscalReceipt:
         receipt.append("")
 
         # Fiscal device info
-        receipt.append(f"PFR: {self.config['pfr_number']}")
+        receipt.append(f"PFR: {self.config['pfr_number'] if fiscal_mode else 'TRENING REZIM'}")
         receipt.append(f"Broj računa: {self.receipt_counter:06d}")
         receipt.append(f"Kasir: {self.config['cashier']}")
         receipt.append(f"Datum: {sale_data['timestamp']}")
@@ -167,13 +189,17 @@ class FiscalReceipt:
         receipt.append("Hvala na kupovini!".center(40))
         receipt.append("=" * 40)
 
-        # QR code data (simplified - real fiscal QR has specific format)
-        qr_data = f"PFR:{self.config['pfr_number']},ID:{sale_data['sale_id']},Total:{grand_total:.2f}"
-        receipt.append("")
-        receipt.append("QR KOD ZA VERIFIKACIJU:")
-        receipt.append("")
-        qr_ascii = self.generate_qr_ascii(qr_data)
-        receipt.append(qr_ascii)
+        if fiscal_mode:
+            # QR code data (simplified - real fiscal QR has specific format)
+            qr_data = f"PFR:{self.config['pfr_number']},ID:{sale_data['sale_id']},Total:{grand_total:.2f}"
+            receipt.append("")
+            receipt.append("QR KOD ZA VERIFIKACIJU:")
+            receipt.append("")
+            qr_ascii = self.generate_qr_ascii(qr_data)
+            receipt.append(qr_ascii)
+        else:
+            receipt.append("")
+            receipt.append(self._training_banner())
 
         # Increment counter and persist to DB
         self.receipt_counter += 1

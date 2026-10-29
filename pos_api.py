@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from jose import JWTError, jwt
 
-from config import API_CONFIG, POS_API_CONFIG, STORE_CONFIG, CONFIG
+from config import API_CONFIG, POS_API_CONFIG, STORE_CONFIG, CONFIG, LICENSE_CONFIG
 from pos_db_layer import (
     Database,
     UserRepository,
@@ -43,6 +43,7 @@ from pos_business_logic import (
     StockAdjustmentService,
     InvoiceItem,
     PaymentInfo,
+    LicenseService,
 )
 
 # ============================================================
@@ -95,6 +96,14 @@ def get_services() -> dict:
         settings_repo = SettingsRepository(db)
         user_repo     = UserRepository(db)
 
+        license_service = LicenseService(
+            settings_repo,
+            pib=STORE_CONFIG["pib"],
+            supabase_url=LICENSE_CONFIG["supabase_url"],
+            supabase_key=LICENSE_CONFIG["supabase_key"],
+            warning_days=LICENSE_CONFIG["warning_days"],
+        )
+
         _services = {
             "pos": POSService(
                 inventory_repo=inv_repo,
@@ -103,7 +112,9 @@ def get_services() -> dict:
                 customer_repo=customer_repo,
                 unified_sales_repo=unified_repo,
                 settings_repo=settings_repo,
+                license_service=license_service,
             ),
+            "license": license_service,
             "report": DailyReportService(
                 sales_repo=sales_repo,
                 payment_repo=None,
@@ -359,6 +370,20 @@ def get_me(token_data: dict = Depends(verify_token)):
         "id":       token_data.get("user_id"),
         "username": token_data.get("username"),
         "role":     token_data.get("role"),
+    }
+
+
+@app.get("/api/license/status")
+def get_license_status(token_data: dict = Depends(verify_token)):
+    """Cached subscription status (refreshed at most once/day) and an
+    expiry-reminder message, for the GUI to show as a banner."""
+    svc = get_services()
+    license_service: LicenseService = svc["license"]
+    status = license_service.get_status()
+    return {
+        "fiscal_mode": license_service.is_fiscal_mode(),
+        "warning": license_service.get_expiry_warning(),
+        "expires_at": status.get("expires_at"),
     }
 
 

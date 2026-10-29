@@ -1,9 +1,11 @@
 import { ReactNode } from "react";
 import { useLocation, Link } from "react-router-dom";
-import { Monitor, FileText, BarChart3, Palette, Package, RefreshCw, Users, Settings, LogOut, Tag, History, UserCheck } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { Monitor, FileText, BarChart3, Palette, Package, RefreshCw, Users, Settings, LogOut, Tag, History, UserCheck, AlertTriangle } from "lucide-react";
 import { motion } from "framer-motion";
 import { useTheme } from "@/components/ThemeProvider";
 import { useAuth } from "@/contexts/AuthContext";
+import { licenseApi } from "@/api/license";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -95,6 +97,29 @@ const adminNav = [
   { path: "/categories", label: "Категорије", icon: Tag },
 ];
 
+function LicenseBanner() {
+  const { data } = useQuery({
+    queryKey: ["license-status"],
+    queryFn: licenseApi.getStatus,
+    staleTime: 60 * 60 * 1000, // checked server-side at most once/day anyway
+  });
+
+  if (!data?.warning) return null;
+
+  return (
+    <div
+      className={`flex items-center gap-2 px-4 py-1.5 text-xs font-medium shrink-0 ${
+        data.fiscal_mode
+          ? "bg-amber-500/15 text-amber-700 dark:text-amber-400"
+          : "bg-destructive/15 text-destructive"
+      }`}
+    >
+      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+      <span>{data.warning}</span>
+    </div>
+  );
+}
+
 export function Layout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const { isAdmin } = useAuth();
@@ -157,6 +182,8 @@ export function Layout({ children }: { children: ReactNode }) {
           <UserMenu />
         </div>
       </header>
+
+      <LicenseBanner />
 
       {/* Content */}
       <main className="flex-1 overflow-hidden">{children}</main>

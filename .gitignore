@@ -41,6 +41,9 @@ invoices/
 *.pdf
 exports/
 
+# Admin panel credentials
+admin/config.js
+
 # Markdown files (internal docs, checklists, analysis)
 *.md
 
