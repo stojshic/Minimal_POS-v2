@@ -233,6 +233,10 @@ const Index = () => {
   }
 
   useEffect(() => {
+    searchRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
     const handler = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).tagName === "INPUT") return;
       if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) {
@@ -244,18 +248,16 @@ const Index = () => {
   }, []);
 
   const handleSearchKey = useCallback(
-    async (e: React.KeyboardEvent<HTMLInputElement>) => {
+    (e: React.KeyboardEvent<HTMLInputElement>) => {
       if (e.key !== "Enter" || !search.trim()) return;
-      try {
-        const results = await inventoryApi.search(search.trim());
-        if (results?.length === 1) {
-          cart.addItem(toProduct(results[0], catIconMap));
-          setSearch("");
-          toast({ description: `Dodat: ${results[0].item}`, duration: 1500 });
-        }
-      } catch {}
+      const first = products[0];
+      if (!first) return;
+      cart.addItem(first);
+      setSearch("");
+      toast({ description: `Dodat: ${first.name}`, duration: 1500 });
+      searchRef.current?.focus();
     },
-    [search, cart, toast]
+    [search, products, cart, toast]
   );
 
   async function handleConfirm(payment: Payment) {

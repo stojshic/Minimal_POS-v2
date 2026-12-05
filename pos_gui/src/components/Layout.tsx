@@ -1,7 +1,7 @@
 import { ReactNode } from "react";
 import { useLocation, Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Monitor, FileText, BarChart3, Palette, Package, RefreshCw, Users, Settings, LogOut, Tag, History, UserCheck, AlertTriangle } from "lucide-react";
+import { Monitor, FileText, BarChart3, Palette, Package, RefreshCw, Users, Settings, LogOut, Tag, History, UserCheck, AlertTriangle, LayoutGrid } from "lucide-react";
 import { motion } from "framer-motion";
 import { useTheme } from "@/components/ThemeProvider";
 import { useAuth } from "@/contexts/AuthContext";
@@ -95,6 +95,7 @@ const mainNav = [
 const adminNav = [
   { path: "/customers", label: "Купци", icon: UserCheck },
   { path: "/categories", label: "Категорије", icon: Tag },
+  { path: "/tables", label: "Столови", icon: LayoutGrid },
 ];
 
 function LicenseBanner() {

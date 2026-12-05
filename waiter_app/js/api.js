@@ -114,6 +114,13 @@ const API = {
     },
 
     /**
+     * Get the floor-plan grid dimensions (same one set up on the PC)
+     */
+    async getGrid() {
+        return this.request('/api/restaurant/grid');
+    },
+
+    /**
      * Open a table (start session)
      */
     async openTable(tableId) {
@@ -151,6 +158,13 @@ const API = {
      */
     async getCategoryItems(categoryId) {
         return this.request(`/api/menu/items/${categoryId}`);
+    },
+
+    /**
+     * Fuzzy-search items by name across all categories
+     */
+    async searchMenuItems(query) {
+        return this.request(`/api/menu/search?q=${encodeURIComponent(query)}`);
     },
 
     /**

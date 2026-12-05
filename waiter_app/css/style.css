@@ -194,21 +194,31 @@ body {
 /* Tables Grid */
 .tables-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-    gap: 1rem;
+    gap: 0.75rem;
     padding: 1rem;
     flex: 1;
+    overflow: auto;
+    /* grid-template-columns/rows are set inline from the PC's configured grid size */
 }
 
 .table-card {
     background: var(--white);
     border-radius: var(--radius);
-    padding: 1rem;
+    padding: 0.5rem;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
     text-align: center;
     box-shadow: var(--shadow);
     cursor: pointer;
     transition: transform 0.2s, box-shadow 0.2s;
     border: 3px solid transparent;
+    overflow: hidden;
+}
+
+.table-card.round {
+    border-radius: 50%;
 }
 
 .table-card:active {
@@ -230,21 +240,50 @@ body {
 }
 
 .table-card .table-name {
-    font-size: 1.25rem;
+    font-size: 0.9rem;
     font-weight: 600;
-    margin-bottom: 0.5rem;
+    margin-bottom: 0.15rem;
+    white-space: nowrap;
 }
 
 .table-card .table-status {
-    font-size: 0.875rem;
+    font-size: 0.7rem;
     color: var(--gray-500);
 }
 
 .table-card .table-total {
-    font-size: 1rem;
+    font-size: 0.8rem;
     font-weight: 600;
     color: var(--warning);
     margin-top: 0.25rem;
+}
+
+/* Item Search */
+.menu-search {
+    padding: 0.75rem 1rem 0.5rem;
+    background: var(--white);
+}
+
+.menu-search input {
+    width: 100%;
+    min-height: 48px;
+    padding: 0.875rem 1rem;
+    border: 1px solid var(--gray-300);
+    border-radius: 8px;
+    font-size: 1.0625rem;
+    -webkit-appearance: none;
+    appearance: none;
+}
+
+.menu-search input::-webkit-search-cancel-button,
+.menu-search input::-webkit-search-decoration {
+    -webkit-appearance: none;
+}
+
+.menu-search input:focus {
+    outline: none;
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
 }
 
 /* Categories Tabs */

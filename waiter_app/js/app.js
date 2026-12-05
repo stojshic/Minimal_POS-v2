@@ -83,6 +83,35 @@ const App = {
             }
         });
 
+        // Item search (fuzzy search across all categories)
+        const searchInput = document.getElementById('menu-search-input');
+        searchInput.addEventListener('input', () => {
+            clearTimeout(this.searchDebounceTimer);
+            const query = searchInput.value.trim();
+            this.searchDebounceTimer = setTimeout(() => {
+                if (query) {
+                    this.searchMenu(query);
+                } else if (this.currentCategory != null) {
+                    this.loadCategoryItems(this.currentCategory);
+                }
+            }, 250);
+        });
+
+        // Submitting the form (Enter, or the mobile keyboard's "Go"/"Search" key - which
+        // doesn't reliably fire a plain Enter keydown on every mobile browser/keyboard)
+        // adds the first match straight to the order.
+        document.getElementById('menu-search-form').addEventListener('submit', (e) => {
+            e.preventDefault();
+            const first = this.menuItems[0];
+            if (!first) return;
+            this.addOrder(first.id, 1, '');
+            searchInput.value = '';
+            if (this.currentCategory != null) {
+                this.loadCategoryItems(this.currentCategory);
+            }
+            searchInput.focus();
+        });
+
         // Payment modal
         document.getElementById('pay-cash').addEventListener('click', () => {
             this.closeTable('cash');
@@ -147,15 +176,19 @@ const App = {
     },
 
     /**
-     * Load and display tables
+     * Load and display tables - positioned the same as the floor plan set up on the PC
      */
     async loadTables() {
         this.showLoading();
 
         try {
-            const tables = await API.getTables();
+            const [tables, gridSize] = await Promise.all([API.getTables(), API.getGrid()]);
             const user = API.getUser();
             const grid = document.getElementById('tables-grid');
+            const CELL = 84; // px, smaller than the PC's grid since this is a phone screen
+
+            grid.style.gridTemplateColumns = `repeat(${gridSize.cols}, ${CELL}px)`;
+            grid.style.gridTemplateRows = `repeat(${gridSize.rows}, ${CELL}px)`;
 
             grid.innerHTML = tables.map(table => {
                 let statusClass = 'free';
@@ -165,10 +198,13 @@ const App = {
                     statusClass = table.waiter_id === user?.id ? 'mine' : 'occupied';
                     statusText = table.waiter_id === user?.id ? 'Moj sto' : 'Zauzet';
                 }
+                const shapeClass = table.shape === 'round' ? 'round' : '';
+                // CSS grid lines are 1-indexed
+                const style = `grid-row: ${table.position_row + 1}; grid-column: ${table.position_col + 1};`;
 
                 return `
-                    <div class="table-card ${statusClass}" data-id="${table.id}">
-                        <div class="table-name">${table.name}</div>
+                    <div class="table-card ${statusClass} ${shapeClass}" data-id="${table.id}" style="${style}">
+                        <div class="table-name">${escapeHtml(table.name)}</div>
                         <div class="table-status">${statusText}</div>
                         ${table.total > 0 ? `<div class="table-total">${this.formatPrice(table.total)}</div>` : ''}
                     </div>
@@ -216,6 +252,9 @@ const App = {
             await this.loadTableOrders();
 
             this.showScreen('order');
+            const searchInput = document.getElementById('menu-search-input');
+            searchInput.value = '';
+            searchInput.focus();
 
         } catch (error) {
             this.showToast(error.message, 'error');
@@ -243,6 +282,7 @@ const App = {
                 tab.addEventListener('click', () => {
                     tabs.querySelectorAll('.category-tab').forEach(t => t.classList.remove('active'));
                     tab.classList.add('active');
+                    document.getElementById('menu-search-input').value = '';
                     this.loadCategoryItems(parseInt(tab.dataset.id));
                 });
             });
@@ -264,36 +304,53 @@ const App = {
         try {
             this.currentCategory = categoryId;
             this.menuItems = await API.getCategoryItems(categoryId);
-
-            const container = document.getElementById('menu-items');
-
-            if (this.menuItems.length === 0) {
-                container.innerHTML = '<div class="empty-state">Nema artikala u ovoj kategoriji</div>';
-                return;
-            }
-
-            container.innerHTML = this.menuItems.map(item => `
-                <div class="menu-item" data-id="${item.id}">
-                    <div>
-                        <div class="item-name">${item.item}</div>
-                        <div class="item-type">${this.getItemTypeLabel(item.item_type)}</div>
-                    </div>
-                    <div class="item-price">${this.formatPrice(item.price)}</div>
-                </div>
-            `).join('');
-
-            // Bind click events
-            container.querySelectorAll('.menu-item').forEach(itemEl => {
-                itemEl.addEventListener('click', () => {
-                    const itemId = parseInt(itemEl.dataset.id);
-                    const item = this.menuItems.find(i => i.id === itemId);
-                    this.showNotesModal(item);
-                });
-            });
-
+            this.renderMenuItems('Nema artikala u ovoj kategoriji');
         } catch (error) {
             this.showToast(error.message, 'error');
         }
+    },
+
+    /**
+     * Fuzzy-search items by name across all categories
+     */
+    async searchMenu(query) {
+        try {
+            this.menuItems = await API.searchMenuItems(query);
+            this.renderMenuItems('Nema rezultata za ovu pretragu');
+        } catch (error) {
+            this.showToast(error.message, 'error');
+        }
+    },
+
+    /**
+     * Render this.menuItems (from a category load or a search) into the menu grid
+     */
+    renderMenuItems(emptyMessage) {
+        const container = document.getElementById('menu-items');
+
+        if (this.menuItems.length === 0) {
+            container.innerHTML = `<div class="empty-state">${emptyMessage}</div>`;
+            return;
+        }
+
+        container.innerHTML = this.menuItems.map(item => `
+            <div class="menu-item" data-id="${item.id}">
+                <div>
+                    <div class="item-name">${escapeHtml(item.item)}</div>
+                    <div class="item-type">${this.getItemTypeLabel(item.item_type)}</div>
+                </div>
+                <div class="item-price">${this.formatPrice(item.price)}</div>
+            </div>
+        `).join('');
+
+        // Bind click events
+        container.querySelectorAll('.menu-item').forEach(itemEl => {
+            itemEl.addEventListener('click', () => {
+                const itemId = parseInt(itemEl.dataset.id);
+                const item = this.menuItems.find(i => i.id === itemId);
+                this.showNotesModal(item);
+            });
+        });
     },
 
     /**
@@ -380,9 +437,10 @@ const App = {
         if (!this.pendingItem || !this.currentTable) return;
 
         const notes = document.getElementById('item-notes').value.trim();
+        const itemId = this.pendingItem.id;
         this.hideNotesModal();
 
-        await this.addOrder(this.pendingItem.id, 1, notes);
+        await this.addOrder(itemId, 1, notes);
     },
 
     /**

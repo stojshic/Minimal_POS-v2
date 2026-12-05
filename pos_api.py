@@ -32,6 +32,9 @@ from pos_db_layer import (
     CustomerRepository,
     StockAdjustmentRepository,
     SettingsRepository,
+    TableRepository,
+    TableSessionRepository,
+    TableOrderRepository,
 )
 from pos_business_logic import (
     POSService,
@@ -44,6 +47,7 @@ from pos_business_logic import (
     InvoiceItem,
     PaymentInfo,
     LicenseService,
+    TableService,
 )
 
 # ============================================================
@@ -95,6 +99,9 @@ def get_services() -> dict:
         adj_repo      = StockAdjustmentRepository(db)
         settings_repo = SettingsRepository(db)
         user_repo     = UserRepository(db)
+        table_repo    = TableRepository(db)
+        session_repo  = TableSessionRepository(db)
+        order_repo    = TableOrderRepository(db)
 
         license_service = LicenseService(
             settings_repo,
@@ -127,6 +134,8 @@ def get_services() -> dict:
             ),
             "user":          UserService(user_repo),
             "category":      CategoryService(category_repo, inv_repo),
+            "table":         TableService(table_repo, session_repo, order_repo, inv_repo, settings_repo),
+            "table_sessions": session_repo,
             "refund":        RefundService(sales_repo, inv_repo, refund_repo, unified_repo),
             "inventory":     inv_repo,
             "unified_sales": unified_repo,
@@ -255,6 +264,7 @@ class InvoiceItemModel(BaseModel):
 class CreateInvoice(BaseModel):
     invoice_number: str
     items: List[InvoiceItemModel]
+    supplier: str = ""
 
 
 class CreateUser(BaseModel):
@@ -319,6 +329,29 @@ class StockAdjustRequest(BaseModel):
 
 class PinnedItemsUpdate(BaseModel):
     item_ids: List[int]
+
+
+class GridSizeRequest(BaseModel):
+    rows: int
+    cols: int
+
+
+class TableRequest(BaseModel):
+    name: str
+    row: int
+    col: int
+    capacity: int = 4
+    shape: str = "rectangle"
+
+
+class TableOrderAddRequest(BaseModel):
+    item_id: int
+    quantity: float = 1.0
+    notes: str = ""
+
+
+class TableOrderQuantityRequest(BaseModel):
+    quantity: float
 
 
 # ============================================================
@@ -934,7 +967,7 @@ def create_invoice(
         for i in req.items
     ]
     success, message, invoice_id = svc["pos"].create_invoice_from_items(
-        req.invoice_number, items
+        req.invoice_number, items, req.supplier
     )
     if not success:
         raise HTTPException(status_code=400, detail=message)
@@ -1070,6 +1103,165 @@ def set_theme(
     svc = get_services()
     svc["settings"].set(f"user_theme_{token_data.get('user_id')}", req.theme_id)
     return {"success": True, "theme_id": req.theme_id}
+
+
+# ============================================================
+# Restaurant Tables — floor plan setup
+# ============================================================
+
+@app.get("/api/restaurant/grid")
+def get_restaurant_grid(token_data: dict = Depends(verify_token)):
+    svc = get_services()
+    rows, cols = svc["table"].get_grid_size()
+    return {"rows": rows, "cols": cols}
+
+
+@app.put("/api/restaurant/grid")
+def set_restaurant_grid(req: GridSizeRequest, token_data: dict = Depends(require_admin)):
+    svc = get_services()
+    success, message = svc["table"].set_grid_size(req.rows, req.cols)
+    if not success:
+        raise HTTPException(status_code=400, detail=message)
+    return {"success": True, "message": message}
+
+
+@app.get("/api/tables")
+def list_tables(token_data: dict = Depends(verify_token)):
+    svc = get_services()
+    return svc["table"].get_all_tables()
+
+
+@app.post("/api/tables", status_code=201)
+def create_table(req: TableRequest, token_data: dict = Depends(require_admin)):
+    svc = get_services()
+    success, message, table_id = svc["table"].create_table(
+        req.name, req.row, req.col, req.capacity, req.shape
+    )
+    if not success:
+        raise HTTPException(status_code=400, detail=message)
+    return {"success": True, "message": message, "id": table_id}
+
+
+@app.put("/api/tables/{table_id}")
+def update_table(table_id: int, req: TableRequest, token_data: dict = Depends(require_admin)):
+    svc = get_services()
+    success, message = svc["table"].update_table(
+        table_id, req.name, req.row, req.col, req.capacity, req.shape
+    )
+    if not success:
+        raise HTTPException(status_code=400, detail=message)
+    return {"success": True, "message": message}
+
+
+@app.put("/api/tables/{table_id}/toggle-active")
+def toggle_table_active(table_id: int, token_data: dict = Depends(require_admin)):
+    svc = get_services()
+    success, message = svc["table"].toggle_table_active(table_id)
+    if not success:
+        raise HTTPException(status_code=400, detail=message)
+    return {"success": True, "message": message}
+
+
+@app.delete("/api/tables/{table_id}", status_code=204)
+def delete_table(table_id: int, token_data: dict = Depends(require_admin)):
+    svc = get_services()
+    success, message = svc["table"].delete_table(table_id)
+    if not success:
+        raise HTTPException(status_code=400, detail=message)
+
+
+# ============================================================
+# Restaurant Tables — operation (floor plan, orders, close)
+# ============================================================
+
+@app.get("/api/tables/status")
+def get_tables_status(token_data: dict = Depends(verify_token)):
+    """Tables with live occupancy/total, for the restaurant-mode home screen."""
+    svc = get_services()
+    return svc["table"].get_tables_with_status()
+
+
+@app.get("/api/tables/{table_id}/order")
+def get_table_order(table_id: int, token_data: dict = Depends(verify_token)):
+    """Current (auto-opened if needed) order for a table. Opening a session
+    with no items yet doesn't mark the table occupied - see get_tables_with_status."""
+    svc = get_services()
+    success, message, session_id = svc["table"].open_table(table_id, token_data.get("user_id"))
+    if not success:
+        raise HTTPException(status_code=400, detail=message)
+    return {
+        "session_id": session_id,
+        "items": svc["table"].get_table_orders(session_id),
+        "total": svc["table"].get_table_total(session_id),
+    }
+
+
+@app.post("/api/tables/{table_id}/order-items", status_code=201)
+def add_table_order_item(table_id: int, req: TableOrderAddRequest, token_data: dict = Depends(verify_token)):
+    svc = get_services()
+    success, message, session_id = svc["table"].open_table(table_id, token_data.get("user_id"))
+    if not success:
+        raise HTTPException(status_code=400, detail=message)
+    success, message = svc["table"].add_order(session_id, req.item_id, req.quantity, req.notes)
+    if not success:
+        raise HTTPException(status_code=400, detail=message)
+    return {
+        "success": True,
+        "message": message,
+        "items": svc["table"].get_table_orders(session_id),
+        "total": svc["table"].get_table_total(session_id),
+    }
+
+
+@app.put("/api/table-order-items/{order_id}")
+def update_table_order_item(order_id: int, req: TableOrderQuantityRequest, token_data: dict = Depends(verify_token)):
+    svc = get_services()
+    success, message = svc["table"].update_order_quantity(order_id, req.quantity)
+    if not success:
+        raise HTTPException(status_code=400, detail=message)
+    return {"success": True, "message": message}
+
+
+@app.delete("/api/table-order-items/{order_id}", status_code=204)
+def delete_table_order_item(order_id: int, token_data: dict = Depends(verify_token)):
+    svc = get_services()
+    success, message = svc["table"].remove_order(order_id)
+    if not success:
+        raise HTTPException(status_code=400, detail=message)
+
+
+@app.post("/api/tables/{table_id}/close", status_code=201)
+def close_table(table_id: int, req: PaymentRequest, token_data: dict = Depends(verify_token)):
+    """Finalize a table: turns its current orders into a real sale (fiscal
+    receipt, inventory decrement - same path as a retail checkout), then
+    frees the table. Orders are never lost before this point - a table stays
+    open, with its orders intact, across navigation, PC reboots, or network
+    drops, since they only ever live as DB rows, never in browser state."""
+    svc = get_services()
+    session = svc["table_sessions"].get_open_session(table_id)
+    if not session:
+        raise HTTPException(status_code=400, detail="Sto nije otvoren")
+    session_id = session["id"]
+
+    orders = svc["table"].get_table_orders(session_id)
+    if not orders:
+        raise HTTPException(status_code=400, detail="Sto nema porudžbina")
+
+    items = [{"id": o["item_id"], "quantity": o["quantity"]} for o in orders]
+    payment = PaymentInfo(
+        payment_type=req.payment_type,
+        cash_amount=req.cash_amount,
+        card_amount=req.card_amount,
+        amount_tendered=req.amount_tendered,
+        change_given=req.change_given,
+        customer_id=req.customer_id,
+    )
+    result = svc["pos"].sell_items(items, payment, allow_oversell=CONFIG.get("allow_oversell", True))
+    if not result.success:
+        raise HTTPException(status_code=400, detail=result.message)
+
+    svc["table"].close_table(session_id, req.payment_type)
+    return {"success": True, "sale_id": result.sale_id, "message": result.message}
 
 
 # ============================================================

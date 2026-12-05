@@ -358,25 +358,26 @@ class POSService:
         return self.sales.get_recent_sales(limit)
     
     def create_invoice_from_items(
-        self, 
-        invoice_number: str, 
-        items: List[InvoiceItem]
+        self,
+        invoice_number: str,
+        items: List[InvoiceItem],
+        supplier: str = ""
     ) -> Tuple[bool, str, Optional[int]]:
         """
         Create invoice and add items to inventory
-        
+
         Returns: (success, message, invoice_id)
         """
         if not items:
             return False, "No items provided", None
-        
+
         # Create invoice header
         now = datetime.now()
         date_str = now.strftime("%d.%m.%Y")
         time_str = now.strftime("%H:%M")
-        
+
         try:
-            invoice_id = self.invoices.create_invoice(invoice_number, date_str, time_str)
+            invoice_id = self.invoices.create_invoice(invoice_number, date_str, time_str, supplier)
             
             # Process each item
             for item in items:
@@ -1259,11 +1260,47 @@ class StockAdjustmentService:
 class TableService:
     """Service for restaurant table management"""
 
-    def __init__(self, table_repo, session_repo, order_repo, inventory_repo):
+    VALID_SHAPES = ('round', 'rectangle')
+    DEFAULT_GRID_ROWS = 8
+    DEFAULT_GRID_COLS = 8
+
+    def __init__(self, table_repo, session_repo, order_repo, inventory_repo, settings_repo=None):
         self.tables = table_repo
         self.sessions = session_repo
         self.orders = order_repo
         self.inventory = inventory_repo
+        self.settings = settings_repo
+
+    # ============================================================
+    # Floor plan grid
+    # ============================================================
+
+    def get_grid_size(self) -> Tuple[int, int]:
+        """Get the floor-plan grid dimensions (rows, cols)."""
+        if not self.settings:
+            return self.DEFAULT_GRID_ROWS, self.DEFAULT_GRID_COLS
+        rows = self.settings.get_int('restaurant_grid_rows', self.DEFAULT_GRID_ROWS)
+        cols = self.settings.get_int('restaurant_grid_cols', self.DEFAULT_GRID_COLS)
+        return rows, cols
+
+    def set_grid_size(self, rows: int, cols: int) -> Tuple[bool, str]:
+        """Set the floor-plan grid dimensions. Refuses to shrink below any existing table's position."""
+        if rows < 1 or cols < 1:
+            return False, "Mreža mora imati bar 1 red i 1 kolonu"
+        if not self.settings:
+            return False, "Servis nije pravilno konfiguran (nedostaje settings_repo)"
+
+        out_of_bounds = [
+            t for t in self.tables.get_all()
+            if t['position_row'] >= rows or t['position_col'] >= cols
+        ]
+        if out_of_bounds:
+            names = ', '.join(t['name'] for t in out_of_bounds)
+            return False, f"Ova veličina mreže bi izbacila stolove van mreže: {names}. Premestite ih prvo."
+
+        self.settings.set('restaurant_grid_rows', str(rows))
+        self.settings.set('restaurant_grid_cols', str(cols))
+        return True, f"Mreža podešena na {rows}x{cols}"
 
     # ============================================================
     # Table Management
@@ -1289,17 +1326,42 @@ class TableService:
 
         return tables
 
-    def create_table(self, name: str, row: int, col: int, capacity: int) -> Tuple[bool, str, int]:
+    def _validate_placement(self, name: str, row: int, col: int, shape: str,
+                             exclude_id: Optional[int] = None) -> Optional[str]:
+        """Shared validation for create/update: name uniqueness, shape, grid bounds, cell collision. Returns an error message, or None if valid."""
+        if not name or not name.strip():
+            return "Naziv stola je obavezan"
+        if self.tables.get_by_name(name.strip(), exclude_id=exclude_id):
+            return f"Sto sa nazivom '{name}' već postoji"
+        if shape not in self.VALID_SHAPES:
+            return f"Nevažeći oblik stola: {shape}"
+        grid_rows, grid_cols = self.get_grid_size()
+        if row < 0 or row >= grid_rows or col < 0 or col >= grid_cols:
+            return f"Pozicija ({row}, {col}) je van mreže ({grid_rows}x{grid_cols})"
+        occupied_by = self.tables.get_by_position(row, col, exclude_id=exclude_id)
+        if occupied_by:
+            return f"Mesto je već zauzeto stolom '{occupied_by['name']}'"
+        return None
+
+    def create_table(self, name: str, row: int, col: int, capacity: int,
+                      shape: str = 'rectangle') -> Tuple[bool, str, int]:
         """Create a new table"""
+        error = self._validate_placement(name, row, col, shape)
+        if error:
+            return False, error, 0
         try:
-            table_id = self.tables.create(name, row, col, capacity)
+            table_id = self.tables.create(name.strip(), row, col, capacity, shape)
             return True, f"Sto '{name}' kreiran", table_id
         except Exception as e:
             return False, f"Greška: {str(e)}", 0
 
-    def update_table(self, table_id: int, name: str, row: int, col: int, capacity: int) -> Tuple[bool, str]:
+    def update_table(self, table_id: int, name: str, row: int, col: int, capacity: int,
+                      shape: str = 'rectangle') -> Tuple[bool, str]:
         """Update table info"""
-        success = self.tables.update(table_id, name, row, col, capacity)
+        error = self._validate_placement(name, row, col, shape, exclude_id=table_id)
+        if error:
+            return False, error
+        success = self.tables.update(table_id, name.strip(), row, col, capacity, shape)
         if success:
             return True, f"Sto '{name}' ažuriran"
         return False, "Greška pri ažuriranju"

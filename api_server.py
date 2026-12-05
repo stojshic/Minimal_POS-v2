@@ -6,7 +6,7 @@ Exposes REST API endpoints for table management, ordering, and printing.
 import os
 from datetime import datetime, timedelta
 from typing import Optional, List
-from fastapi import FastAPI, HTTPException, Depends, status
+from fastapi import FastAPI, HTTPException, Depends, status, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
@@ -23,6 +23,7 @@ from pos_db_layer import (
     TableRepository,
     TableSessionRepository,
     TableOrderRepository,
+    SettingsRepository,
 )
 from pos_business_logic import UserService, TableService
 from thermal_printer import KitchenBarPrinter
@@ -75,7 +76,8 @@ def get_services():
                 TableRepository(db),
                 TableSessionRepository(db),
                 TableOrderRepository(db),
-                InventoryRepository(db)
+                InventoryRepository(db),
+                SettingsRepository(db)
             ),
             'category': CategoryRepository(db),
             'inventory': InventoryRepository(db),
@@ -138,6 +140,9 @@ class TableResponse(BaseModel):
     total: float
     session_id: Optional[int] = None
     waiter_id: Optional[int] = None
+    position_row: int = 0
+    position_col: int = 0
+    shape: str = "rectangle"
 
 
 class CategoryResponse(BaseModel):
@@ -241,10 +246,21 @@ def get_tables(token_data: dict = Depends(verify_token)):
             occupied=t.get('occupied', False),
             total=t.get('total', 0.0),
             session_id=t.get('session_id'),
-            waiter_id=t.get('waiter_id')
+            waiter_id=t.get('waiter_id'),
+            position_row=t.get('position_row', 0),
+            position_col=t.get('position_col', 0),
+            shape=t.get('shape') or 'rectangle',
         )
         for t in tables
     ]
+
+
+@app.get("/api/restaurant/grid")
+def get_restaurant_grid(token_data: dict = Depends(verify_token)):
+    """Floor-plan grid dimensions, same one configured from the PC's Столови setup screen."""
+    services = get_services()
+    rows, cols = services['table'].get_grid_size()
+    return {"rows": rows, "cols": cols}
 
 
 @app.post("/api/tables/{table_id}/open", response_model=ApiResponse)
@@ -329,6 +345,25 @@ def get_category_items(category_id: int, token_data: dict = Depends(verify_token
     """Get items in a category"""
     services = get_services()
     items = services['inventory'].get_by_category(category_id)
+
+    return [
+        ItemResponse(
+            id=i['id'],
+            item=i['item'],
+            price=i['price'],
+            item_type=i.get('item_type', 'other'),
+            category_id=i.get('category_id'),
+            category_name=i.get('category_name')
+        )
+        for i in items
+    ]
+
+
+@app.get("/api/menu/search", response_model=List[ItemResponse])
+def search_menu_items(q: str = Query("", description="Search term"), token_data: dict = Depends(verify_token)):
+    """Fuzzy-search items by name across all categories, for adding to a table order"""
+    services = get_services()
+    items = services['inventory'].search(q)
 
     return [
         ItemResponse(

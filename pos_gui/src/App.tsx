@@ -18,11 +18,26 @@ import NotFound from "./pages/NotFound";
 import CategoriesPage from "./pages/CategoriesPage";
 import SalesHistoryPage from "./pages/SalesHistoryPage";
 import CustomersPage from "./pages/CustomersPage";
+import TableSetupPage from "./pages/TableSetupPage";
+import RestaurantHome from "./pages/RestaurantHome";
+import TableOrderPage from "./pages/TableOrderPage";
 import { ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { settingsApi } from "@/api/settings";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, staleTime: 30_000 } },
 });
+
+function Home() {
+  const { data: settings } = useQuery({
+    queryKey: ["store-settings"],
+    queryFn: () => settingsApi.get(),
+    staleTime: 5 * 60_000, // store_type essentially never changes at runtime
+  });
+  // Default to the retail screen while settings are still loading, to avoid a flash of the wrong UI.
+  return settings?.store_type === "restaurant" ? <RestaurantHome /> : <Index />;
+}
 
 function ProtectedRoute({ children }: { children: ReactNode }) {
   const { token } = useAuth();
@@ -49,7 +64,8 @@ function AppRoutes() {
           <ProtectedRoute>
             <Layout>
               <Routes>
-                <Route path="/" element={<Index />} />
+                <Route path="/" element={<Home />} />
+                <Route path="/restaurant/:tableId" element={<TableOrderPage />} />
                 <Route path="/invoice" element={<InvoicePage />} />
                 <Route path="/reports" element={<ReportsPage />} />
                 <Route path="/inventory" element={<InventoryPage />} />
@@ -59,6 +75,7 @@ function AppRoutes() {
                 <Route path="/categories" element={<AdminRoute><CategoriesPage /></AdminRoute>} />
                 <Route path="/sales" element={<SalesHistoryPage />} />
                 <Route path="/customers" element={<AdminRoute><CustomersPage /></AdminRoute>} />
+                <Route path="/tables" element={<AdminRoute><TableSetupPage /></AdminRoute>} />
                 <Route path="*" element={<NotFound />} />
               </Routes>
             </Layout>

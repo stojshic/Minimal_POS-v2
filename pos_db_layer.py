@@ -424,7 +424,7 @@ class Database:
                     display_order INTEGER DEFAULT 0,
                     is_active INTEGER DEFAULT 1,
                     icon TEXT DEFAULT '',
-                    show_in_restaurant INTEGER DEFAULT 0,
+                    show_in_restaurant INTEGER DEFAULT 1,
                     created_at TEXT DEFAULT CURRENT_TIMESTAMP
                 )
             """)
@@ -508,6 +508,18 @@ class Database:
             columns = [col[1] for col in cursor.fetchall()]
             if 'last_ticket' not in columns:
                 cursor.execute("ALTER TABLE table_sessions ADD COLUMN last_ticket TEXT")
+
+            # Migration: Add shape column to restaurant_tables if it doesn't exist
+            cursor.execute("PRAGMA table_info(restaurant_tables)")
+            columns = [col[1] for col in cursor.fetchall()]
+            if 'shape' not in columns:
+                cursor.execute("ALTER TABLE restaurant_tables ADD COLUMN shape TEXT DEFAULT 'rectangle'")
+
+            # Migration: Add supplier column to invoice if it doesn't exist
+            cursor.execute("PRAGMA table_info(invoice)")
+            columns = [col[1] for col in cursor.fetchall()]
+            if 'supplier' not in columns:
+                cursor.execute("ALTER TABLE invoice ADD COLUMN supplier TEXT DEFAULT ''")
 
             # Table orders (individual items ordered at a table)
             cursor.execute("""
@@ -744,9 +756,21 @@ class StockAdjustmentRepository:
             return [dict(row) for row in cursor.fetchall()]
 
 
+def _item_name_match(search_term: str) -> Tuple[str, List[str]]:
+    """Build a WHERE clause requiring every whitespace-separated search word to appear
+    somewhere in the item name, so word order and punctuation don't have to match
+    (e.g. "coca 1.5" matches "Coca-Cola 1.5l")."""
+    terms = search_term.split()
+    if not terms:
+        return "1=1", []
+    clause = " AND ".join(["i.item LIKE ?"] * len(terms))
+    params = [f"%{term}%" for term in terms]
+    return clause, params
+
+
 class InventoryRepository:
     """Repository pattern for inventory operations"""
-    
+
     def __init__(self, db: Database):
         self.db = db
     
@@ -763,15 +787,16 @@ class InventoryRepository:
     
     def search(self, search_term: str = "") -> List[Dict[str, Any]]:
         """Search inventory by item name, including category info"""
+        match_clause, match_params = _item_name_match(search_term)
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                """SELECT i.*, c.name as category_name, c.icon as category_icon
+                f"""SELECT i.*, c.name as category_name, c.icon as category_icon
                    FROM inventory i
                    LEFT JOIN categories c ON i.category_id = c.id
-                   WHERE i.item LIKE ?
+                   WHERE {match_clause}
                    ORDER BY i.item""",
-                (f"%{search_term}%",)
+                match_params
             )
             return [dict(row) for row in cursor.fetchall()]
 
@@ -872,26 +897,27 @@ class InventoryRepository:
 
     def get_by_category(self, category_id: Optional[int] = None, search_term: str = "") -> List[Dict[str, Any]]:
         """Get inventory items filtered by category and optional search term"""
+        match_clause, match_params = _item_name_match(search_term)
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             if category_id is None:
                 # No category filter - return all items
                 cursor.execute(
-                    """SELECT i.*, c.name as category_name, c.icon as category_icon
+                    f"""SELECT i.*, c.name as category_name, c.icon as category_icon
                        FROM inventory i
                        LEFT JOIN categories c ON i.category_id = c.id
-                       WHERE i.item LIKE ?
+                       WHERE {match_clause}
                        ORDER BY i.item""",
-                    (f"%{search_term}%",)
+                    match_params
                 )
             else:
                 cursor.execute(
-                    """SELECT i.*, c.name as category_name, c.icon as category_icon
+                    f"""SELECT i.*, c.name as category_name, c.icon as category_icon
                        FROM inventory i
                        LEFT JOIN categories c ON i.category_id = c.id
-                       WHERE i.category_id = ? AND i.item LIKE ?
+                       WHERE i.category_id = ? AND {match_clause}
                        ORDER BY i.item""",
-                    (category_id, f"%{search_term}%")
+                    [category_id] + match_params
                 )
             return [dict(row) for row in cursor.fetchall()]
 
@@ -1496,14 +1522,14 @@ class InvoiceRepository:
     def __init__(self, db: Database):
         self.db = db
     
-    def create_invoice(self, invoice_number: str, date: str, time: str) -> int:
+    def create_invoice(self, invoice_number: str, date: str, time: str, supplier: str = "") -> int:
         """Create new invoice header"""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                """INSERT INTO invoice (invoice, date, time)
-                   VALUES (?, ?, ?)""",
-                (invoice_number, date, time)
+                """INSERT INTO invoice (invoice, date, time, supplier)
+                   VALUES (?, ?, ?, ?)""",
+                (invoice_number, date, time, supplier)
             )
             return cursor.lastrowid
     
@@ -1990,28 +2016,61 @@ class TableRepository:
             row = cursor.fetchone()
             return dict(row) if row else None
 
-    def create(self, name: str, row: int = 0, col: int = 0, capacity: int = 4) -> int:
+    def create(self, name: str, row: int = 0, col: int = 0, capacity: int = 4,
+               shape: str = 'rectangle') -> int:
         """Create new table"""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                """INSERT INTO restaurant_tables (name, position_row, position_col, capacity)
-                   VALUES (?, ?, ?, ?)""",
-                (name, row, col, capacity)
+                """INSERT INTO restaurant_tables (name, position_row, position_col, capacity, shape)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (name, row, col, capacity, shape)
             )
             return cursor.lastrowid
 
-    def update(self, table_id: int, name: str, row: int, col: int, capacity: int) -> bool:
+    def update(self, table_id: int, name: str, row: int, col: int, capacity: int,
+               shape: str = 'rectangle') -> bool:
         """Update table"""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """UPDATE restaurant_tables
-                   SET name=?, position_row=?, position_col=?, capacity=?
+                   SET name=?, position_row=?, position_col=?, capacity=?, shape=?
                    WHERE id=?""",
-                (name, row, col, capacity, table_id)
+                (name, row, col, capacity, shape, table_id)
             )
             return cursor.rowcount > 0
+
+    def get_by_position(self, row: int, col: int, exclude_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        """Get the table occupying a grid cell, if any (for placement collision checks)"""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            if exclude_id is not None:
+                cursor.execute(
+                    "SELECT * FROM restaurant_tables WHERE position_row=? AND position_col=? AND id != ?",
+                    (row, col, exclude_id)
+                )
+            else:
+                cursor.execute(
+                    "SELECT * FROM restaurant_tables WHERE position_row=? AND position_col=?",
+                    (row, col)
+                )
+            row_data = cursor.fetchone()
+            return dict(row_data) if row_data else None
+
+    def get_by_name(self, name: str, exclude_id: Optional[int] = None) -> Optional[Dict[str, Any]]:
+        """Get a table by name, for uniqueness checks"""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            if exclude_id is not None:
+                cursor.execute(
+                    "SELECT * FROM restaurant_tables WHERE name = ? AND id != ?",
+                    (name, exclude_id)
+                )
+            else:
+                cursor.execute("SELECT * FROM restaurant_tables WHERE name = ?", (name,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
 
     def set_active(self, table_id: int, is_active: bool) -> bool:
         """Set table active/inactive"""

@@ -6456,7 +6456,7 @@ class POSApp(App):
         self.invoice_repo = invoice_repo  # Store for otpremnice screen
 
         # Restaurant mode service
-        self.table_service = TableService(table_repo, session_repo, order_repo, inv_repo)
+        self.table_service = TableService(table_repo, session_repo, order_repo, inv_repo, settings_repo)
 
         # Category service
         self.category_service = CategoryService(category_repo, inv_repo)
