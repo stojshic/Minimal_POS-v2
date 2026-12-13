@@ -2,19 +2,37 @@ import { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
-import { ArrowLeft, Minus, Plus, Trash2, Receipt, ShoppingCart } from "lucide-react";
+import { ArrowLeft, Minus, Plus, Trash2, Receipt, ShoppingCart, ChefHat, Printer, X, Crown } from "lucide-react";
 import { SearchBar } from "@/components/pos/SearchBar";
 import { CategoryTabs } from "@/components/pos/CategoryTabs";
 import { ProductGrid } from "@/components/pos/ProductGrid";
 import { PaymentDialog } from "@/components/pos/PaymentDialog";
-import { inventoryApi, Category, InventoryItem } from "@/api/inventory";
+import { inventoryApi, Category, InventoryItem, TopSellerItem } from "@/api/inventory";
 import { tablesApi, TablePayment } from "@/api/tables";
+import { customersApi } from "@/api/customers";
+import { settingsApi } from "@/api/settings";
 import { Product } from "@/data/products";
 import { useToast } from "@/hooks/use-toast";
+import { useHiddenMode } from "@/contexts/HiddenModeContext";
+import { useAuth } from "@/contexts/AuthContext";
+import { useGridCapacity } from "@/hooks/useGridCapacity";
+import { useFeatures } from "@/hooks/useFeatures";
 
 function toProduct(item: InventoryItem, catIconMap: Record<number, string>): Product {
   return {
     id: String(item.id),
+    name: item.item,
+    price: item.price,
+    barcode: item.barcode || "",
+    category: String(item.category_id ?? "ostalo"),
+    icon: (item.category_id && catIconMap[item.category_id]) || "🏷️",
+    stock: item.quantity,
+  };
+}
+
+function topSellerToProduct(item: TopSellerItem, catIconMap: Record<number, string>): Product {
+  return {
+    id: String(item.item_id),
     name: item.item,
     price: item.price,
     barcode: item.barcode || "",
@@ -34,35 +52,118 @@ const TableOrderPage = () => {
   const [search, setSearch] = useState("");
   const [categoryId, setCategoryId] = useState<number | null>(null);
   const [paymentOpen, setPaymentOpen] = useState(false);
+  const [previewText, setPreviewText] = useState<string | null>(null);
+  const [internalConfirmOpen, setInternalConfirmOpen] = useState(false);
+  const [loyaltyBuyerId, setLoyaltyBuyerId] = useState<number | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const { revealed, hide } = useHiddenMode();
+  const { isAdmin } = useAuth();
+  const { features } = useFeatures();
+
+  // Admins can always decrease/remove a previous visit's orders; cashiers
+  // only if the admin-configured setting allows it.
+  const { data: reopenedOrderEditPermission } = useQuery({
+    queryKey: ["reopened-order-edit-permission"],
+    queryFn: () => settingsApi.getReopenedOrderEditPermission(),
+    enabled: !isAdmin,
+  });
+  const canEditLockedOrders = isAdmin || reopenedOrderEditPermission?.value === "allowed";
+
+  const { data: loyaltyBuyers = [] } = useQuery({
+    queryKey: ["loyalty-buyers"],
+    queryFn: () => customersApi.list(undefined, { loyaltyOnly: true }),
+    enabled: internalConfirmOpen,
+  });
 
   const { data: order, isLoading: orderLoading } = useQuery({
     queryKey: ["table-order", id],
     queryFn: () => tablesApi.getOrder(id),
     refetchInterval: 4000, // another cashier/waiter could be adding to the same table
+    // Always refetch on mount instead of serving the global 30s-stale cache -
+    // otherwise re-entering a table just paid/settled (by this or another
+    // terminal) briefly shows the previous guests' already-cleared order.
+    staleTime: 0,
   });
+  const items = order?.items ?? [];
+  const total = order?.total ?? 0;
+
+  const isHome = categoryId === null && !search;
+  const { ref: gridRef, capacity: gridCapacity } = useGridCapacity();
 
   const { data: categoriesRaw = [] } = useQuery({
     queryKey: ["categories"],
     queryFn: () => inventoryApi.listCategories(),
   });
 
+  // Only items whose category is tagged food/drink belong on the table screen -
+  // excludes shop-mode demo items (e.g. "Bez kategorije", "Duvanski proizvodi").
+  const restaurantCategoryIds = new Set(
+    categoriesRaw.filter((c: Category) => c.menu_group === "food" || c.menu_group === "drink").map((c: Category) => c.id)
+  );
+  const restaurantCategoryIdsKey = Array.from(restaurantCategoryIds).sort((a, b) => a - b).join(",");
+
   const { data: inventoryData } = useQuery({
     queryKey: ["inventory", search, categoryId],
     queryFn: () => inventoryApi.list({ q: search, category_id: categoryId, per_page: 200 }),
     placeholderData: (prev: any) => prev,
+    enabled: !isHome,
   });
+
+  const topSellersLimit = Math.min(Math.max(gridCapacity, 12), 200);
+  const { data: topSellersData = [] } = useQuery({
+    queryKey: ["top-sellers-items", "restaurant", topSellersLimit, restaurantCategoryIdsKey],
+    queryFn: () => inventoryApi.getTopSellersItems(30, topSellersLimit, Array.from(restaurantCategoryIds)),
+    enabled: isHome && restaurantCategoryIds.size > 0,
+    staleTime: 60_000,
+  });
+
+  const { data: pinnedData } = useQuery({
+    queryKey: ["top-sellers-pinned"],
+    queryFn: () => inventoryApi.getPinnedTopSellers(),
+  });
+  const pinnedIds = new Set<number>(pinnedData?.pinned_ids ?? []);
 
   const catIconMap: Record<number, string> = Object.fromEntries(
     categoriesRaw.map((c: Category) => [c.id, c.icon || ""])
   );
-  const products = (inventoryData?.items ?? []).map((item) => toProduct(item, catIconMap));
-  const apiCategories = [
-    { id: "all", name: "Све", icon: "🏪", display_order: -1 },
-    ...categoriesRaw
-      .filter((c: Category) => c.icon)
-      .map((c: Category) => ({ id: String(c.id), name: c.name, icon: c.icon || "📦", display_order: c.display_order ?? 0 })),
-  ];
+
+  function sortPinnedFirst(list: Product[]): Product[] {
+    const pinned = list.filter((p) => pinnedIds.has(Number(p.id)));
+    const rest = list.filter((p) => !pinnedIds.has(Number(p.id)));
+    return [...pinned, ...rest];
+  }
+
+  const products = isHome
+    ? topSellersData.map((item) => topSellerToProduct(item, catIconMap))
+    : sortPinnedFirst(
+        (inventoryData?.items ?? [])
+          .filter((item) => item.category_id != null && restaurantCategoryIds.has(item.category_id))
+          .map((item) => toProduct(item, catIconMap))
+      );
+
+  // Restaurant mode: category is mandatory on every item, so there's no "Све"
+  // catch-all tab. There's also no tab for the top-sellers/pinned view below -
+  // it's just what you see on opening the table, before picking a category;
+  // once a real category is selected there's no way back to it (by design).
+  const apiCategories = categoriesRaw
+    .filter((c: Category) => c.icon && (c.is_active === undefined || !!c.is_active))
+    .map((c: Category) => ({
+      id: String(c.id),
+      name: c.name,
+      icon: c.icon || "📦",
+      display_order: c.display_order ?? 0,
+      menu_group: c.menu_group ?? null,
+    }));
+
+  async function handleTogglePin(productId: number) {
+    const current = pinnedData?.pinned_ids ?? [];
+    const newIds = current.includes(productId)
+      ? current.filter((pid) => pid !== productId)
+      : [...current, productId];
+    await inventoryApi.setPinnedTopSellers(newIds);
+    qc.invalidateQueries({ queryKey: ["top-sellers-pinned"] });
+    qc.invalidateQueries({ queryKey: ["top-sellers-items"] });
+  }
 
   const invalidateOrder = () => {
     qc.invalidateQueries({ queryKey: ["table-order", id] });
@@ -94,17 +195,62 @@ const TableOrderPage = () => {
     onSuccess: () => {
       toast({ description: "Рачун наплаћен, сто је ослобођен" });
       qc.invalidateQueries({ queryKey: ["restaurant-tables-status"] });
+      qc.invalidateQueries({ queryKey: ["table-order", id] });
+      // So items just sold immediately count toward "top sellers" instead of
+      // waiting out the query's staleTime on the next table opened.
+      qc.invalidateQueries({ queryKey: ["top-sellers-items"] });
       navigate("/");
     },
     onError: (e: any) => onErr(e, "Грешка при наплати"),
   });
 
+  const printKitchenMutation = useMutation({
+    mutationFn: () => tablesApi.printKitchen(id),
+    onSuccess: (r) => {
+      toast({ description: r.message });
+      if (!r.printed && r.ticket_text) setPreviewText(r.ticket_text);
+      invalidateOrder();
+    },
+    onError: (e: any) => onErr(e, "Грешка при штампању"),
+  });
+  const printBillMutation = useMutation({
+    mutationFn: () => tablesApi.printBill(id),
+    onSuccess: (r) => {
+      toast({ description: r.message });
+      if (!r.printed && r.ticket_text) setPreviewText(r.ticket_text);
+    },
+    onError: (e: any) => onErr(e, "Грешка при штампању"),
+  });
+  const settleInternalMutation = useMutation({
+    mutationFn: () =>
+      tablesApi.settleInternal(id, {
+        payment_type: "cash",
+        cash_amount: total,
+        amount_tendered: total,
+        change_given: 0,
+        sponsor_buyer_id: loyaltyBuyerId,
+      }),
+    onSuccess: () => {
+      toast({ description: "Сто ослобођен" });
+      qc.invalidateQueries({ queryKey: ["restaurant-tables-status"] });
+      qc.invalidateQueries({ queryKey: ["table-order", id] });
+      qc.invalidateQueries({ queryKey: ["top-sellers-items"] });
+      hide();
+      navigate("/");
+    },
+    onError: (e: any) => onErr(e, "Грешка при затварању стола"),
+  });
+
   useEffect(() => {
     searchRef.current?.focus();
+    // Marks the start of a new "visit" to this table - once, on mount, not on
+    // every background poll - so orders already here become locked against
+    // decrease/removal (unless the admin setting allows it).
+    tablesApi.openVisit(id);
   }, [id]);
 
   function handleCategorySelect(catId: string) {
-    setCategoryId(catId === "all" ? null : Number(catId));
+    setCategoryId(Number(catId));
   }
 
   function handleSearchKey(e: React.KeyboardEvent<HTMLInputElement>) {
@@ -120,32 +266,40 @@ const TableOrderPage = () => {
     await closeMutation.mutateAsync(payment);
   }
 
-  const items = order?.items ?? [];
-  const total = order?.total ?? 0;
-
   function fmt(n: number) {
     return n.toLocaleString("sr-RS", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
+  const unsentFoodCount = items.filter((it) => it.status === "ordered" && it.item_type === "food").length;
+
   return (
-    <div className="flex h-[calc(100vh-48px)] overflow-hidden">
+    <div className="flex h-[calc(100vh-var(--topbar-h,48px))] overflow-hidden">
       <div className="flex-1 flex flex-col overflow-hidden p-4 gap-3">
-        <div className="flex items-center gap-3">
-          <button
-            onClick={() => navigate("/")}
-            className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-sm font-medium text-muted-foreground hover:bg-muted transition-colors touch-target"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            Столови
-          </button>
-          <h1 className="text-lg font-bold text-foreground font-display">Сто #{id}</h1>
-        </div>
+        {features.tables && (
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => navigate("/")}
+              className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-sm font-medium text-muted-foreground hover:bg-muted transition-colors touch-target"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Столови
+            </button>
+            <h1 className="text-lg font-bold text-foreground font-display">Сто #{id}</h1>
+          </div>
+        )}
 
         <SearchBar value={search} onChange={setSearch} inputRef={searchRef} onKeyDown={handleSearchKey} />
-        <CategoryTabs active={categoryId === null ? "all" : String(categoryId)} onSelect={handleCategorySelect} categories={apiCategories} />
+        <CategoryTabs active={categoryId === null ? "" : String(categoryId)} onSelect={handleCategorySelect} categories={apiCategories} layout="menu-groups" />
 
-        <div className="flex-1 overflow-auto">
-          <ProductGrid products={products} onAddToCart={(p) => addMutation.mutate(p)} />
+        <div ref={gridRef} className="flex-1 overflow-auto">
+          <ProductGrid
+            products={products}
+            onAddToCart={(p) => addMutation.mutate(p)}
+            showPinButton={true}
+            pinnedIds={pinnedIds}
+            onTogglePin={handleTogglePin}
+            pinPosition="top-right"
+          />
         </div>
       </div>
 
@@ -155,6 +309,40 @@ const TableOrderPage = () => {
             <ShoppingCart className="h-5 w-5 text-primary" />
             <h2 className="font-display font-semibold text-foreground">Поручено</h2>
           </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => printKitchenMutation.mutate()}
+              disabled={printKitchenMutation.isPending || unsentFoodCount === 0}
+              title="Пошаљи нова јела у кухињу"
+              className="relative flex items-center gap-1 rounded-md bg-secondary px-2 py-1.5 text-xs font-medium text-secondary-foreground hover:bg-muted transition-colors touch-target disabled:opacity-30 disabled:cursor-not-allowed"
+            >
+              <ChefHat className="h-3.5 w-3.5" />
+              Кухиња
+              {unsentFoodCount > 0 && (
+                <span className="absolute -top-1.5 -right-1.5 h-4 min-w-4 px-1 rounded-full bg-primary text-primary-foreground text-[10px] leading-4 text-center">
+                  {unsentFoodCount}
+                </span>
+              )}
+            </button>
+            <button
+              onClick={() => printBillMutation.mutate()}
+              disabled={printBillMutation.isPending || items.length === 0}
+              title="Штампај рачун са ценама"
+              className="flex items-center gap-1 rounded-md bg-secondary px-2 py-1.5 text-xs font-medium text-secondary-foreground hover:bg-muted transition-colors touch-target disabled:opacity-30 disabled:cursor-not-allowed"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              Рачун
+            </button>
+            {revealed && (
+              <button
+                onClick={() => { setLoyaltyBuyerId(null); setInternalConfirmOpen(true); }}
+                disabled={items.length === 0}
+                className="flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-1.5 text-xs font-medium text-amber-500 hover:bg-amber-500/25 transition-colors touch-target disabled:opacity-30 disabled:cursor-not-allowed"
+              >
+                <Crown className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex-1 overflow-auto px-3 py-2 space-y-2">
@@ -163,7 +351,10 @@ const TableOrderPage = () => {
             <p className="text-sm text-muted-foreground text-center py-8">Сто је празан. Додај артикле са леве стране.</p>
           )}
           <AnimatePresence>
-            {items.map((it) => (
+            {items.map((it) => {
+              const atFloor = canEditLockedOrders ? false : it.quantity <= it.locked_quantity;
+              const removeBlocked = canEditLockedOrders ? false : it.locked_quantity > 0;
+              return (
               <motion.div
                 key={it.id}
                 initial={{ opacity: 0, x: 10 }}
@@ -172,8 +363,18 @@ const TableOrderPage = () => {
                 className="rounded-lg border border-border bg-secondary/30 p-2.5"
               >
                 <div className="flex items-start justify-between gap-2">
-                  <span className="text-sm font-medium text-foreground leading-tight">{it.item_name}</span>
-                  <button onClick={() => removeMutation.mutate(it.id)} className="text-muted-foreground hover:text-destructive transition-colors shrink-0">
+                  <span className="text-sm font-medium text-foreground leading-tight">
+                    {it.item_name}
+                    {it.status !== "ordered" && it.item_type === "food" && (
+                      <span className="ml-1.5 text-[10px] text-success align-middle">✓ послато</span>
+                    )}
+                  </span>
+                  <button
+                    onClick={() => removeMutation.mutate(it.id)}
+                    disabled={removeBlocked}
+                    title={removeBlocked ? "Наручено у претходној посети - само администратор то може дозволити" : undefined}
+                    className="text-muted-foreground hover:text-destructive transition-colors shrink-0 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:text-muted-foreground"
+                  >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
@@ -182,7 +383,9 @@ const TableOrderPage = () => {
                   <div className="flex items-center gap-1.5">
                     <button
                       onClick={() => qtyMutation.mutate({ orderId: it.id, quantity: it.quantity - 1 })}
-                      className="rounded-md bg-muted p-1 text-foreground hover:bg-muted/70 transition-colors touch-target"
+                      disabled={atFloor}
+                      title={atFloor ? "Наручено у претходној посети - само администратор то може дозволити" : undefined}
+                      className="rounded-md bg-muted p-1 text-foreground hover:bg-muted/70 transition-colors touch-target disabled:opacity-30 disabled:cursor-not-allowed"
                     >
                       <Minus className="h-3 w-3" />
                     </button>
@@ -197,7 +400,8 @@ const TableOrderPage = () => {
                   <span className="font-mono text-sm font-bold text-primary">{fmt(it.total_price)}</span>
                 </div>
               </motion.div>
-            ))}
+              );
+            })}
           </AnimatePresence>
         </div>
 
@@ -218,6 +422,95 @@ const TableOrderPage = () => {
       </div>
 
       <PaymentDialog open={paymentOpen} total={total} onClose={() => setPaymentOpen(false)} onConfirm={handlePay} />
+
+      <AnimatePresence>
+        {previewText && (
+          <motion.div
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4"
+            onClick={() => setPreviewText(null)}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-2xl border border-border bg-card shadow-card overflow-hidden max-h-[85vh] flex flex-col"
+            >
+              <div className="flex items-center justify-between border-b border-border px-4 py-3 shrink-0">
+                <h3 className="text-sm font-bold text-foreground">Преглед (штампач није подешен)</h3>
+                <button onClick={() => setPreviewText(null)} className="text-muted-foreground hover:text-foreground">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <pre className="flex-1 overflow-auto p-4 text-xs font-mono text-foreground whitespace-pre-wrap">{previewText}</pre>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {internalConfirmOpen && (
+          <motion.div
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4"
+            onClick={() => setInternalConfirmOpen(false)}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-2xl border border-border bg-card shadow-card overflow-hidden p-6 space-y-4"
+            >
+              <h3 className="text-lg font-bold text-foreground font-display">Затворити сто?</h3>
+              <p className="text-sm text-muted-foreground">
+                Укупно: <span className="font-mono font-bold text-foreground">{fmt(total)} РСД</span>
+              </p>
+
+              {loyaltyBuyers.length > 0 && (
+                <div className="space-y-1.5">
+                  <button
+                    onClick={() => setLoyaltyBuyerId(null)}
+                    className={`w-full flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-left transition-colors ${
+                      loyaltyBuyerId === null ? "bg-primary/20 border border-primary" : "bg-secondary/50 hover:bg-secondary"
+                    }`}
+                  >
+                    Без купца
+                  </button>
+                  {loyaltyBuyers.map((b) => (
+                    <button
+                      key={b.id}
+                      onClick={() => setLoyaltyBuyerId(b.id)}
+                      className={`w-full flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-left transition-colors ${
+                        loyaltyBuyerId === b.id ? "bg-primary/20 border border-primary" : "bg-secondary/50 hover:bg-secondary"
+                      }`}
+                    >
+                      <Crown className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                      {b.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex gap-3">
+                <button
+                  onClick={() => setInternalConfirmOpen(false)}
+                  className="flex-1 rounded-lg border border-border py-2.5 text-sm font-medium text-muted-foreground hover:bg-muted transition-colors touch-target"
+                >
+                  Откажи
+                </button>
+                <button
+                  onClick={() => {
+                    setInternalConfirmOpen(false);
+                    settleInternalMutation.mutate();
+                  }}
+                  disabled={settleInternalMutation.isPending}
+                  className="flex-1 rounded-lg gradient-primary py-2.5 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all disabled:opacity-50 touch-target glow-primary"
+                >
+                  Потврди
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

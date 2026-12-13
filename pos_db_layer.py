@@ -9,12 +9,15 @@ from contextlib import contextmanager
 from typing import List, Optional, Dict, Any, Tuple
 from datetime import datetime
 
+import app_paths
+from config import STORE_CONFIG, SHOP_DEFAULT_CATEGORIES, RESTAURANT_CATEGORIES
+
 
 class Database:
     """Main database handler with context manager support"""
 
-    def __init__(self, db_path: str = "data.db"):
-        self.db_path = db_path
+    def __init__(self, db_path: Optional[str] = None):
+        self.db_path = db_path or os.path.join(app_paths.data_dir(), "data.db")
         self.initialize_tables()
 
     @contextmanager
@@ -31,7 +34,7 @@ class Database:
         finally:
             conn.close()
 
-    def backup(self, backup_dir: str = "backups") -> Tuple[bool, str]:
+    def backup(self, backup_dir: Optional[str] = None) -> Tuple[bool, str]:
         """
         Create a backup of the database.
 
@@ -41,6 +44,7 @@ class Database:
         Returns:
             (success, filepath or error message)
         """
+        backup_dir = backup_dir or os.path.join(app_paths.data_dir(), "backups")
         try:
             # Create backup directory if it doesn't exist
             os.makedirs(backup_dir, exist_ok=True)
@@ -65,8 +69,9 @@ class Database:
         except Exception as e:
             return False, str(e)
 
-    def get_backup_list(self, backup_dir: str = "backups") -> List[Dict[str, Any]]:
+    def get_backup_list(self, backup_dir: Optional[str] = None) -> List[Dict[str, Any]]:
         """Get list of existing backups"""
+        backup_dir = backup_dir or os.path.join(app_paths.data_dir(), "backups")
         backups = []
         if os.path.exists(backup_dir):
             for filename in os.listdir(backup_dir):
@@ -129,6 +134,14 @@ class Database:
                 )
             """)
 
+            # Migration: Add pin_hash column if it doesn't exist - a
+            # bcrypt-hashed short PIN for fast cashier login/switching.
+            # NULL means PIN login is disabled for that account. Admin
+            # accounts are never allowed to have one set (enforced in the API).
+            cursor.execute("PRAGMA table_info(users)")
+            user_columns = [col[1] for col in cursor.fetchall()]
+            if 'pin_hash' not in user_columns:
+                cursor.execute("ALTER TABLE users ADD COLUMN pin_hash TEXT")
 
             # Add default admin user if table is empty
             cursor.execute("SELECT COUNT(*) FROM users")
@@ -236,11 +249,45 @@ class Database:
                     status TEXT DEFAULT 'completed',
                     notes TEXT,
                     cashier_id INTEGER,
+                    sale_type TEXT NOT NULL DEFAULT 'fiscal' CHECK(sale_type IN ('fiscal','non_fiscal','sponsor')),
+                    sponsor_buyer_id INTEGER,
+                    paid INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                     FOREIGN KEY (customer_id) REFERENCES customers(id),
-                    FOREIGN KEY (cashier_id) REFERENCES users(id)
+                    FOREIGN KEY (cashier_id) REFERENCES users(id),
+                    FOREIGN KEY (sponsor_buyer_id) REFERENCES customers(id)
                 )
             """)
+
+            # Migration: add sale_type/sponsor_buyer_id to sales if missing
+            # (existing rows, including past training-mode sales, become
+            # 'fiscal' - correct, since training mode was never a DB-level
+            # distinction, only a receipt-text difference). sponsor_buyer_id
+            # points at a `customers` row flagged is_loyalty_buyer=1 - these
+            # are not a separate table, they are regular customers added via
+            # the hidden "Lojaliti" mode of the normal add-customer dialog.
+            cursor.execute("PRAGMA table_info(sales)")
+            sales_columns = [col[1] for col in cursor.fetchall()]
+            if 'sale_type' not in sales_columns:
+                cursor.execute(
+                    "ALTER TABLE sales ADD COLUMN sale_type TEXT NOT NULL DEFAULT 'fiscal' "
+                    "CHECK(sale_type IN ('fiscal','non_fiscal','sponsor'))"
+                )
+            if 'sponsor_buyer_id' not in sales_columns:
+                cursor.execute("ALTER TABLE sales ADD COLUMN sponsor_buyer_id INTEGER REFERENCES customers(id)")
+            if 'paid' not in sales_columns:
+                # Wire-transfer sales (TODO Phase 0): the sale/receipt happens
+                # now but the bank transfer arrives later, so this tracks
+                # whether that transfer has been confirmed. Every pre-existing
+                # row (and every other payment type) is immediately paid.
+                cursor.execute("ALTER TABLE sales ADD COLUMN paid INTEGER NOT NULL DEFAULT 1")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_sales_type_date ON sales(sale_type, created_at)")
+
+            # Cleanup: an earlier iteration of the "Lojaliti"/sponsor-buyer
+            # feature used a separate `sponsor_buyers` table. That design was
+            # replaced with a flag on `customers` (is_loyalty_buyer) before
+            # anyone used it, so drop the now-orphaned table if present.
+            cursor.execute("DROP TABLE IF EXISTS sponsor_buyers")
 
             # Refunds table
             cursor.execute("""
@@ -297,6 +344,8 @@ class Database:
                     phone TEXT,
                     email TEXT,
                     is_company INTEGER DEFAULT 0,
+                    is_budget_user INTEGER DEFAULT 0,
+                    is_loyalty_buyer INTEGER DEFAULT 0,
                     notes TEXT,
                     created_at TEXT DEFAULT CURRENT_TIMESTAMP
                 )
@@ -307,6 +356,23 @@ class Database:
             columns = [col[1] for col in cursor.fetchall()]
             if 'jmbg' not in columns:
                 cursor.execute("ALTER TABLE customers ADD COLUMN jmbg TEXT")
+            if 'is_budget_user' not in columns:
+                cursor.execute("ALTER TABLE customers ADD COLUMN is_budget_user INTEGER DEFAULT 0")
+            if 'is_loyalty_buyer' not in columns:
+                cursor.execute("ALTER TABLE customers ADD COLUMN is_loyalty_buyer INTEGER DEFAULT 0")
+
+            # Suppliers table (TODO Phase 0) - a simple name/contact list for
+            # autocomplete on "Prijem robe"; invoices.supplier stays a plain
+            # string, this just makes that string easy to pick or add.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS suppliers (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL UNIQUE,
+                    phone TEXT DEFAULT '',
+                    notes TEXT DEFAULT '',
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
 
             # Customer invoices table (different from supplier invoices)
             cursor.execute("""
@@ -338,34 +404,6 @@ class Database:
                     FOREIGN KEY (invoice_id) REFERENCES customer_invoices(id) ON DELETE CASCADE
                 )
             """)
-
-            # Categories table
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS categories (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name TEXT NOT NULL UNIQUE,
-                    display_order INTEGER DEFAULT 0,
-                    is_active INTEGER DEFAULT 1,
-                    icon TEXT DEFAULT '',
-                    created_at TEXT DEFAULT CURRENT_TIMESTAMP
-                )
-            """)
-            cursor.execute("SELECT COUNT(*) FROM categories")
-            if cursor.fetchone()[0] == 0:
-                default_categories = [
-                    ("Bez kategorije", 0, "📦"),
-                    ("Hrana", 1, "🍔"),
-                    ("Piće", 2, "🥤"),
-                    ("Alkohol", 3, "🍷"),
-                    ("Kozmetika", 4, "💄"),
-                    ("Hemija", 5, "🧴"),
-                    ("Elektronika", 6, "💡"),
-                    ("Ostalo", 99, "🏷️"),
-                ]
-                cursor.executemany(
-                    "INSERT INTO categories (name, display_order, icon) VALUES (?, ?, ?)",
-                    default_categories,
-                )
 
             # Stock adjustments table
             cursor.execute("""
@@ -425,6 +463,7 @@ class Database:
                     is_active INTEGER DEFAULT 1,
                     icon TEXT DEFAULT '',
                     show_in_restaurant INTEGER DEFAULT 1,
+                    menu_group TEXT CHECK(menu_group IN ('food','drink')),
                     created_at TEXT DEFAULT CURRENT_TIMESTAMP
                 )
             """)
@@ -436,6 +475,10 @@ class Database:
                 cursor.execute("ALTER TABLE categories ADD COLUMN show_in_restaurant INTEGER DEFAULT 0")
                 # Enable for all existing categories except "Bez kategorije"
                 cursor.execute("UPDATE categories SET show_in_restaurant = 1 WHERE name != 'Bez kategorije'")
+            if 'menu_group' not in cat_columns:
+                cursor.execute(
+                    "ALTER TABLE categories ADD COLUMN menu_group TEXT CHECK(menu_group IN ('food','drink'))"
+                )
 
             # Migration: Add category_id to inventory table if it doesn't exist
             cursor.execute("PRAGMA table_info(inventory)")
@@ -443,27 +486,9 @@ class Database:
             if 'category_id' not in columns:
                 cursor.execute("ALTER TABLE inventory ADD COLUMN category_id INTEGER REFERENCES categories(id)")
 
-            # Seed default categories if table is empty
-            cursor.execute("SELECT COUNT(*) FROM categories")
-            if cursor.fetchone()[0] == 0:
-                # (name, display_order, is_active, icon, show_in_restaurant)
-                default_categories = [
-                    ("Bez kategorije", 0, 1, "", 0),
-                    ("Pivo", 1, 1, "🍺", 1),
-                    ("Vino", 2, 1, "🍷", 1),
-                    ("Žestoka pića", 3, 1, "🥃", 1),
-                    ("Sokovi i voda", 4, 1, "🥤", 1),
-                    ("Kafa i čaj", 5, 1, "☕", 1),
-                    ("Predjela", 10, 1, "🥗", 1),
-                    ("Glavno jelo", 11, 1, "🍽️", 1),
-                    ("Roštilj", 12, 1, "🥩", 1),
-                    ("Salate", 13, 1, "🥬", 1),
-                    ("Deserti", 14, 1, "🍰", 1),
-                ]
-                cursor.executemany(
-                    "INSERT INTO categories (name, display_order, is_active, icon, show_in_restaurant) VALUES (?, ?, ?, ?, ?)",
-                    default_categories
-                )
+            # Deterministic, idempotent category seeding driven by config.py's
+            # STORE_CONFIG["store_type"] - no runtime toggle, no button.
+            self._ensure_store_categories(cursor)
 
             # Assign existing items to "Bez kategorije" (id=1) if they have no category
             cursor.execute("UPDATE inventory SET category_id = 1 WHERE category_id IS NULL")
@@ -508,6 +533,12 @@ class Database:
             columns = [col[1] for col in cursor.fetchall()]
             if 'last_ticket' not in columns:
                 cursor.execute("ALTER TABLE table_sessions ADD COLUMN last_ticket TEXT")
+            if 'last_opened_at' not in columns:
+                # Unused - superseded by table_orders.locked_quantity, which
+                # tracks the per-row editable floor directly instead of a
+                # session-wide visit timestamp. Kept only so existing DBs
+                # don't re-run this migration.
+                cursor.execute("ALTER TABLE table_sessions ADD COLUMN last_opened_at TEXT")
 
             # Migration: Add shape column to restaurant_tables if it doesn't exist
             cursor.execute("PRAGMA table_info(restaurant_tables)")
@@ -545,6 +576,12 @@ class Database:
             columns = [col[1] for col in cursor.fetchall()]
             if 'item_type' not in columns:
                 cursor.execute("ALTER TABLE table_orders ADD COLUMN item_type TEXT DEFAULT 'other'")
+            if 'locked_quantity' not in columns:
+                # The quantity this row had at the start of the current table
+                # visit - a cashier can freely add more and decrease back down
+                # to this floor, but not below it, without the admin override
+                # (see TableService._is_order_locked). 0 = not locked at all.
+                cursor.execute("ALTER TABLE table_orders ADD COLUMN locked_quantity REAL NOT NULL DEFAULT 0")
 
             # Initialize default restaurant tables if none exist
             cursor.execute("SELECT COUNT(*) FROM restaurant_tables")
@@ -619,6 +656,44 @@ class Database:
                     FOREIGN KEY (adjusted_by) REFERENCES users(id)
                 )
             """)
+
+    def _ensure_store_categories(self, cursor: sqlite3.Cursor) -> None:
+        """Deterministic, idempotent category seeding driven by
+        STORE_CONFIG['store_type']. Never deletes or renames a user's own
+        categories, and never overrides an admin's own menu_group choice on a
+        pre-existing, same-named category."""
+        # Always ensure "Bez kategorije" exists first, so it gets id=1 on a
+        # fresh DB (inventory.category_id defaults to 1, and
+        # CategoryRepository.delete reassigns items to id 1).
+        cursor.execute(
+            "INSERT OR IGNORE INTO categories (name, display_order, is_active, icon, show_in_restaurant) "
+            "VALUES ('Bez kategorije', 0, 1, '📦', 0)"
+        )
+
+        if STORE_CONFIG.get("store_type") == "restaurant":
+            for cat in RESTAURANT_CATEGORIES:
+                cursor.execute(
+                    "INSERT OR IGNORE INTO categories "
+                    "(name, display_order, is_active, icon, show_in_restaurant, menu_group) "
+                    "VALUES (?, ?, 1, ?, 1, ?)",
+                    (cat["name"], cat["display_order"], cat["icon"], cat["menu_group"])
+                )
+                cursor.execute(
+                    "UPDATE categories SET menu_group = ? WHERE name = ? AND menu_group IS NULL",
+                    (cat["menu_group"], cat["name"])
+                )
+        else:
+            cursor.execute("SELECT COUNT(*) FROM categories")
+            if cursor.fetchone()[0] <= 1:
+                # Nothing but "Bez kategorije" exists yet - fresh shop install
+                for cat in SHOP_DEFAULT_CATEGORIES:
+                    if cat["name"] == "Bez kategorije":
+                        continue
+                    cursor.execute(
+                        "INSERT OR IGNORE INTO categories (name, display_order, is_active, icon, show_in_restaurant) "
+                        "VALUES (?, ?, 1, ?, 0)",
+                        (cat["name"], cat["display_order"], cat["icon"])
+                    )
 
 
 class SettingsRepository:
@@ -853,18 +928,30 @@ class InventoryRepository:
             )
             return cursor.rowcount > 0
     
-    def update(self, item_id: int, price: float, quantity_delta: float) -> bool:
-        """Update both price and quantity"""
+    def update(self, item_id: int, price: float, quantity_delta: float,
+               vat_rate: Optional[float] = None) -> bool:
+        """Update price and quantity; optionally also vat_rate"""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute(
-                """UPDATE inventory
-                   SET price = ?,
-                       quantity = quantity + ?,
-                       updated_at = CURRENT_TIMESTAMP
-                   WHERE id = ?""",
-                (price, quantity_delta, item_id)
-            )
+            if vat_rate is not None:
+                cursor.execute(
+                    """UPDATE inventory
+                       SET price = ?,
+                           quantity = quantity + ?,
+                           vat_rate = ?,
+                           updated_at = CURRENT_TIMESTAMP
+                       WHERE id = ?""",
+                    (price, quantity_delta, vat_rate, item_id)
+                )
+            else:
+                cursor.execute(
+                    """UPDATE inventory
+                       SET price = ?,
+                           quantity = quantity + ?,
+                           updated_at = CURRENT_TIMESTAMP
+                       WHERE id = ?""",
+                    (price, quantity_delta, item_id)
+                )
             return cursor.rowcount > 0
 
     def update_item(self, item_id: int, name: str, barcode: Optional[str],
@@ -958,26 +1045,28 @@ class CategoryRepository:
             row = cursor.fetchone()
             return dict(row) if row else None
 
-    def create(self, name: str, display_order: int = 0, icon: str = "") -> int:
+    def create(self, name: str, display_order: int = 0, icon: str = "",
+               menu_group: Optional[str] = None) -> int:
         """Create a new category"""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                """INSERT INTO categories (name, display_order, icon)
-                   VALUES (?, ?, ?)""",
-                (name, display_order, icon)
+                """INSERT INTO categories (name, display_order, icon, menu_group)
+                   VALUES (?, ?, ?, ?)""",
+                (name, display_order, icon, menu_group)
             )
             return cursor.lastrowid
 
-    def update(self, category_id: int, name: str, display_order: int, icon: str) -> bool:
+    def update(self, category_id: int, name: str, display_order: int, icon: str,
+               menu_group: Optional[str] = None) -> bool:
         """Update category"""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """UPDATE categories
-                   SET name = ?, display_order = ?, icon = ?
+                   SET name = ?, display_order = ?, icon = ?, menu_group = ?
                    WHERE id = ?""",
-                (name, display_order, icon, category_id)
+                (name, display_order, icon, menu_group, category_id)
             )
             return cursor.rowcount > 0
 
@@ -1090,13 +1179,16 @@ class SalesRepository:
             return cursor.lastrowid
 
     def get_recent_sales(self, limit: int = 10) -> List[Dict[str, Any]]:
-        """Get recent sales with proper date from sales table"""
+        """Get recent fiscal sales with proper date from sales table.
+        Non-fiscal/sponsor sales are excluded; legacy rows with no matching
+        `sales` row (sale_id IS NULL) are kept, since they predate sale_type."""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """SELECT si.*, COALESCE(si.time, s.created_at) as sale_date
                    FROM sold_items si
                    LEFT JOIN sales s ON si.sale_id = s.id
+                   WHERE s.id IS NULL OR s.sale_type = 'fiscal'
                    ORDER BY si.id DESC LIMIT ?""",
                 (limit,)
             )
@@ -1146,25 +1238,55 @@ class UnifiedSalesRepository:
             return dict(row) if row else None
 
     def get_sales_by_date(self, date: str) -> List[Dict[str, Any]]:
-        """Get all sales for a specific date"""
+        """Get all fiscal sales for a specific date (non-fiscal/sponsor sales
+        are excluded - see get_non_fiscal_summary_between for those)"""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """SELECT * FROM sales
-                   WHERE DATE(created_at) = ?
+                   WHERE DATE(created_at) = ? AND sale_type = 'fiscal'
                    ORDER BY created_at""",
                 (date,)
             )
             return [dict(row) for row in cursor.fetchall()]
 
-    def get_recent_sales(self, limit: int = 50) -> List[Dict[str, Any]]:
-        """Get recent sales"""
+    def get_recent_sales(self, limit: int = 50, include_non_fiscal: bool = False,
+                         buyer_id: Optional[int] = None, buyer_q: str = "") -> List[Dict[str, Any]]:
+        """Get recent sales for the Istorija screen, with a resolved
+        `buyer_name` (the fiscal customer on `customer_id`, or the loyalty
+        buyer on `sponsor_buyer_id` - a sale only ever has one or the other).
+
+        By default only fiscal sales are returned. include_non_fiscal=True
+        also returns non-fiscal table settlements and loyalty-buyer sales -
+        the Ctrl+F12 reveal on the history screen (caller is responsible for
+        only passing True for admins).
+
+        buyer_id filters to one specific buyer (fiscal or loyalty).
+        buyer_q is a free-text filter matched against the buyer's
+        name/company name/PIB.
+        """
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
+            where = []
+            params: List[Any] = []
+            if not include_non_fiscal:
+                where.append("s.sale_type = 'fiscal'")
+            if buyer_id is not None:
+                where.append("(s.customer_id = ? OR s.sponsor_buyer_id = ?)")
+                params.extend([buyer_id, buyer_id])
+            if buyer_q:
+                where.append("(c1.name LIKE ? OR c1.company_name LIKE ? OR c1.pib LIKE ? OR c2.name LIKE ?)")
+                like = f"%{buyer_q}%"
+                params.extend([like, like, like, like])
+            where_sql = ("WHERE " + " AND ".join(where)) if where else ""
             cursor.execute(
-                """SELECT * FROM sales
-                   ORDER BY id DESC LIMIT ?""",
-                (limit,)
+                f"""SELECT s.*, COALESCE(NULLIF(c1.company_name, ''), c1.name, c2.name) AS buyer_name
+                    FROM sales s
+                    LEFT JOIN customers c1 ON s.customer_id = c1.id
+                    LEFT JOIN customers c2 ON s.sponsor_buyer_id = c2.id
+                    {where_sql}
+                    ORDER BY s.id DESC LIMIT ?""",
+                (*params, limit)
             )
             return [dict(row) for row in cursor.fetchall()]
 
@@ -1178,11 +1300,44 @@ class UnifiedSalesRepository:
             )
             return cursor.rowcount > 0
 
-    def get_next_receipt_number(self) -> int:
-        """Get the next receipt number"""
+    def mark_paid(self, sale_id: int) -> bool:
+        """Confirm a wire-transfer sale's bank transfer has arrived."""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT MAX(receipt_number) FROM sales")
+            cursor.execute("UPDATE sales SET paid = 1 WHERE id = ?", (sale_id,))
+            return cursor.rowcount > 0
+
+    def mark_unpaid(self, sale_id: int) -> bool:
+        """Admin-only correction: undo an accidental "mark paid"."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("UPDATE sales SET paid = 0 WHERE id = ?", (sale_id,))
+            return cursor.rowcount > 0
+
+    def update_payment_type(self, sale_id: int, payment_type: str) -> bool:
+        """Correct a cash/card mix-up after the fact (e.g. rung up as card,
+        actually paid cash). Keeps cash_amount/card_amount in sync with the
+        new type so payment-summary reports still add up correctly."""
+        sale = self.get_by_id(sale_id)
+        if not sale:
+            return False
+        total = sale['total_amount']
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE sales SET payment_type = ?, cash_amount = ?, card_amount = ? WHERE id = ?",
+                (payment_type, total if payment_type == 'cash' else 0,
+                 total if payment_type == 'card' else 0, sale_id)
+            )
+            return cursor.rowcount > 0
+
+    def get_next_receipt_number(self) -> int:
+        """Get the next fiscal receipt number. Non-fiscal/sponsor sales never
+        consume this sequence - it has legal significance for real fiscal
+        receipts and must stay accurate."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT MAX(receipt_number) FROM sales WHERE sale_type = 'fiscal'")
             result = cursor.fetchone()[0]
             return (result or 0) + 1
 
@@ -1197,8 +1352,17 @@ class UnifiedSalesRepository:
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
 
-            # Get sale record
-            cursor.execute("SELECT * FROM sales WHERE id = ?", (sale_id,))
+            # Get sale record, with the same buyer_name resolution as
+            # get_recent_sales (fiscal customer on customer_id, or the
+            # loyalty buyer on sponsor_buyer_id - never both).
+            cursor.execute(
+                """SELECT s.*, COALESCE(NULLIF(c1.company_name, ''), c1.name, c2.name) AS buyer_name
+                   FROM sales s
+                   LEFT JOIN customers c1 ON s.customer_id = c1.id
+                   LEFT JOIN customers c2 ON s.sponsor_buyer_id = c2.id
+                   WHERE s.id = ?""",
+                (sale_id,)
+            )
             sale_row = cursor.fetchone()
             if not sale_row:
                 return None
@@ -1230,10 +1394,10 @@ class UnifiedSalesRepository:
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
 
-            # Get all sales for the date
+            # Get all fiscal sales for the date
             cursor.execute(
                 """SELECT * FROM sales
-                   WHERE DATE(created_at) = ?
+                   WHERE DATE(created_at) = ? AND sale_type = 'fiscal'
                    ORDER BY created_at""",
                 (date,)
             )
@@ -1271,7 +1435,10 @@ class UnifiedSalesRepository:
         invoice_number: Optional[str] = None,
         receipt_text: Optional[str] = None,
         cashier_id: Optional[int] = None,
-        notes: Optional[str] = None
+        notes: Optional[str] = None,
+        sale_type: str = 'fiscal',
+        sponsor_buyer_id: Optional[int] = None,
+        paid: bool = True
     ) -> int:
         """
         Create a sale with all its items in a single transaction
@@ -1298,11 +1465,13 @@ class UnifiedSalesRepository:
                 """INSERT INTO sales
                    (receipt_number, customer_id, invoice_number, payment_type,
                     cash_amount, card_amount, amount_tendered, change_given,
-                    total_amount, vat_amount, receipt_text, cashier_id, notes, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    total_amount, vat_amount, receipt_text, cashier_id, notes,
+                    sale_type, sponsor_buyer_id, paid, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (receipt_number, customer_id, invoice_number, payment_type,
                  cash_amount, card_amount, amount_tendered, change_given,
-                 total_amount, vat_amount, receipt_text, cashier_id, notes, local_time)
+                 total_amount, vat_amount, receipt_text, cashier_id, notes,
+                 sale_type, sponsor_buyer_id, 1 if paid else 0, local_time)
             )
             sale_id = cursor.lastrowid
 
@@ -1341,7 +1510,7 @@ class UnifiedSalesRepository:
                         SUM(card_amount) as card_total,
                         SUM(total_amount) as total
                    FROM sales
-                   WHERE DATE(created_at) = ?""",
+                   WHERE DATE(created_at) = ? AND sale_type = 'fiscal'""",
                 (date,)
             )
 
@@ -1394,7 +1563,7 @@ class UnifiedSalesRepository:
 
             cursor.execute(
                 """SELECT * FROM sales
-                   WHERE DATE(created_at) BETWEEN ? AND ?
+                   WHERE DATE(created_at) BETWEEN ? AND ? AND sale_type = 'fiscal'
                    ORDER BY created_at""",
                 (start_date, end_date)
             )
@@ -1438,7 +1607,7 @@ class UnifiedSalesRepository:
                         SUM(card_amount) as card_total,
                         SUM(total_amount) as total
                    FROM sales
-                   WHERE DATE(created_at) BETWEEN ? AND ?""",
+                   WHERE DATE(created_at) BETWEEN ? AND ? AND sale_type = 'fiscal'""",
                 (start_date, end_date)
             )
 
@@ -1496,10 +1665,132 @@ class UnifiedSalesRepository:
                         SUM(cash_amount) as cash_total,
                         SUM(card_amount) as card_total
                    FROM sales
-                   WHERE DATE(created_at) BETWEEN ? AND ?
+                   WHERE DATE(created_at) BETWEEN ? AND ? AND sale_type = 'fiscal'
                    GROUP BY DATE(created_at)
                    ORDER BY date""",
                 (start_date, end_date)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_non_fiscal_summary_between(self, start_date: str, end_date: str) -> Dict[str, Any]:
+        """Totals and item breakdown for non-fiscal table settlements
+        (Ctrl+F12) in the given period - admin-only hidden report data."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT COUNT(*) as count, COALESCE(SUM(total_amount), 0) as total_amount
+                   FROM sales
+                   WHERE DATE(created_at) BETWEEN ? AND ? AND sale_type = 'non_fiscal'""",
+                (start_date, end_date)
+            )
+            row = cursor.fetchone()
+            cursor.execute(
+                """SELECT si.item as item, SUM(si.quantity) as quantity, SUM(si.total) as total
+                   FROM sold_items si
+                   JOIN sales s ON si.sale_id = s.id
+                   WHERE DATE(s.created_at) BETWEEN ? AND ? AND s.sale_type = 'non_fiscal'
+                   GROUP BY si.item
+                   ORDER BY total DESC""",
+                (start_date, end_date)
+            )
+            items = [dict(r) for r in cursor.fetchall()]
+            return {
+                'count': row['count'] or 0,
+                'total_amount': row['total_amount'] or 0.0,
+                'items': items,
+            }
+
+    def get_sponsor_consumption_between(self, start_date: str, end_date: str) -> List[Dict[str, Any]]:
+        """Per-loyalty-buyer consumption (items/quantities/would-be value)
+        for the given period - admin-only hidden report data, since these
+        buyers don't pay. `sponsor_buyer_id` points at a `customers` row
+        (added via the hidden "Lojaliti" mode), not a separate table."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT s.sponsor_buyer_id as sponsor_id, b.name as sponsor_name,
+                          si.item as item, SUM(si.quantity) as quantity, SUM(si.total) as total
+                   FROM sold_items si
+                   JOIN sales s ON si.sale_id = s.id
+                   LEFT JOIN customers b ON s.sponsor_buyer_id = b.id
+                   WHERE DATE(s.created_at) BETWEEN ? AND ? AND s.sale_type = 'sponsor'
+                   GROUP BY s.sponsor_buyer_id, si.item
+                   ORDER BY sponsor_name, total DESC""",
+                (start_date, end_date)
+            )
+            rows = [dict(r) for r in cursor.fetchall()]
+
+            sponsors: Dict[Optional[int], Dict[str, Any]] = {}
+            for r in rows:
+                sid = r['sponsor_id']
+                if sid not in sponsors:
+                    sponsors[sid] = {
+                        'sponsor_id': sid,
+                        'name': r['sponsor_name'] or 'Nepoznat',
+                        'total_value': 0.0,
+                        'items': [],
+                    }
+                sponsors[sid]['total_value'] += r['total'] or 0.0
+                sponsors[sid]['items'].append({
+                    'item': r['item'],
+                    'quantity': r['quantity'],
+                    'total': r['total'],
+                })
+            return list(sponsors.values())
+
+    def get_wire_transfer_summary(self, start_date: str, end_date: str) -> Dict[str, Any]:
+        """Wire-transfer sale totals for a period, split by paid/unpaid -
+        a wire-transfer sale always has cash_amount=card_amount=0, so its
+        amount is just total_amount (no separate column needed for it)."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT
+                       COUNT(*) as count,
+                       COALESCE(SUM(total_amount), 0) as total,
+                       COALESCE(SUM(CASE WHEN paid = 1 THEN total_amount ELSE 0 END), 0) as paid_total,
+                       COALESCE(SUM(CASE WHEN paid = 0 THEN total_amount ELSE 0 END), 0) as unpaid_total,
+                       COALESCE(SUM(CASE WHEN paid = 0 THEN 1 ELSE 0 END), 0) as unpaid_count
+                   FROM sales
+                   WHERE payment_type = 'wire_transfer' AND DATE(created_at) BETWEEN ? AND ?""",
+                (start_date, end_date)
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else {
+                "count": 0, "total": 0, "paid_total": 0, "unpaid_total": 0, "unpaid_count": 0
+            }
+
+    def get_cashier_summary_between(self, start_date: str, end_date: str) -> List[Dict[str, Any]]:
+        """Per-cashier revenue/transaction count for a period (fiscal sales
+        only, admin-only Reports breakdown). Sales from before cashier_id
+        was tracked, or any other NULL case, are grouped under 'Nepoznato'
+        rather than silently dropped."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT
+                       s.cashier_id,
+                       COALESCE(u.full_name, 'Nepoznato') as full_name,
+                       COUNT(*) as transaction_count,
+                       COALESCE(SUM(s.total_amount), 0) as total_revenue
+                   FROM sales s
+                   LEFT JOIN users u ON s.cashier_id = u.id
+                   WHERE s.sale_type = 'fiscal' AND DATE(s.created_at) BETWEEN ? AND ?
+                   GROUP BY s.cashier_id
+                   ORDER BY total_revenue DESC""",
+                (start_date, end_date)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_unpaid_wire_transfers(self, customer_id: int) -> List[Dict[str, Any]]:
+        """A customer's wire-transfer sales still awaiting bank confirmation."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT * FROM sales
+                   WHERE customer_id = ? AND payment_type = 'wire_transfer' AND paid = 0
+                   ORDER BY created_at DESC""",
+                (customer_id,)
             )
             return [dict(row) for row in cursor.fetchall()]
 
@@ -1588,6 +1879,36 @@ class UserRepository:
     def __init__(self, db: Database):
         self.db = db
 
+    def _check_lockout(self, cursor, username: str, max_attempts: int, lockout_minutes: int) -> Optional[str]:
+        """Shared brute-force check for both password and PIN login, keyed by
+        the same `username` so either method locks the whole account.
+        Returns None if not locked, else "locked:X" (X = remaining minutes)."""
+        cursor.execute(
+            """SELECT COUNT(*) FROM login_attempts
+               WHERE username = ? AND success = 0
+               AND attempt_time > datetime('now', ? || ' minutes')""",
+            (username, -lockout_minutes)
+        )
+        failed_count = cursor.fetchone()[0]
+        if failed_count < max_attempts:
+            return None
+
+        cursor.execute(
+            """SELECT MIN(attempt_time) FROM login_attempts
+               WHERE username = ? AND success = 0
+               AND attempt_time > datetime('now', ? || ' minutes')""",
+            (username, -lockout_minutes)
+        )
+        row = cursor.fetchone()
+        if row and row[0]:
+            from datetime import datetime
+            first_attempt = datetime.fromisoformat(row[0])
+            now = datetime.now()
+            elapsed = (now - first_attempt).total_seconds() / 60
+            remaining = int(lockout_minutes - elapsed) + 1
+            return f"locked:{max(1, remaining)}"
+        return f"locked:{lockout_minutes}"
+
     def authenticate(self, username: str, password: str,
                      max_attempts: int = 5, lockout_minutes: int = 15) -> tuple:
         """
@@ -1614,32 +1935,9 @@ class UserRepository:
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
 
-            # Check for lockout first (inline to use same connection)
-            cursor.execute(
-                """SELECT COUNT(*) FROM login_attempts
-                   WHERE username = ? AND success = 0
-                   AND attempt_time > datetime('now', ? || ' minutes')""",
-                (username, -lockout_minutes)
-            )
-            failed_count = cursor.fetchone()[0]
-
-            if failed_count >= max_attempts:
-                # Calculate remaining lockout time
-                cursor.execute(
-                    """SELECT MIN(attempt_time) FROM login_attempts
-                       WHERE username = ? AND success = 0
-                       AND attempt_time > datetime('now', ? || ' minutes')""",
-                    (username, -lockout_minutes)
-                )
-                row = cursor.fetchone()
-                if row and row[0]:
-                    from datetime import datetime
-                    first_attempt = datetime.fromisoformat(row[0])
-                    now = datetime.now()
-                    elapsed = (now - first_attempt).total_seconds() / 60
-                    remaining = int(lockout_minutes - elapsed) + 1
-                    return (None, f"locked:{max(1, remaining)}")
-                return (None, f"locked:{lockout_minutes}")
+            lockout = self._check_lockout(cursor, username, max_attempts, lockout_minutes)
+            if lockout:
+                return (None, lockout)
 
             # Get user by username
             cursor.execute(
@@ -1699,6 +1997,82 @@ class UserRepository:
                     (username,)
                 )
                 return (None, "invalid")
+
+    def authenticate_pin(self, user_id: int, pin: str,
+                         max_attempts: int = 5, lockout_minutes: int = 15) -> tuple:
+        """Verify a cashier's quick-login PIN, with the same brute-force
+        protection as authenticate() (shared login_attempts lockout, keyed by
+        the account's username so either method locks the whole account).
+        Admin accounts can never authenticate via PIN.
+
+        Returns the same (user_dict or None, error_message or None) shape as
+        authenticate(), plus (None, "no_pin") if this account has none set.
+        """
+        import bcrypt
+
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+
+            cursor.execute("SELECT * FROM users WHERE id = ? AND is_active = 1", (user_id,))
+            row = cursor.fetchone()
+            if not row:
+                return (None, "invalid")
+            user = dict(row)
+
+            if user['role'] == 'admin':
+                return (None, "invalid")
+            if not user.get('pin_hash'):
+                return (None, "no_pin")
+
+            username = user['username']
+
+            lockout = self._check_lockout(cursor, username, max_attempts, lockout_minutes)
+            if lockout:
+                return (None, lockout)
+
+            authenticated = bcrypt.checkpw(pin.encode(), user['pin_hash'].encode())
+
+            if authenticated:
+                cursor.execute(
+                    "UPDATE users SET last_login = CURRENT_TIMESTAMP WHERE id = ?",
+                    (user['id'],)
+                )
+                cursor.execute(
+                    "DELETE FROM login_attempts WHERE username = ? AND success = 0",
+                    (username,)
+                )
+                cursor.execute(
+                    "INSERT INTO login_attempts (username, success) VALUES (?, 1)",
+                    (username,)
+                )
+                return (user, None)
+            else:
+                cursor.execute(
+                    "INSERT INTO login_attempts (username, success) VALUES (?, 0)",
+                    (username,)
+                )
+                return (None, "invalid")
+
+    def set_pin(self, user_id: int, pin: Optional[str]) -> bool:
+        """Set (bcrypt-hashed) or clear (pin=None/empty) a cashier's quick-login PIN."""
+        import bcrypt
+        pin_hash = bcrypt.hashpw(pin.encode(), bcrypt.gensalt()).decode() if pin else None
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("UPDATE users SET pin_hash = ? WHERE id = ?", (pin_hash, user_id))
+            return cursor.rowcount > 0
+
+    def get_pin_login_candidates(self) -> List[Dict[str, Any]]:
+        """Active, non-admin accounts with a PIN set - shown on the
+        pre-login quick-switch screen. Only id/full_name, never the hash."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT id, full_name FROM users
+                   WHERE is_active = 1 AND role != 'admin' AND pin_hash IS NOT NULL
+                   ORDER BY full_name"""
+            )
+            return [dict(row) for row in cursor.fetchall()]
 
     def get_all_users(self) -> List[Dict[str, Any]]:
         """Get all users (for admin)"""
@@ -1900,23 +2274,35 @@ class CustomerRepository:
     def __init__(self, db: Database):
         self.db = db
     
-    def get_all(self) -> List[Dict[str, Any]]:
-        """Get all customers"""
+    def get_all(self, include_loyalty: bool = False, loyalty_only: bool = False) -> List[Dict[str, Any]]:
+        """Get all customers.
+
+        By default, "Lojaliti" buyers (is_loyalty_buyer=1) are excluded - they
+        are hidden from the normal Kupci list and never offered in the normal
+        buyer picker, since they only appear via the hidden loyalty-buyer
+        pickers (admin list reveal, Ctrl+F12 table settlement).
+        """
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM customers ORDER BY name")
+            if loyalty_only:
+                cursor.execute("SELECT * FROM customers WHERE is_loyalty_buyer = 1 ORDER BY name")
+            elif include_loyalty:
+                cursor.execute("SELECT * FROM customers ORDER BY name")
+            else:
+                cursor.execute("SELECT * FROM customers WHERE is_loyalty_buyer = 0 OR is_loyalty_buyer IS NULL ORDER BY name")
             return [dict(row) for row in cursor.fetchall()]
-    
-    def search(self, search_term: str) -> List[Dict[str, Any]]:
-        """Search customers by name or company"""
+
+    def search(self, search_term: str, include_loyalty: bool = False, loyalty_only: bool = False) -> List[Dict[str, Any]]:
+        """Search customers by name or company (same loyalty-visibility rules as get_all)."""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute(
-                """SELECT * FROM customers 
-                   WHERE name LIKE ? OR company_name LIKE ?
-                   ORDER BY name""",
-                (f"%{search_term}%", f"%{search_term}%")
-            )
+            base = "SELECT * FROM customers WHERE (name LIKE ? OR company_name LIKE ?)"
+            params: List[Any] = [f"%{search_term}%", f"%{search_term}%"]
+            if loyalty_only:
+                base += " AND is_loyalty_buyer = 1"
+            elif not include_loyalty:
+                base += " AND (is_loyalty_buyer = 0 OR is_loyalty_buyer IS NULL)"
+            cursor.execute(base + " ORDER BY name", params)
             return [dict(row) for row in cursor.fetchall()]
     
     def get_by_id(self, customer_id: int) -> Optional[Dict[str, Any]]:
@@ -1939,19 +2325,23 @@ class CustomerRepository:
         phone: str = "",
         email: str = "",
         is_company: bool = False,
-        notes: str = ""
+        notes: str = "",
+        is_budget_user: bool = False,
+        is_loyalty_buyer: bool = False
     ) -> int:
         """Create new customer"""
+        budget_user = 1 if (is_company and is_budget_user) else 0
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """INSERT INTO customers
-                   (name, company_name, pib, jmbg, address, city, postal_code, phone, email, is_company, notes)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (name, company_name, pib, jmbg, address, city, postal_code, phone, email, 1 if is_company else 0, notes)
+                   (name, company_name, pib, jmbg, address, city, postal_code, phone, email, is_company, notes, is_budget_user, is_loyalty_buyer)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (name, company_name, pib, jmbg, address, city, postal_code, phone, email,
+                 1 if is_company else 0, notes, budget_user, 1 if is_loyalty_buyer else 0)
             )
             return cursor.lastrowid
-    
+
     def update(
         self,
         customer_id: int,
@@ -1965,18 +2355,21 @@ class CustomerRepository:
         phone: str = "",
         email: str = "",
         is_company: bool = False,
-        notes: str = ""
+        notes: str = "",
+        is_budget_user: bool = False,
+        is_loyalty_buyer: bool = False
     ) -> bool:
         """Update customer"""
+        budget_user = 1 if (is_company and is_budget_user) else 0
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """UPDATE customers
                    SET name=?, company_name=?, pib=?, jmbg=?, address=?, city=?,
-                       postal_code=?, phone=?, email=?, is_company=?, notes=?
+                       postal_code=?, phone=?, email=?, is_company=?, notes=?, is_budget_user=?, is_loyalty_buyer=?
                    WHERE id=?""",
                 (name, company_name, pib, jmbg, address, city, postal_code, phone, email,
-                 1 if is_company else 0, notes, customer_id)
+                 1 if is_company else 0, notes, budget_user, 1 if is_loyalty_buyer else 0, customer_id)
             )
             return cursor.rowcount > 0
 
@@ -1985,6 +2378,59 @@ class CustomerRepository:
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM customers WHERE id = ?", (customer_id,))
+            return cursor.rowcount > 0
+
+
+class SupplierRepository:
+    """Repository for the suppliers list (name/contact autocomplete on Prijem robe)"""
+
+    def __init__(self, db: Database):
+        self.db = db
+
+    def get_all(self) -> List[Dict[str, Any]]:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM suppliers ORDER BY name")
+            return [dict(row) for row in cursor.fetchall()]
+
+    def search(self, search_term: str) -> List[Dict[str, Any]]:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM suppliers WHERE name LIKE ? ORDER BY name",
+                (f"%{search_term}%",)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_by_id(self, supplier_id: int) -> Optional[Dict[str, Any]]:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM suppliers WHERE id = ?", (supplier_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def create(self, name: str, phone: str = "", notes: str = "") -> int:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO suppliers (name, phone, notes) VALUES (?, ?, ?)",
+                (name, phone, notes)
+            )
+            return cursor.lastrowid
+
+    def update(self, supplier_id: int, name: str, phone: str = "", notes: str = "") -> bool:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE suppliers SET name=?, phone=?, notes=? WHERE id=?",
+                (name, phone, notes, supplier_id)
+            )
+            return cursor.rowcount > 0
+
+    def delete(self, supplier_id: int) -> bool:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM suppliers WHERE id = ?", (supplier_id,))
             return cursor.rowcount > 0
 
 
@@ -2100,7 +2546,7 @@ class TableRepository:
                     s.status as session_status,
                     s.opened_at,
                     COALESCE(s.total_amount, 0) as current_total,
-                    u.full_name as waiter_name
+                    COALESCE(NULLIF(u.full_name, ''), u.username) as waiter_name
                 FROM restaurant_tables t
                 LEFT JOIN table_sessions s ON t.id = s.table_id AND s.status = 'open'
                 LEFT JOIN users u ON s.waiter_id = u.id
@@ -2165,6 +2611,19 @@ class TableSessionRepository:
             cursor.execute(
                 "UPDATE table_sessions SET total_amount = ? WHERE id = ?",
                 (total, session_id)
+            )
+            return cursor.rowcount > 0
+
+    def update_waiter(self, session_id: int, waiter_id: int) -> bool:
+        """Set the session's waiter to whoever is currently adding to the
+        order - the "served by" shown on the floor plan reflects whoever is
+        actively working the table, not just whoever happened to first open
+        it (which can be a different person, e.g. a poll under a stale tab)."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE table_sessions SET waiter_id = ? WHERE id = ?",
+                (waiter_id, session_id)
             )
             return cursor.rowcount > 0
 
@@ -2407,12 +2866,16 @@ class TableOrderRepository:
             return cursor.fetchone()[0]
 
     def find_order_by_item(self, session_id: int, item_id: int) -> Optional[Dict[str, Any]]:
-        """Find existing order for an item in a session (for aggregation)"""
+        """Find an existing *not-yet-printed* order for an item in a session
+        (for aggregation). Only matches status='ordered' rows, so re-ordering
+        an item after it was already sent to the kitchen (status='preparing'
+        or 'served') creates a new row instead of silently growing a row the
+        kitchen has already been told about."""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT * FROM table_orders
-                WHERE session_id = ? AND item_id = ?
+                WHERE session_id = ? AND item_id = ? AND status = 'ordered'
                 LIMIT 1
             """, (session_id, item_id))
             row = cursor.fetchone()
@@ -2446,7 +2909,15 @@ class TableOrderRepository:
             return [dict(row) for row in cursor.fetchall()]
 
     def get_new_orders_by_type(self, session_id: int, item_type: str) -> List[Dict[str, Any]]:
-        """Get only 'ordered' (not yet printed) orders filtered by item type"""
+        """Get only 'ordered' (not yet printed) orders filtered by item type.
+
+        Deprecated for new code: this reads the item_type snapshot stored on
+        the table_orders row at order time, which is 'other' for any item
+        added through the React GUI (item_type is only editable in the TUI).
+        Use get_session_orders_for_print, which resolves food/drink from the
+        item's category instead. Kept for the TUI's existing print flow and
+        any other caller still relying on the snapshot.
+        """
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
@@ -2455,5 +2926,79 @@ class TableOrderRepository:
                 ORDER BY created_at
             """, (session_id, item_type))
             return [dict(row) for row in cursor.fetchall()]
+
+    def claim_for_print(self, order_ids: List[int]) -> List[int]:
+        """Atomically flip ordered->preparing for the given order ids.
+        Returns the subset of ids actually claimed (already-claimed or
+        unknown ids are silently skipped), so a double click or two
+        terminals printing at once can never send the same line twice."""
+        if not order_ids:
+            return []
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            placeholders = ",".join("?" for _ in order_ids)
+            cursor.execute(
+                f"UPDATE table_orders SET status = 'preparing' "
+                f"WHERE status = 'ordered' AND id IN ({placeholders})",
+                order_ids
+            )
+            cursor.execute(
+                f"SELECT id FROM table_orders WHERE status = 'preparing' AND id IN ({placeholders})",
+                order_ids
+            )
+            return [row[0] for row in cursor.fetchall()]
+
+    def release_claim(self, order_ids: List[int]) -> None:
+        """Roll back preparing->ordered for the given ids (used when sending
+        the claimed ticket to the printer failed)."""
+        if not order_ids:
+            return
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            placeholders = ",".join("?" for _ in order_ids)
+            cursor.execute(
+                f"UPDATE table_orders SET status = 'ordered' "
+                f"WHERE status = 'preparing' AND id IN ({placeholders})",
+                order_ids
+            )
+
+    def get_session_orders_for_print(self, session_id: int) -> List[Dict[str, Any]]:
+        """All orders for a session, with item_type resolved at print time
+        from the item's assigned category (categories.menu_group) first,
+        falling back to the item's own item_type, then 'other'. This fixes
+        kitchen/bar routing for items added through the React GUI, where
+        item_type always stays at its 'other' default since it's only
+        editable from the TUI."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("""
+                SELECT o.id, o.session_id, o.item_id, o.item_name, o.quantity,
+                       o.unit_price, o.total_price, o.status, o.notes, o.created_at,
+                       o.locked_quantity,
+                       CASE
+                           WHEN c.menu_group IN ('food', 'drink') THEN c.menu_group
+                           WHEN i.item_type IN ('food', 'drink') THEN i.item_type
+                           ELSE 'other'
+                       END AS item_type
+                FROM table_orders o
+                LEFT JOIN inventory i ON o.item_id = i.id
+                LEFT JOIN categories c ON i.category_id = c.id
+                WHERE o.session_id = ?
+                ORDER BY o.created_at, o.id
+            """, (session_id,))
+            return [dict(row) for row in cursor.fetchall()]
+
+    def snapshot_locked_quantities(self, session_id: int) -> None:
+        """Called once per table-screen visit (not on every poll): every
+        order currently in the session has its current quantity captured as
+        its new "locked floor" - a cashier can freely add more of an item and
+        decrease back down to that floor during the next visit, but not
+        below it, without the admin override."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE table_orders SET locked_quantity = quantity WHERE session_id = ?",
+                (session_id,)
+            )
 
 

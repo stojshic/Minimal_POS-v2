@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
 import { Plus, X, Check, Trash2, Power, Grid3x3, Armchair } from "lucide-react";
@@ -15,6 +15,18 @@ interface TableFormState {
   col: number;
 }
 
+/** Next free "Sto N" name, based on the highest N already in use - not just
+ * the table count, so a renamed/deleted table in the middle of the sequence
+ * never produces a name collision. */
+function nextTableName(tables: RestaurantTable[]): string {
+  const maxNum = tables.reduce((max, t) => {
+    const m = /^Sto\s+(\d+)$/i.exec(t.name.trim());
+    const n = m ? parseInt(m[1], 10) : 0;
+    return n > max ? n : max;
+  }, 0);
+  return `Sto ${maxNum + 1}`;
+}
+
 function TableDialog({
   open,
   onClose,
@@ -23,6 +35,7 @@ function TableDialog({
   onToggleActive,
   initial,
   cell,
+  tables,
 }: {
   open: boolean;
   onClose: () => void;
@@ -31,13 +44,21 @@ function TableDialog({
   onToggleActive?: () => void;
   initial?: RestaurantTable | null;
   cell: { row: number; col: number } | null;
+  tables: RestaurantTable[];
 }) {
   const [form, setForm] = useState<TableFormState>(() =>
     initial
       ? { name: initial.name, capacity: String(initial.capacity), shape: initial.shape, row: initial.position_row, col: initial.position_col }
-      : { name: "", capacity: "4", shape: "rectangle", row: cell?.row ?? 0, col: cell?.col ?? 0 }
+      : { name: nextTableName(tables), capacity: "4", shape: "rectangle", row: cell?.row ?? 0, col: cell?.col ?? 0 }
   );
   const [loading, setLoading] = useState(false);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+
+  // Select the prefilled name so the first keystroke replaces it outright -
+  // no need to clear "Sto 18" by hand before typing a real name over it.
+  useEffect(() => {
+    nameInputRef.current?.select();
+  }, []);
 
   function set<K extends keyof TableFormState>(field: K, value: TableFormState[K]) {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -87,7 +108,7 @@ function TableDialog({
           <form onSubmit={handleSubmit} className="p-6 space-y-4">
             <div>
               <label className="text-xs text-muted-foreground mb-1 block">Назив *</label>
-              <input value={form.name} onChange={(e) => set("name", e.target.value)} required autoFocus
+              <input ref={nameInputRef} value={form.name} onChange={(e) => set("name", e.target.value)} required autoFocus
                 className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors" />
             </div>
 
@@ -243,7 +264,7 @@ const TableSetupPage = () => {
   const loading = gridLoading || tablesLoading;
 
   return (
-    <div className="flex flex-col h-[calc(100vh-48px)] overflow-hidden p-4 lg:p-6 gap-4">
+    <div className="flex flex-col h-[calc(100vh-var(--topbar-h,48px))] overflow-hidden p-4 lg:p-6 gap-4">
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div>
           <h1 className="text-2xl font-bold text-foreground font-display">Столови</h1>
@@ -360,6 +381,7 @@ const TableSetupPage = () => {
         onSave={handleSave}
         initial={dialogState?.mode === "edit" ? dialogState.table : null}
         cell={dialogState?.mode === "create" ? dialogState.cell : null}
+        tables={tables}
         onDelete={
           dialogState?.mode === "edit"
             ? () => {

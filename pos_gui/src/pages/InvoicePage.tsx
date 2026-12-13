@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Plus, Trash2, FileText, Search, History, X } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoicesApi, InvoiceHeader } from "@/api/invoices";
-import { inventoryApi } from "@/api/inventory";
+import { inventoryApi, InventoryItem as InventoryApiItem } from "@/api/inventory";
+import { suppliersApi, Supplier } from "@/api/suppliers";
 import { useToast } from "@/hooks/use-toast";
+import { DatePicker } from "@/components/ui/date-picker";
 
 function InvoiceDetailsDialog({ invoiceId, onClose }: { invoiceId: number | null; onClose: () => void }) {
   const { data, isLoading } = useQuery({
@@ -142,8 +144,24 @@ interface InvoiceItem {
   name: string;
   quantity: number;
   purchasePrice: number;
+  vatRate: number;
+  rabat: number;
   sellingPrice: number;
 }
+
+function computeSellingPrice(purchasePrice: number, rabat: number, vatRate: number): number {
+  return purchasePrice * (1 + rabat / 100) * (1 + vatRate / 100);
+}
+
+function computeRabatFromSellingPrice(sellingPrice: number, purchasePrice: number, vatRate: number): number {
+  if (!purchasePrice) return 0;
+  return (sellingPrice / (1 + vatRate / 100) / purchasePrice - 1) * 100;
+}
+
+// Plain number field with no spinner arrows (ПДВ keeps its normal <select>).
+const NUMBER_INPUT_CLASS =
+  "w-full bg-transparent text-right text-foreground focus:outline-none font-mono " +
+  "[appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none";
 
 const InvoicePage = () => {
   const { toast } = useToast();
@@ -151,10 +169,48 @@ const InvoicePage = () => {
   const [tab, setTab] = useState<"new" | "history">("new");
   const [items, setItems] = useState<InvoiceItem[]>([]);
   const [supplier, setSupplier] = useState("");
+  const [supplierResults, setSupplierResults] = useState<Supplier[] | null>(null);
+  const [newSupplierForm, setNewSupplierForm] = useState<{ name: string; phone: string; notes: string } | null>(null);
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(new Date().toISOString().split("T")[0]);
   const [searchTerm, setSearchTerm] = useState("");
   const [searching, setSearching] = useState(false);
+  const [searchResults, setSearchResults] = useState<InventoryApiItem[] | null>(null);
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const [pendingFocusItemId, setPendingFocusItemId] = useState<string | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  type RowField = "qty" | "purchase" | "vat" | "rabat" | "sell";
+  const ROW_FIELD_ORDER: RowField[] = ["qty", "purchase", "vat", "rabat", "sell"];
+  const fieldRefs = useRef<Record<string, HTMLInputElement | HTMLSelectElement | null>>({});
+
+  function setFieldRef(itemId: string, field: RowField) {
+    return (el: HTMLInputElement | HTMLSelectElement | null) => {
+      fieldRefs.current[`${itemId}:${field}`] = el;
+    };
+  }
+
+  function focusField(itemId: string, field: RowField) {
+    const el = fieldRefs.current[`${itemId}:${field}`];
+    el?.focus();
+    if (el instanceof HTMLInputElement) el.select();
+  }
+
+  // Keyboard-only row flow: after adding an item, focus its Количина field;
+  // Enter there walks Набавна -> ПДВ -> Рабат -> Продајна, then back to
+  // search so the next item can be added without ever touching the mouse.
+  useEffect(() => {
+    if (!pendingFocusItemId) return;
+    focusField(pendingFocusItemId, "qty");
+    setPendingFocusItemId(null);
+  }, [pendingFocusItemId]);
+
+  function handleRowFieldEnter(e: React.KeyboardEvent<HTMLInputElement | HTMLSelectElement>, itemId: string, field: RowField) {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const next = ROW_FIELD_ORDER[ROW_FIELD_ORDER.indexOf(field) + 1];
+    if (next) focusField(itemId, next);
+    else searchInputRef.current?.focus();
+  }
 
   const saveMutation = useMutation({
     mutationFn: () =>
@@ -166,21 +222,62 @@ const InvoicePage = () => {
           price: i.sellingPrice || i.purchasePrice,
           quantity: i.quantity,
           barcode: i.barcode || undefined,
+          vat_rate: i.vatRate / 100,
         })),
       }),
     onSuccess: () => {
       toast({ description: "Фактура сачувана и залихе ажуриране" });
-      setItems([]); setSupplier(""); setInvoiceNumber("");
+      setItems([]); setSupplier(""); setSupplierResults(null); setInvoiceNumber("");
       qc.invalidateQueries({ queryKey: ["invoices"] });
     },
     onError: (e: any) =>
       toast({ variant: "destructive", description: e?.response?.data?.detail || "Грешка при чувању" }),
   });
 
+  const createSupplierMutation = useMutation({
+    mutationFn: (d: { name: string; phone: string; notes: string }) => suppliersApi.create(d),
+    onSuccess: (created) => {
+      qc.invalidateQueries({ queryKey: ["suppliers"] });
+      setSupplier(created.name);
+      setSupplierResults(null);
+      setNewSupplierForm(null);
+      toast({ description: "Добављач додат" });
+    },
+    onError: (e: any) =>
+      toast({ variant: "destructive", description: e?.response?.data?.detail || "Грешка при додавању добављача" }),
+  });
+
+  // Live search-as-you-type for the supplier field, same pattern as article
+  // search below - shows matches, and offers "add new" when nothing matches.
+  useEffect(() => {
+    const term = supplier.trim();
+    if (!term) {
+      setSupplierResults(null);
+      return;
+    }
+    let cancelled = false;
+    const handle = setTimeout(async () => {
+      try {
+        const results = await suppliersApi.list(term);
+        if (!cancelled) setSupplierResults(results ?? []);
+      } catch {
+        // silent - the field still works as plain free text if the lookup fails
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(handle);
+    };
+  }, [supplier]);
+
+  const supplierExactMatch = (supplierResults ?? []).some(
+    (s) => s.name.toLowerCase() === supplier.trim().toLowerCase()
+  );
+
   const addItem = () => {
     setItems((prev) => [
       ...prev,
-      { id: Date.now().toString(), barcode: "", name: "", quantity: 1, purchasePrice: 0, sellingPrice: 0 },
+      { id: Date.now().toString(), barcode: "", name: "", quantity: 1, purchasePrice: 0, vatRate: 20, rabat: 0, sellingPrice: 0 },
     ]);
   };
 
@@ -188,43 +285,139 @@ const InvoicePage = () => {
     setItems((prev) => prev.map((item) => (item.id === id ? { ...item, [field]: value } : item)));
   };
 
+  const setPurchasePrice = (id: string, value: number) => {
+    setItems((prev) => prev.map((item) =>
+      item.id === id ? { ...item, purchasePrice: value, sellingPrice: computeSellingPrice(value, item.rabat, item.vatRate) } : item
+    ));
+  };
+
+  const setRabat = (id: string, value: number) => {
+    setItems((prev) => prev.map((item) =>
+      item.id === id ? { ...item, rabat: value, sellingPrice: computeSellingPrice(item.purchasePrice, value, item.vatRate) } : item
+    ));
+  };
+
+  const setVatRate = (id: string, value: number) => {
+    setItems((prev) => prev.map((item) =>
+      item.id === id ? { ...item, vatRate: value, sellingPrice: computeSellingPrice(item.purchasePrice, item.rabat, value) } : item
+    ));
+  };
+
+  const setSellingPrice = (id: string, value: number) => {
+    setItems((prev) => prev.map((item) =>
+      item.id === id ? { ...item, sellingPrice: value, rabat: computeRabatFromSellingPrice(value, item.purchasePrice, item.vatRate) } : item
+    ));
+  };
+
   const removeItem = (id: string) => {
     setItems((prev) => prev.filter((i) => i.id !== id));
   };
 
-  async function handleSearch() {
-    if (!searchTerm.trim()) return;
+  function addFromSearchResult(found: InventoryApiItem) {
+    const vatRate = found.vat_rate != null ? found.vat_rate * 100 : 20;
+    const newId = Date.now().toString();
+    setItems((prev) => [
+      ...prev,
+      {
+        id: newId,
+        barcode: found.barcode || "",
+        name: found.item,
+        quantity: 1,
+        purchasePrice: 0,
+        vatRate,
+        rabat: 0,
+        sellingPrice: found.price,
+      },
+    ]);
+    setSearchTerm("");
+    setSearchResults(null);
+    setHighlightedIndex(0);
+    setPendingFocusItemId(newId);
+  }
+
+  // Live search-as-you-type: a scanned/typed exact barcode auto-adds right
+  // away (unambiguous - no need to show a picker for it); otherwise the
+  // dropdown fills in with name matches as the user types.
+  useEffect(() => {
+    const term = searchTerm.trim();
+    if (!term) {
+      setSearchResults(null);
+      setHighlightedIndex(0);
+      return;
+    }
+    let cancelled = false;
     setSearching(true);
-    try {
-      const results = await inventoryApi.search(searchTerm.trim());
-      if (results?.length > 0) {
-        const found = results[0];
-        setItems((prev) => [
-          ...prev,
-          {
-            id: Date.now().toString(),
-            barcode: found.barcode || "",
-            name: found.item,
-            quantity: 1,
-            purchasePrice: 0,
-            sellingPrice: found.price,
-          },
+    const handle = setTimeout(async () => {
+      try {
+        const [barcodeMatch, results] = await Promise.all([
+          inventoryApi.getByBarcode(term),
+          inventoryApi.search(term),
         ]);
-        setSearchTerm("");
+        if (cancelled) return;
+        if (barcodeMatch) {
+          addFromSearchResult(barcodeMatch);
+          return;
+        }
+        setSearchResults(results ?? []);
+        setHighlightedIndex(0);
+      } catch {
+        if (!cancelled) toast({ variant: "destructive", description: "Грешка при претрази" });
+      } finally {
+        if (!cancelled) setSearching(false);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(handle);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchTerm]);
+
+  async function handleSearchKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === "ArrowDown") {
+      if (!searchResults || searchResults.length === 0) return;
+      e.preventDefault();
+      setHighlightedIndex((i) => Math.min(i + 1, searchResults.length - 1));
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      if (!searchResults || searchResults.length === 0) return;
+      e.preventDefault();
+      setHighlightedIndex((i) => Math.max(i - 1, 0));
+      return;
+    }
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const term = searchTerm.trim();
+    if (!term) return;
+
+    if (searchResults && searchResults.length > 0) {
+      addFromSearchResult(searchResults[highlightedIndex]);
+      return;
+    }
+    // Live search hasn't settled yet (e.g. a fast barcode scanner's Enter
+    // arriving before the debounce fires) - check immediately instead.
+    try {
+      const barcodeMatch = await inventoryApi.getByBarcode(term);
+      if (barcodeMatch) {
+        addFromSearchResult(barcodeMatch);
+        return;
+      }
+      const results = await inventoryApi.search(term);
+      if (results && results.length > 0) {
+        addFromSearchResult(results[0]);
       } else {
-        toast({ description: "Артикал није пронађен" });
+        setSearchResults([]);
       }
     } catch {
       toast({ variant: "destructive", description: "Грешка при претрази" });
-    } finally {
-      setSearching(false);
     }
   }
 
   const total = items.reduce((sum, i) => sum + i.purchasePrice * i.quantity, 0);
 
   return (
-    <div className="flex flex-col h-[calc(100vh-48px)] overflow-hidden p-4 lg:p-6">
+    <div className="flex flex-col h-[calc(100vh-var(--topbar-h,48px))] overflow-hidden p-4 lg:p-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-6">
         <div>
@@ -279,7 +472,7 @@ const InvoicePage = () => {
             className="w-full rounded-lg border border-border bg-card px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary transition-colors touch-target"
           />
         </div>
-        <div>
+        <div className="relative">
           <label className="text-xs text-muted-foreground mb-1 block">Добављач</label>
           <input
             type="text"
@@ -288,35 +481,74 @@ const InvoicePage = () => {
             placeholder="Назив добављача"
             className="w-full rounded-lg border border-border bg-card px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary transition-colors touch-target"
           />
+          {supplierResults !== null && (
+            <div className="absolute z-20 mt-1 w-full max-h-60 overflow-auto rounded-lg border border-border bg-card shadow-card py-1">
+              {supplierResults.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => { setSupplier(s.name); setSupplierResults(null); }}
+                  className="w-full flex items-center justify-between gap-3 px-3 py-2 text-sm text-left text-foreground hover:bg-secondary/50 transition-colors"
+                >
+                  <span className="flex-1 min-w-0 truncate">{s.name}</span>
+                  {s.phone && <span className="shrink-0 font-mono text-xs text-muted-foreground">{s.phone}</span>}
+                </button>
+              ))}
+              {!supplierExactMatch && supplier.trim() && (
+                <button
+                  type="button"
+                  onClick={() => setNewSupplierForm({ name: supplier.trim(), phone: "", notes: "" })}
+                  className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left text-primary hover:bg-secondary/50 transition-colors"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Додај добављача "{supplier.trim()}"
+                </button>
+              )}
+            </div>
+          )}
         </div>
         <div>
           <label className="text-xs text-muted-foreground mb-1 block">Датум</label>
-          <input
-            type="date"
-            value={invoiceDate}
-            onChange={(e) => setInvoiceDate(e.target.value)}
-            className="w-full rounded-lg border border-border bg-card px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors touch-target"
-          />
+          <DatePicker value={invoiceDate} onChange={setInvoiceDate} className="w-full" />
         </div>
       </div>
 
-      {/* Search product */}
-      <div className="relative mb-3 flex gap-2">
+      {/* Search product - live results as you type; ↑/↓ moves the highlight,
+          Enter adds the highlighted (or first) match, an exact barcode adds instantly. */}
+      <div className="relative mb-3">
         <div className="relative flex-1">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
           <input
+            ref={searchInputRef}
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && handleSearch()}
-            placeholder="Претрага артикла (Enter да додате)..."
+            onKeyDown={handleSearchKeyDown}
+            placeholder="Претрага артикла или баркод..."
             className="w-full rounded-lg border border-border bg-card pl-10 pr-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary transition-colors touch-target"
           />
+          {searchResults !== null && (
+            <div className="absolute z-20 mt-1 w-full max-h-80 overflow-auto rounded-lg border border-border bg-card shadow-card py-1">
+              {searchResults.length === 0 && !searching && (
+                <p className="px-3 py-2 text-sm text-muted-foreground">Артикал није пронађен</p>
+              )}
+              {searchResults.map((r, idx) => (
+                <button
+                  key={r.id}
+                  onClick={() => addFromSearchResult(r)}
+                  onMouseEnter={() => setHighlightedIndex(idx)}
+                  className={`w-full flex items-center justify-between gap-3 px-3 py-2 text-sm text-left transition-colors ${
+                    idx === highlightedIndex ? "bg-primary/15 text-foreground" : "text-foreground hover:bg-secondary/50"
+                  }`}
+                >
+                  <span className="flex-1 min-w-0 truncate">{r.item}</span>
+                  {r.barcode && <span className="shrink-0 font-mono text-xs text-muted-foreground">{r.barcode}</span>}
+                  <span className="shrink-0 font-mono text-xs text-primary">{r.price.toLocaleString("sr-RS")} РСД</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
-        <button onClick={handleSearch} disabled={searching}
-          className="rounded-lg border border-border bg-card px-4 py-2.5 text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-muted transition-colors touch-target disabled:opacity-50">
-          {searching ? "..." : "Тражи"}
-        </button>
       </div>
 
       {/* Items table */}
@@ -328,6 +560,8 @@ const InvoicePage = () => {
               <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground">Назив</th>
               <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Кол.</th>
               <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Набавна</th>
+              <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">ПДВ</th>
+              <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Рабат %</th>
               <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Продајна</th>
               <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Укупно</th>
               <th className="px-4 py-3 w-10"></th>
@@ -354,22 +588,47 @@ const InvoicePage = () => {
                     placeholder="Назив артикла"
                     className="w-full bg-transparent text-foreground focus:outline-none" />
                 </td>
-                <td className="px-4 py-2">
+                <td className="px-4 py-2 text-right">
                   <input type="number" value={item.quantity}
+                    ref={setFieldRef(item.id, "qty")}
                     onChange={(e) => updateItem(item.id, "quantity", parseInt(e.target.value) || 0)}
-                    className="w-16 bg-transparent text-right text-foreground focus:outline-none font-mono" />
+                    onKeyDown={(e) => handleRowFieldEnter(e, item.id, "qty")}
+                    className={NUMBER_INPUT_CLASS} />
                 </td>
-                <td className="px-4 py-2">
+                <td className="px-4 py-2 text-right">
                   <input type="number" value={item.purchasePrice || ""}
-                    onChange={(e) => updateItem(item.id, "purchasePrice", parseFloat(e.target.value) || 0)}
+                    ref={setFieldRef(item.id, "purchase")}
+                    onChange={(e) => setPurchasePrice(item.id, parseFloat(e.target.value) || 0)}
+                    onKeyDown={(e) => handleRowFieldEnter(e, item.id, "purchase")}
                     placeholder="0"
-                    className="w-20 bg-transparent text-right text-foreground focus:outline-none font-mono" />
+                    className={NUMBER_INPUT_CLASS} />
                 </td>
-                <td className="px-4 py-2">
-                  <input type="number" value={item.sellingPrice || ""}
-                    onChange={(e) => updateItem(item.id, "sellingPrice", parseFloat(e.target.value) || 0)}
+                <td className="px-4 py-2 text-right">
+                  <select value={item.vatRate}
+                    ref={setFieldRef(item.id, "vat")}
+                    onChange={(e) => setVatRate(item.id, parseFloat(e.target.value))}
+                    onKeyDown={(e) => handleRowFieldEnter(e, item.id, "vat")}
+                    className="w-full bg-transparent text-right text-foreground focus:outline-none font-mono">
+                    <option value={20}>20%</option>
+                    <option value={10}>10%</option>
+                    <option value={0}>0%</option>
+                  </select>
+                </td>
+                <td className="px-4 py-2 text-right">
+                  <input type="number" value={item.rabat || ""}
+                    ref={setFieldRef(item.id, "rabat")}
+                    onChange={(e) => setRabat(item.id, parseFloat(e.target.value) || 0)}
+                    onKeyDown={(e) => handleRowFieldEnter(e, item.id, "rabat")}
                     placeholder="0"
-                    className="w-20 bg-transparent text-right text-foreground focus:outline-none font-mono" />
+                    className={NUMBER_INPUT_CLASS} />
+                </td>
+                <td className="px-4 py-2 text-right">
+                  <input type="number" value={item.sellingPrice || ""}
+                    ref={setFieldRef(item.id, "sell")}
+                    onChange={(e) => setSellingPrice(item.id, parseFloat(e.target.value) || 0)}
+                    onKeyDown={(e) => handleRowFieldEnter(e, item.id, "sell")}
+                    placeholder="0"
+                    className={NUMBER_INPUT_CLASS} />
                 </td>
                 <td className="px-4 py-2 text-right font-mono font-medium text-primary">
                   {(item.purchasePrice * item.quantity).toLocaleString("sr-RS")}
@@ -411,6 +670,70 @@ const InvoicePage = () => {
       </div>
       </>
       )}
+
+      <AnimatePresence>
+        {newSupplierForm && (
+          <motion.div
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4"
+            onClick={() => setNewSupplierForm(null)}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-2xl border border-border bg-card shadow-card overflow-hidden"
+            >
+              <div className="flex items-center justify-between border-b border-border px-6 py-4">
+                <h2 className="text-lg font-bold text-foreground font-display">Нови добављач</h2>
+                <button onClick={() => setNewSupplierForm(null)} className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <form
+                onSubmit={(e) => { e.preventDefault(); if (newSupplierForm) createSupplierMutation.mutate(newSupplierForm); }}
+                className="p-6 space-y-4"
+              >
+                <div>
+                  <label className="text-xs text-muted-foreground mb-1 block">Назив *</label>
+                  <input
+                    value={newSupplierForm.name}
+                    onChange={(e) => setNewSupplierForm({ ...newSupplierForm, name: e.target.value })}
+                    required autoFocus
+                    className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-muted-foreground mb-1 block">Телефон</label>
+                  <input
+                    value={newSupplierForm.phone}
+                    onChange={(e) => setNewSupplierForm({ ...newSupplierForm, phone: e.target.value })}
+                    className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-muted-foreground mb-1 block">Напомена</label>
+                  <textarea
+                    value={newSupplierForm.notes}
+                    onChange={(e) => setNewSupplierForm({ ...newSupplierForm, notes: e.target.value })}
+                    rows={2}
+                    className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors resize-none"
+                  />
+                </div>
+                <div className="flex gap-3 pt-2">
+                  <button type="button" onClick={() => setNewSupplierForm(null)}
+                    className="flex-1 rounded-lg border border-border py-2.5 text-sm font-medium text-muted-foreground hover:bg-muted transition-colors touch-target">
+                    Откажи
+                  </button>
+                  <button type="submit" disabled={createSupplierMutation.isPending}
+                    className="flex-1 rounded-lg gradient-primary py-2.5 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all disabled:opacity-50 glow-primary touch-target">
+                    {createSupplierMutation.isPending ? "Чување..." : "Сачувај"}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

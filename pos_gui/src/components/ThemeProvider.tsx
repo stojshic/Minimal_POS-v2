@@ -1,4 +1,6 @@
-import { createContext, useContext, useState, useEffect, ReactNode, useCallback } from "react";
+import { createContext, useContext, useState, useEffect, useRef, ReactNode, useCallback } from "react";
+import { useAuth } from "@/contexts/AuthContext";
+import { settingsApi } from "@/api/settings";
 
 interface ThemeColors {
   background: string;
@@ -169,9 +171,16 @@ function loadFonts(fontNames: string[]) {
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
+  // Theme is per-cashier, stored server-side. The localStorage value is only
+  // a "last known" fallback so the login screen (nobody logged in yet) and
+  // the first paint after a refresh don't flash an arbitrary default -
+  // whoever is actually logged in always gets their own theme fetched below,
+  // which overrides this.
   const [currentTheme, setCurrentTheme] = useState(
     () => localStorage.getItem("minimalpos-theme") || "theme1"
   );
+  const { token, user } = useAuth();
+  const lastLoadedFor = useRef<number | null | undefined>(undefined);
 
   const loadTheme = useCallback(async (id: string) => {
     const meta = AVAILABLE_THEMES.find((t) => t.id === id);
@@ -191,9 +200,25 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     loadTheme(currentTheme);
   }, [currentTheme, loadTheme]);
 
+  // Whenever the logged-in identity changes (including logging out), fetch
+  // that identity's own saved theme from the server rather than keep
+  // whatever the previous cashier on this terminal had showing.
+  useEffect(() => {
+    const userId = user?.id ?? null;
+    if (lastLoadedFor.current === userId) return;
+    lastLoadedFor.current = userId;
+    if (!token || !userId) return;
+    settingsApi.getTheme()
+      .then((res) => {
+        if (res.theme_id) setCurrentTheme(res.theme_id);
+      })
+      .catch((e) => console.error("Failed to load user theme:", e));
+  }, [token, user?.id]);
+
   const setTheme = (id: string) => {
     setCurrentTheme(id);
     localStorage.setItem("minimalpos-theme", id);
+    if (token) settingsApi.setTheme(id).catch((e) => console.error("Failed to save theme:", e));
   };
 
   return (

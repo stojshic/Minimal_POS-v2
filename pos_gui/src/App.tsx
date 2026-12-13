@@ -6,6 +6,7 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { Layout } from "@/components/Layout";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
+import { HiddenModeProvider } from "@/contexts/HiddenModeContext";
 import Index from "./pages/Index";
 import InvoicePage from "./pages/InvoicePage";
 import ReportsPage from "./pages/ReportsPage";
@@ -18,16 +19,32 @@ import NotFound from "./pages/NotFound";
 import CategoriesPage from "./pages/CategoriesPage";
 import SalesHistoryPage from "./pages/SalesHistoryPage";
 import CustomersPage from "./pages/CustomersPage";
+import SuppliersPage from "./pages/SuppliersPage";
 import TableSetupPage from "./pages/TableSetupPage";
 import RestaurantHome from "./pages/RestaurantHome";
 import TableOrderPage from "./pages/TableOrderPage";
 import { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { settingsApi } from "@/api/settings";
+import { tablesApi } from "@/api/tables";
+import { useFeatures } from "@/hooks/useFeatures";
+import { LicenseFeatures } from "@/api/license";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, staleTime: 30_000 } },
 });
+
+function NoTablesRestaurantHome() {
+  // The Tables add-on isn't licensed - behave as if exactly one table is
+  // always open, with no floor plan to pick from.
+  const { data: table } = useQuery({
+    queryKey: ["default-table"],
+    queryFn: () => tablesApi.getDefault(),
+    staleTime: 60 * 60_000,
+  });
+  if (!table) return null;
+  return <Navigate to={`/restaurant/${table.id}`} replace />;
+}
 
 function Home() {
   const { data: settings } = useQuery({
@@ -35,8 +52,10 @@ function Home() {
     queryFn: () => settingsApi.get(),
     staleTime: 5 * 60_000, // store_type essentially never changes at runtime
   });
+  const { features } = useFeatures();
   // Default to the retail screen while settings are still loading, to avoid a flash of the wrong UI.
-  return settings?.store_type === "restaurant" ? <RestaurantHome /> : <Index />;
+  if (settings?.store_type !== "restaurant") return <Index />;
+  return features.tables ? <RestaurantHome /> : <NoTablesRestaurantHome />;
 }
 
 function ProtectedRoute({ children }: { children: ReactNode }) {
@@ -49,6 +68,13 @@ function AdminRoute({ children }: { children: ReactNode }) {
   const { token, isAdmin } = useAuth();
   if (!token) return <Navigate to="/login" replace />;
   if (!isAdmin) return <Navigate to="/" replace />;
+  return <>{children}</>;
+}
+
+function FeatureRoute({ feature, children }: { feature: keyof LicenseFeatures; children: ReactNode }) {
+  const { features, isLoading } = useFeatures();
+  if (isLoading) return null;
+  if (!features[feature]) return <Navigate to="/" replace />;
   return <>{children}</>;
 }
 
@@ -66,7 +92,7 @@ function AppRoutes() {
               <Routes>
                 <Route path="/" element={<Home />} />
                 <Route path="/restaurant/:tableId" element={<TableOrderPage />} />
-                <Route path="/invoice" element={<InvoicePage />} />
+                <Route path="/invoice" element={<AdminRoute><FeatureRoute feature="quantities"><InvoicePage /></FeatureRoute></AdminRoute>} />
                 <Route path="/reports" element={<ReportsPage />} />
                 <Route path="/inventory" element={<InventoryPage />} />
                 <Route path="/refunds" element={<RefundsPage />} />
@@ -74,8 +100,9 @@ function AppRoutes() {
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route path="/categories" element={<AdminRoute><CategoriesPage /></AdminRoute>} />
                 <Route path="/sales" element={<SalesHistoryPage />} />
-                <Route path="/customers" element={<AdminRoute><CustomersPage /></AdminRoute>} />
-                <Route path="/tables" element={<AdminRoute><TableSetupPage /></AdminRoute>} />
+                <Route path="/customers" element={<AdminRoute><FeatureRoute feature="b2b"><CustomersPage /></FeatureRoute></AdminRoute>} />
+                <Route path="/suppliers" element={<AdminRoute><FeatureRoute feature="quantities"><SuppliersPage /></FeatureRoute></AdminRoute>} />
+                <Route path="/tables" element={<AdminRoute><FeatureRoute feature="tables"><TableSetupPage /></FeatureRoute></AdminRoute>} />
                 <Route path="*" element={<NotFound />} />
               </Routes>
             </Layout>
@@ -91,13 +118,15 @@ const App = () => (
     <TooltipProvider>
       <Toaster />
       <Sonner />
-      <ThemeProvider>
-        <AuthProvider>
+      <AuthProvider>
+        <ThemeProvider>
           <BrowserRouter>
-            <AppRoutes />
+            <HiddenModeProvider>
+              <AppRoutes />
+            </HiddenModeProvider>
           </BrowserRouter>
-        </AuthProvider>
-      </ThemeProvider>
+        </ThemeProvider>
+      </AuthProvider>
     </TooltipProvider>
   </QueryClientProvider>
 );

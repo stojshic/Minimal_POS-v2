@@ -5,32 +5,39 @@ import { UserPlus, Edit2, Trash2, X, Check, Users, Shield } from "lucide-react";
 import { usersApi } from "@/api/users";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
+import { useFeatures } from "@/hooks/useFeatures";
 
 interface UserForm {
   username: string;
   full_name: string;
   role: string;
   password: string;
+  pin: string;
 }
 
-const emptyForm: UserForm = { username: "", full_name: "", role: "cashier", password: "" };
+const emptyForm: UserForm = { username: "", full_name: "", role: "cashier", password: "", pin: "" };
 
 function UserDialog({
-  open, onClose, onSave, editId,
+  open, onClose, onSave, editId, initial,
 }: {
   open: boolean;
   onClose: () => void;
   onSave: (id: number | null, data: any) => Promise<void>;
   editId: number | null;
+  initial: any | null;
 }) {
-  const [form, setForm] = useState<UserForm>(emptyForm);
+  const [form, setForm] = useState<UserForm>(
+    initial
+      ? { username: initial.username, full_name: initial.full_name, role: initial.role, password: "", pin: "" }
+      : emptyForm
+  );
+  const [clearPin, setClearPin] = useState(false);
   const [loading, setLoading] = useState(false);
 
   function set(field: keyof UserForm, value: string) {
     setForm((prev) => ({ ...prev, [field]: value }));
   }
 
-  // Reset form when dialog opens
   if (!open) return null;
 
   async function handleSubmit(e: React.FormEvent) {
@@ -40,6 +47,8 @@ function UserDialog({
       const data: any = { full_name: form.full_name, role: form.role };
       if (!editId) { data.username = form.username; data.password = form.password; }
       else if (form.password) { data.password = form.password; }
+      if (form.pin) data.pin = form.pin;
+      else if (clearPin) data.pin = "";
       await onSave(editId, data);
       onClose();
     } finally {
@@ -99,6 +108,32 @@ function UserDialog({
                 className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors" />
             </div>
 
+            {form.role !== "admin" && (
+              <div>
+                <label className="text-xs text-muted-foreground mb-1 block">
+                  ПИН за брзу пријаву (опционо, 1-8 цифара)
+                  {editId && initial?.has_pin && !form.pin && !clearPin && (
+                    <span className="text-success"> · постављен</span>
+                  )}
+                </label>
+                <input
+                  type="password" inputMode="numeric" pattern="[0-9]*"
+                  value={form.pin}
+                  onChange={(e) => { set("pin", e.target.value.replace(/\D/g, "").slice(0, 8)); setClearPin(false); }}
+                  placeholder={editId ? "Оставити празно = без измене" : "нпр. 1234"}
+                  className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono"
+                />
+                {editId && initial?.has_pin && (
+                  <label className="flex items-center gap-2 mt-1.5 text-xs text-muted-foreground cursor-pointer">
+                    <input type="checkbox" checked={clearPin}
+                      onChange={(e) => { setClearPin(e.target.checked); if (e.target.checked) set("pin", ""); }}
+                      className="h-3.5 w-3.5 rounded border-border accent-destructive" />
+                    Уклони ПИН
+                  </label>
+                )}
+              </div>
+            )}
+
             <div className="flex gap-3 pt-2">
               <button type="button" onClick={onClose}
                 className="flex-1 rounded-lg border border-border py-2.5 text-sm font-medium text-muted-foreground hover:bg-muted transition-colors touch-target">
@@ -119,6 +154,7 @@ function UserDialog({
 const UsersPage = () => {
   const { toast } = useToast();
   const { user: me } = useAuth();
+  const { features } = useFeatures();
   const qc = useQueryClient();
   const [editId, setEditId] = useState<number | null | undefined>(undefined);
 
@@ -126,6 +162,9 @@ const UsersPage = () => {
     queryKey: ["users"],
     queryFn: () => usersApi.list(),
   });
+
+  const nonAdminCount = users.filter((u: any) => u.role !== "admin").length;
+  const canAddCashier = features.multi_cashier || nonAdminCount === 0;
 
   const createMutation = useMutation({
     mutationFn: (d: any) => usersApi.create(d),
@@ -157,14 +196,18 @@ const UsersPage = () => {
   }
 
   return (
-    <div className="flex flex-col h-[calc(100vh-48px)] overflow-hidden p-4 lg:p-6 gap-4">
+    <div className="flex flex-col h-[calc(100vh-var(--topbar-h,48px))] overflow-hidden p-4 lg:p-6 gap-4">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold text-foreground font-display">Корисници</h1>
-          <p className="text-sm text-muted-foreground">Управљање налозима</p>
+          <p className="text-sm text-muted-foreground">
+            Управљање налозима
+            {!canAddCashier && " · Додатни касири захтевају \"Мулти-касир\" додатак"}
+          </p>
         </div>
         <button
           onClick={() => setEditId(null)}
+          title={!canAddCashier ? "Можете додати још само администраторски налог без \"Мулти-касир\" додатка" : undefined}
           className="flex items-center gap-2 rounded-lg gradient-primary px-4 py-2.5 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all touch-target glow-primary"
         >
           <UserPlus className="h-4 w-4" />
@@ -208,6 +251,11 @@ const UsersPage = () => {
                 <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${u.is_active !== false ? "bg-success/20 text-success" : "bg-muted text-muted-foreground"}`}>
                   {u.is_active !== false ? "Активан" : "Неактиван"}
                 </span>
+                {u.has_pin && (
+                  <span className="rounded-full bg-amber-500/15 text-amber-500 px-2.5 py-1 text-xs font-medium">
+                    ПИН
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-1 shrink-0">
                 <button onClick={() => setEditId(u.id)}
@@ -225,10 +273,12 @@ const UsersPage = () => {
       </div>
 
       <UserDialog
+        key={editId === undefined ? "closed" : editId ?? "new"}
         open={editId !== undefined}
         onClose={() => setEditId(undefined)}
         onSave={handleSave}
         editId={editId ?? null}
+        initial={editId ? users.find((u: any) => u.id === editId) ?? null : null}
       />
     </div>
   );

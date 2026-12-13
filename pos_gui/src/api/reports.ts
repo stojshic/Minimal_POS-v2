@@ -17,4 +17,50 @@ export const reportsApi = {
     api
       .get("/reports/cash-reconciliation", { params: { date, actual_cash } })
       .then((r) => r.data),
+
+  internal: (start: string, end: string): Promise<InternalReport> =>
+    api.get("/reports/internal", { params: { start, end } }).then((r) => r.data),
+
+  period: (start: string, end: string) =>
+    api.get("/reports/period", { params: { start, end } }).then((r) => r.data),
+
+  wireTransferSummary: (start: string, end: string): Promise<WireTransferSummary> =>
+    api.get("/reports/wire-transfers", { params: { start, end } }).then((r) => r.data),
+
+  cashierSummary: (start: string, end: string): Promise<CashierSummaryRow[]> =>
+    api.get("/reports/cashiers", { params: { start, end } }).then((r) => r.data),
 };
+
+export interface WireTransferSummary {
+  count: number;
+  total: number;
+  paid_total: number;
+  unpaid_total: number;
+  unpaid_count: number;
+}
+
+export interface CashierSummaryRow {
+  cashier_id: number | null;
+  full_name: string;
+  transaction_count: number;
+  total_revenue: number;
+}
+
+export interface InternalReportItem {
+  item: string;
+  quantity: number;
+  total: number;
+}
+
+export interface InternalReportSponsor {
+  sponsor_id: number | null;
+  name: string;
+  total_value: number;
+  items: InternalReportItem[];
+}
+
+export interface InternalReport {
+  non_fiscal: { count: number; total_amount: number; items: InternalReportItem[] };
+  sponsors: InternalReportSponsor[];
+  grand_total_value: number;
+}

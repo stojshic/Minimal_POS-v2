@@ -31,6 +31,10 @@ CREATE TABLE IF NOT EXISTS licenses (
   type        TEXT        NOT NULL DEFAULT 'monthly' CHECK (type IN ('monthly','yearly')),
   expires_at  TIMESTAMPTZ,
   active      BOOLEAN     NOT NULL DEFAULT TRUE,
+  -- Paid add-ons for this store, on top of the base POS. Keys the app looks
+  -- at: quantities, tables, multi_cashier, b2b. Missing/false = not included
+  -- (an existing license with no features set defaults to the base tier).
+  features    JSONB       NOT NULL DEFAULT '{}'::jsonb,
   notes       TEXT,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -71,14 +75,14 @@ CREATE POLICY "admin_checks"    ON license_checks FOR ALL TO authenticated USING
 -- ── RPC: check_license ────────────────────────────────────────────────────────
 -- Called by LicenseService at most once per calendar day. Validates the PIB
 -- and logs the check-in as a side effect, in one round trip.
--- Returns { valid:true, type, expires_at, customer } or { valid:false, reason }
+-- Returns { valid:true, type, expires_at, customer, features } or { valid:false, reason }
 CREATE OR REPLACE FUNCTION check_license(pib_in TEXT, app_ver TEXT DEFAULT NULL)
 RETURNS JSON LANGUAGE plpgsql SECURITY DEFINER AS $$
 DECLARE
   lic RECORD;
   result JSON;
 BEGIN
-  SELECT l.type, l.expires_at, l.active,
+  SELECT l.type, l.expires_at, l.active, l.features,
          c.name AS customer_name, c.company AS customer_company
   INTO   lic
   FROM   licenses l
@@ -103,7 +107,8 @@ BEGIN
     'valid',      true,
     'type',       lic.type,
     'expires_at', lic.expires_at,
-    'customer',   COALESCE(lic.customer_company, lic.customer_name)
+    'customer',   COALESCE(lic.customer_company, lic.customer_name),
+    'features',   COALESCE(lic.features, '{}'::jsonb)
   );
 END;
 $$;

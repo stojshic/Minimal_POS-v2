@@ -1,11 +1,12 @@
-import { ReactNode } from "react";
-import { useLocation, Link } from "react-router-dom";
+import { ReactNode, useEffect, useLayoutEffect, useRef } from "react";
+import { useLocation, useNavigate, Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Monitor, FileText, BarChart3, Palette, Package, RefreshCw, Users, Settings, LogOut, Tag, History, UserCheck, AlertTriangle, LayoutGrid } from "lucide-react";
+import { Monitor, FileText, BarChart3, Palette, Package, RefreshCw, Users, Settings, LogOut, Tag, History, UserCheck, AlertTriangle, LayoutGrid, Truck, Repeat } from "lucide-react";
 import { motion } from "framer-motion";
 import { useTheme } from "@/components/ThemeProvider";
 import { useAuth } from "@/contexts/AuthContext";
-import { licenseApi } from "@/api/license";
+import { licenseApi, LicenseFeatures } from "@/api/license";
+import { useFeatures } from "@/hooks/useFeatures";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -43,6 +44,13 @@ function ThemeSwitcher() {
 
 function UserMenu() {
   const { user, logout, isAdmin } = useAuth();
+  const { features } = useFeatures();
+  const navigate = useNavigate();
+
+  async function switchUser() {
+    await logout();
+    navigate("/login", { replace: true });
+  }
 
   return (
     <DropdownMenu>
@@ -74,6 +82,11 @@ function UserMenu() {
             </Link>
           </DropdownMenuItem>
         )}
+        {features.multi_cashier && (
+          <DropdownMenuItem onClick={switchUser}>
+            <Repeat className="h-4 w-4 mr-2" /> Промени корисника
+          </DropdownMenuItem>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => logout()} className="text-destructive focus:text-destructive">
           <LogOut className="h-4 w-4 mr-2" /> Одјава
@@ -85,17 +98,18 @@ function UserMenu() {
 
 const mainNav = [
   { path: "/", label: "Каса", icon: Monitor },
-  { path: "/invoice", label: "Пријем", icon: FileText },
   { path: "/inventory", label: "Залихе", icon: Package },
   { path: "/sales", label: "Историја", icon: History },
   { path: "/refunds", label: "Повраћај", icon: RefreshCw },
   { path: "/reports", label: "Извештаји", icon: BarChart3 },
 ];
 
-const adminNav = [
-  { path: "/customers", label: "Купци", icon: UserCheck },
+const adminNav: { path: string; label: string; icon: any; feature?: keyof LicenseFeatures }[] = [
+  { path: "/invoice", label: "Пријем", icon: FileText, feature: "quantities" },
+  { path: "/customers", label: "Купци", icon: UserCheck, feature: "b2b" },
+  { path: "/suppliers", label: "Добављачи", icon: Truck, feature: "quantities" },
   { path: "/categories", label: "Категорије", icon: Tag },
-  { path: "/tables", label: "Столови", icon: LayoutGrid },
+  { path: "/tables", label: "Столови", icon: LayoutGrid, feature: "tables" },
 ];
 
 function LicenseBanner() {
@@ -109,7 +123,7 @@ function LicenseBanner() {
 
   return (
     <div
-      className={`flex items-center gap-2 px-4 py-1.5 text-xs font-medium shrink-0 ${
+      className={`flex items-center justify-center gap-2 px-4 py-1.5 text-xs font-medium shrink-0 ${
         data.fiscal_mode
           ? "bg-amber-500/15 text-amber-700 dark:text-amber-400"
           : "bg-destructive/15 text-destructive"
@@ -123,14 +137,61 @@ function LicenseBanner() {
 
 export function Layout({ children }: { children: ReactNode }) {
   const location = useLocation();
-  const { isAdmin } = useAuth();
+  const navigate = useNavigate();
+  const { isAdmin, logout } = useAuth();
+  const { features } = useFeatures();
+  const topbarRef = useRef<HTMLDivElement>(null);
+  const lastEscapeAtHome = useRef<number | null>(null);
 
+  // Global shortcut: Escape jumps back to the main screen (floor plan in
+  // restaurant mode, the sales screen in shop mode) from anywhere in the app.
+  // A second Escape within DOUBLE_ESCAPE_MS of the first, while already on
+  // that screen, logs out - a quick double-Escape is the fast way to end a
+  // shift, but a single stray press must never log anyone out.
+  useEffect(() => {
+    const DOUBLE_ESCAPE_MS = 600;
+    const handler = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      if (location.pathname !== "/") {
+        lastEscapeAtHome.current = null;
+        navigate("/");
+        return;
+      }
+      const now = Date.now();
+      if (lastEscapeAtHome.current && now - lastEscapeAtHome.current <= DOUBLE_ESCAPE_MS) {
+        lastEscapeAtHome.current = null;
+        logout().then(() => navigate("/login", { replace: true }));
+      } else {
+        lastEscapeAtHome.current = now;
+      }
+    };
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [location.pathname, navigate, logout]);
+
+  // Pages size their content against a hardcoded header height - when the
+  // license banner shows (or anything else ever adds to this area), measure
+  // the real height instead of letting that pushed-down content get cut off.
+  // Set on the document root, not this element, so it reaches the <main>
+  // content sibling too (a CSS variable only cascades to descendants).
+  useLayoutEffect(() => {
+    const el = topbarRef.current;
+    if (!el) return;
+    const update = () => document.documentElement.style.setProperty("--topbar-h", `${el.offsetHeight}px`);
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const visibleAdminNav = isAdmin ? adminNav.filter((item) => !item.feature || features[item.feature]) : [];
   const navItems = isAdmin
-    ? [...mainNav, ...adminNav, { path: "/users", label: "Корисници", icon: Users }, { path: "/settings", label: "Подешавања", icon: Settings }]
+    ? [...mainNav, ...visibleAdminNav, { path: "/users", label: "Корисници", icon: Users }, { path: "/settings", label: "Подешавања", icon: Settings }]
     : mainNav;
 
   return (
     <div className="flex flex-col h-screen bg-background">
+      <div ref={topbarRef} className="shrink-0">
       {/* Top bar */}
       <header className="h-12 border-b border-border bg-card flex items-center justify-between px-4 shrink-0">
         <div className="flex items-center gap-3">
@@ -144,7 +205,7 @@ export function Layout({ children }: { children: ReactNode }) {
           </Link>
           <div className="h-5 w-px bg-border mx-1 hidden sm:block" />
           <nav className="hidden sm:flex items-center gap-1">
-            {[...mainNav, ...(isAdmin ? adminNav : [])].map((item) => {
+            {[...mainNav, ...visibleAdminNav].map((item) => {
               const isActive = location.pathname === item.path;
               return (
                 <Link
@@ -185,6 +246,7 @@ export function Layout({ children }: { children: ReactNode }) {
       </header>
 
       <LicenseBanner />
+      </div>
 
       {/* Content */}
       <main className="flex-1 overflow-hidden">{children}</main>

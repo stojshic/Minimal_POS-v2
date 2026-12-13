@@ -8,8 +8,10 @@ Port 8000 is reserved for the Waiter API (api_server.py).
 
 import json
 import os
+import re
+import app_paths
 from datetime import datetime, timedelta
-from typing import Optional, List
+from typing import Optional, List, Literal
 
 from fastapi import FastAPI, HTTPException, Depends, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -19,7 +21,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from jose import JWTError, jwt
 
-from config import API_CONFIG, POS_API_CONFIG, STORE_CONFIG, CONFIG, LICENSE_CONFIG
+from config import API_CONFIG, POS_API_CONFIG, STORE_CONFIG, CONFIG, LICENSE_CONFIG, PRINTER_CONFIG
 from pos_db_layer import (
     Database,
     UserRepository,
@@ -30,6 +32,7 @@ from pos_db_layer import (
     InvoiceRepository,
     RefundRepository,
     CustomerRepository,
+    SupplierRepository,
     StockAdjustmentRepository,
     SettingsRepository,
     TableRepository,
@@ -48,7 +51,9 @@ from pos_business_logic import (
     PaymentInfo,
     LicenseService,
     TableService,
+    TablePrintService,
 )
+from thermal_printer import KitchenBarPrinter
 
 # ============================================================
 # App Setup
@@ -96,12 +101,14 @@ def get_services() -> dict:
         invoice_repo  = InvoiceRepository(db)
         refund_repo   = RefundRepository(db)
         customer_repo = CustomerRepository(db)
+        supplier_repo = SupplierRepository(db)
         adj_repo      = StockAdjustmentRepository(db)
         settings_repo = SettingsRepository(db)
         user_repo     = UserRepository(db)
         table_repo    = TableRepository(db)
         session_repo  = TableSessionRepository(db)
         order_repo    = TableOrderRepository(db)
+        printer       = KitchenBarPrinter(PRINTER_CONFIG)
 
         license_service = LicenseService(
             settings_repo,
@@ -111,16 +118,19 @@ def get_services() -> dict:
             warning_days=LICENSE_CONFIG["warning_days"],
         )
 
+        pos_service = POSService(
+            inventory_repo=inv_repo,
+            sales_repo=sales_repo,
+            invoice_repo=invoice_repo,
+            customer_repo=customer_repo,
+            unified_sales_repo=unified_repo,
+            settings_repo=settings_repo,
+            license_service=license_service,
+        )
+        table_service = TableService(table_repo, session_repo, order_repo, inv_repo, settings_repo)
+
         _services = {
-            "pos": POSService(
-                inventory_repo=inv_repo,
-                sales_repo=sales_repo,
-                invoice_repo=invoice_repo,
-                customer_repo=customer_repo,
-                unified_sales_repo=unified_repo,
-                settings_repo=settings_repo,
-                license_service=license_service,
-            ),
+            "pos": pos_service,
             "license": license_service,
             "report": DailyReportService(
                 sales_repo=sales_repo,
@@ -134,8 +144,9 @@ def get_services() -> dict:
             ),
             "user":          UserService(user_repo),
             "category":      CategoryService(category_repo, inv_repo),
-            "table":         TableService(table_repo, session_repo, order_repo, inv_repo, settings_repo),
+            "table":         table_service,
             "table_sessions": session_repo,
+            "table_print":   TablePrintService(table_repo, session_repo, order_repo, table_service, printer, pos_service),
             "refund":        RefundService(sales_repo, inv_repo, refund_repo, unified_repo),
             "inventory":     inv_repo,
             "unified_sales": unified_repo,
@@ -144,6 +155,7 @@ def get_services() -> dict:
             "user_repo":     user_repo,
             "settings":      settings_repo,
             "customer":      customer_repo,
+            "supplier":      supplier_repo,
             "adj_repo":      adj_repo,
             "stock_adjust":  StockAdjustmentService(inv_repo, adj_repo),
         }
@@ -185,6 +197,18 @@ def require_admin(token_data: dict = Depends(verify_token)) -> dict:
     return token_data
 
 
+def require_feature(name: str):
+    """Dependency factory: 403s unless this paid add-on is active for the
+    store's license. Used in addition to (never instead of) role checks -
+    an admin-only route still needs its own require_admin too."""
+    def _check(token_data: dict = Depends(verify_token)) -> dict:
+        svc = get_services()
+        if not svc["license"].has_feature(name):
+            raise HTTPException(status_code=403, detail=f"Dodatak \"{name}\" nije aktivan za ovu licencu")
+        return token_data
+    return _check
+
+
 # ============================================================
 # Pydantic Models
 # ============================================================
@@ -206,6 +230,8 @@ class PaymentRequest(BaseModel):
     amount_tendered: float = 0.0
     change_given: float = 0.0
     customer_id: Optional[int] = None
+    buyer_pib: Optional[str] = None
+    sponsor_buyer_id: Optional[int] = None
 
 
 class SaleRequest(BaseModel):
@@ -237,12 +263,14 @@ class CategoryCreate(BaseModel):
     name: str
     display_order: int = 0
     icon: str = ""
+    menu_group: Optional[Literal["food", "drink"]] = None
 
 
 class CategoryUpdate(BaseModel):
     name: str
     display_order: int = 0
     icon: str = ""
+    menu_group: Optional[Literal["food", "drink"]] = None
 
 
 class RefundRequest(BaseModel):
@@ -259,6 +287,7 @@ class InvoiceItemModel(BaseModel):
     price: float
     quantity: float
     barcode: Optional[str] = None
+    vat_rate: float = 0.20
 
 
 class CreateInvoice(BaseModel):
@@ -272,6 +301,7 @@ class CreateUser(BaseModel):
     password: str
     full_name: str
     role: str = "cashier"
+    pin: Optional[str] = None
 
 
 class UpdateUser(BaseModel):
@@ -279,6 +309,22 @@ class UpdateUser(BaseModel):
     role: Optional[str] = None
     password: Optional[str] = None
     is_active: Optional[bool] = None
+    pin: Optional[str] = None
+
+
+class PinLoginRequest(BaseModel):
+    user_id: int
+    pin: str
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
+
+
+class ChangePinRequest(BaseModel):
+    current_password: str
+    pin: str  # "" clears the PIN
 
 
 class StoreSettingsUpdate(BaseModel):
@@ -293,6 +339,24 @@ class ThemePreference(BaseModel):
     theme_id: str
 
 
+class PosPreferences(BaseModel):
+    receipt_close_ms: int = 3000
+    top_sellers_limit: int = 30
+    quick_amounts: List[int] = [500, 1000, 2000, 5000]
+
+
+class PaymentTypeEditPermission(BaseModel):
+    value: Literal["admin", "everyone"]
+
+
+class ReopenedOrderEditPermission(BaseModel):
+    value: Literal["allowed", "disallowed"]
+
+
+class PaymentTypeUpdate(BaseModel):
+    payment_type: Literal["cash", "card"]
+
+
 class CustomerCreate(BaseModel):
     name: str
     company_name: str = ""
@@ -305,6 +369,8 @@ class CustomerCreate(BaseModel):
     email: str = ""
     is_company: bool = False
     notes: str = ""
+    is_budget_user: bool = False
+    is_loyalty_buyer: bool = False
 
 
 class CustomerUpdate(BaseModel):
@@ -318,6 +384,20 @@ class CustomerUpdate(BaseModel):
     phone: str = ""
     email: str = ""
     is_company: bool = False
+    notes: str = ""
+    is_budget_user: bool = False
+    is_loyalty_buyer: bool = False
+
+
+class SupplierCreate(BaseModel):
+    name: str
+    phone: str = ""
+    notes: str = ""
+
+
+class SupplierUpdate(BaseModel):
+    name: str
+    phone: str = ""
     notes: str = ""
 
 
@@ -367,12 +447,7 @@ def health():
 # Auth
 # ============================================================
 
-@app.post("/api/auth/login")
-def login(req: LoginRequest):
-    svc = get_services()
-    success, user, message = svc["user"].login(req.username, req.password)
-    if not success:
-        return {"success": False, "message": message}
+def _auth_success_response(user: dict, message: str) -> dict:
     token = _create_token({
         "user_id":  user["id"],
         "username": user["username"],
@@ -391,10 +466,70 @@ def login(req: LoginRequest):
     }
 
 
+@app.post("/api/auth/login")
+def login(req: LoginRequest):
+    svc = get_services()
+    success, user, message = svc["user"].login(req.username, req.password)
+    if not success:
+        return {"success": False, "message": message}
+    return _auth_success_response(user, message)
+
+
+@app.get("/api/auth/pin-users")
+def list_pin_login_candidates():
+    """Public (pre-login) - active, non-admin accounts with a PIN set, for
+    the fast-switch tile screen. Only id/full_name, never password/PIN hashes.
+    Empty (not just hidden client-side) without the Multi-cashier add-on -
+    the login page's existing "no PIN users -> show password form" fallback
+    then takes care of the rest."""
+    svc = get_services()
+    if not svc["license"].has_feature("multi_cashier"):
+        return []
+    return svc["user_repo"].get_pin_login_candidates()
+
+
+@app.post("/api/auth/pin-login")
+def pin_login(req: PinLoginRequest):
+    svc = get_services()
+    if not svc["license"].has_feature("multi_cashier"):
+        return {"success": False, "message": "PIN prijava nije dostupna"}
+    success, user, message = svc["user"].login_with_pin(req.user_id, req.pin)
+    if not success:
+        return {"success": False, "message": message}
+    return _auth_success_response(user, message)
+
+
 @app.post("/api/auth/logout")
 def logout(token_data: dict = Depends(verify_token)):
     # Stateless JWT – client discards the token
     return {"success": True, "message": "Logged out"}
+
+
+@app.put("/api/auth/change-password")
+def change_own_password(req: ChangePasswordRequest, token_data: dict = Depends(verify_token)):
+    """Self-service password change - any role, requires the current password."""
+    svc = get_services()
+    success, message = svc["user"].change_own_password(
+        token_data.get("user_id"), token_data.get("username"), req.current_password, req.new_password
+    )
+    if not success:
+        raise HTTPException(status_code=400, detail=message)
+    return {"success": True, "message": message}
+
+
+@app.put("/api/auth/change-pin")
+def change_own_pin(req: ChangePinRequest, token_data: dict = Depends(verify_token)):
+    """Self-service PIN set/change/clear - any non-admin role, requires the current password."""
+    if req.pin:
+        _validate_pin(req.pin, token_data.get("role"))
+    svc = get_services()
+    success, message = svc["user"].change_own_pin(
+        token_data.get("user_id"), token_data.get("username"), token_data.get("role"),
+        req.current_password, req.pin
+    )
+    if not success:
+        raise HTTPException(status_code=400, detail=message)
+    return {"success": True, "message": message}
 
 
 @app.get("/api/auth/me")
@@ -406,18 +541,33 @@ def get_me(token_data: dict = Depends(verify_token)):
     }
 
 
-@app.get("/api/license/status")
-def get_license_status(token_data: dict = Depends(verify_token)):
-    """Cached subscription status (refreshed at most once/day) and an
-    expiry-reminder message, for the GUI to show as a banner."""
-    svc = get_services()
-    license_service: LicenseService = svc["license"]
+def _license_status_response(license_service: LicenseService) -> dict:
     status = license_service.get_status()
     return {
         "fiscal_mode": license_service.is_fiscal_mode(),
         "warning": license_service.get_expiry_warning(),
         "expires_at": status.get("expires_at"),
+        "features": license_service.get_features(),
     }
+
+
+@app.get("/api/license/status")
+def get_license_status(token_data: dict = Depends(verify_token)):
+    """Cached subscription status (refreshed at most once/day) and an
+    expiry-reminder message, for the GUI to show as a banner."""
+    svc = get_services()
+    return _license_status_response(svc["license"])
+
+
+@app.post("/api/license/recheck")
+def recheck_license(token_data: dict = Depends(require_admin)):
+    """Re-check with the licensing server right now, bypassing the once-a-
+    day cache - so a store that just paid (or just had an add-on changed)
+    doesn't have to wait up to a day for it to take effect."""
+    svc = get_services()
+    license_service: LicenseService = svc["license"]
+    license_service.force_refresh()
+    return _license_status_response(license_service)
 
 
 # ============================================================
@@ -427,7 +577,10 @@ def get_license_status(token_data: dict = Depends(verify_token)):
 @app.get("/api/inventory/top-sellers-items")
 def top_sellers_items(
     days: int = Query(30, ge=1, le=365),
-    limit: int = Query(30, ge=1, le=100),
+    limit: int = Query(30, ge=1, le=300),
+    category_ids: Optional[str] = Query(
+        None, description="Comma-separated category ids to restrict results to (e.g. restaurant food/drink categories)"
+    ),
     token_data: dict = Depends(verify_token),
 ):
     """Return top-selling inventory items with pinned items first."""
@@ -437,8 +590,18 @@ def top_sellers_items(
 
     start_date = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
 
-    # Load pinned IDs
-    pinned_json = settings_repo.get("top_sellers_pinned", "[]")
+    cat_ids: List[int] = []
+    if category_ids:
+        try:
+            cat_ids = [int(x) for x in category_ids.split(",") if x.strip()]
+        except ValueError:
+            cat_ids = []
+    cat_filter_sql = ""
+    if cat_ids:
+        cat_filter_sql = f" AND i.category_id IN ({','.join('?' * len(cat_ids))})"
+
+    # Load this cashier's own pinned IDs - pins are per-cashier, not shared.
+    pinned_json = settings_repo.get(f"top_sellers_pinned_{token_data.get('user_id')}", "[]")
     try:
         pinned_ids: List[int] = json.loads(pinned_json)
     except (json.JSONDecodeError, TypeError):
@@ -448,7 +611,7 @@ def top_sellers_items(
     with db.get_connection() as conn:
         cursor = conn.cursor()
         cursor.execute(
-            """
+            f"""
             SELECT si.item_id,
                    i.item, i.price, i.quantity, i.barcode,
                    i.category_id, i.vat_rate, i.item_type,
@@ -461,18 +624,21 @@ def top_sellers_items(
             LEFT JOIN sales s ON si.sale_id = s.id
             WHERE COALESCE(s.created_at, si.time) >= ?
               AND si.item_id IS NOT NULL
+              {cat_filter_sql}
             GROUP BY si.item_id
             ORDER BY qty_sold DESC
             LIMIT ?
             """,
-            (start_date, limit),
+            (start_date, *cat_ids, limit),
         )
         top_rows = [dict(row) for row in cursor.fetchall()]
 
     top_by_id = {row["item_id"]: row for row in top_rows}
     top_ids_set = set(top_by_id)
 
-    # Fetch pinned items that didn't appear in top sellers
+    # Fetch pinned items that didn't appear in top sellers (still respecting
+    # the category filter - a shop item pinned elsewhere must never leak
+    # into a restaurant-only view, and vice versa)
     pinned_missing = [pid for pid in pinned_ids if pid not in top_ids_set]
     if pinned_missing:
         with db.get_connection() as conn:
@@ -489,8 +655,9 @@ def top_sellers_items(
                 FROM inventory i
                 LEFT JOIN categories c ON i.category_id = c.id
                 WHERE i.id IN ({placeholders})
+                {cat_filter_sql}
                 """,
-                pinned_missing,
+                (*pinned_missing, *cat_ids),
             )
             for row in cursor.fetchall():
                 r = dict(row)
@@ -498,13 +665,15 @@ def top_sellers_items(
 
     pinned_ids_set = set(pinned_ids)
 
-    # Build result: pinned items first (preserving pin order), then unpinned top sellers
+    # Build result: pinned items first (most-sold among pinned first), then unpinned top sellers
+    pinned_rows = [top_by_id[pid] for pid in pinned_ids if pid in top_by_id]
+    pinned_rows.sort(key=lambda r: r.get("qty_sold", 0), reverse=True)
+
     result = []
-    for pid in pinned_ids:
-        if pid in top_by_id:
-            item = top_by_id[pid].copy()
-            item["is_pinned"] = True
-            result.append(item)
+    for row in pinned_rows:
+        item = row.copy()
+        item["is_pinned"] = True
+        result.append(item)
     for row in top_rows:
         if row["item_id"] not in pinned_ids_set:
             item = row.copy()
@@ -517,7 +686,7 @@ def top_sellers_items(
 @app.get("/api/settings/top-sellers-pinned")
 def get_top_sellers_pinned(token_data: dict = Depends(verify_token)):
     svc = get_services()
-    pinned_json = svc["settings"].get("top_sellers_pinned", "[]")
+    pinned_json = svc["settings"].get(f"top_sellers_pinned_{token_data.get('user_id')}", "[]")
     try:
         pinned_ids = json.loads(pinned_json)
     except (json.JSONDecodeError, TypeError):
@@ -531,7 +700,7 @@ def set_top_sellers_pinned(
     token_data: dict = Depends(verify_token),
 ):
     svc = get_services()
-    svc["settings"].set("top_sellers_pinned", json.dumps(body.item_ids))
+    svc["settings"].set(f"top_sellers_pinned_{token_data.get('user_id')}", json.dumps(body.item_ids))
     return {"pinned_ids": body.item_ids}
 
 
@@ -553,6 +722,21 @@ def search_inventory(
     return svc["inventory"].search(q)
 
 
+@app.get("/api/inventory/by-barcode")
+def get_inventory_by_barcode(
+    code: str = Query(...),
+    token_data: dict = Depends(verify_token),
+):
+    """Exact barcode lookup (name search only matches the item name, not the
+    barcode) - used to auto-add a scanned/typed barcode without the normal
+    name-search picker."""
+    svc = get_services()
+    item = svc["inventory"].get_by_barcode(code)
+    if not item:
+        raise HTTPException(status_code=404, detail="Артикал није пронађен")
+    return item
+
+
 @app.get("/api/inventory/categories")
 def list_categories(token_data: dict = Depends(verify_token)):
     svc = get_services()
@@ -566,7 +750,7 @@ def create_category(
 ):
     svc = get_services()
     success, message, cat_id = svc["category"].create_category(
-        body.name, body.display_order, body.icon
+        body.name, body.display_order, body.icon, body.menu_group
     )
     if not success:
         raise HTTPException(status_code=400, detail=message)
@@ -581,7 +765,7 @@ def update_category(
 ):
     svc = get_services()
     success, message = svc["category"].update_category(
-        cat_id, body.name, body.display_order, body.icon
+        cat_id, body.name, body.display_order, body.icon, body.menu_group
     )
     if not success:
         raise HTTPException(status_code=400, detail=message)
@@ -627,10 +811,15 @@ def add_inventory_item(
     token_data: dict = Depends(verify_token),
 ):
     svc = get_services()
+    # Only admins may set an item's stock quantity, and only when the
+    # Quantities add-on is licensed - otherwise an item always starts at 0
+    # regardless of what's submitted.
+    can_set_quantity = token_data.get("role") == "admin" and svc["license"].has_feature("quantities")
+    quantity = body.quantity if can_set_quantity else 0
     item_id = svc["inventory"].add(
         item=body.name,
         price=body.price,
-        quantity=body.quantity,
+        quantity=quantity,
         barcode=body.barcode,
         vat_rate=body.vat_rate,
         item_type=body.item_type,
@@ -643,18 +832,23 @@ def add_inventory_item(
 def update_inventory_item(
     item_id: int,
     body: UpdateInventoryItem,
-    token_data: dict = Depends(verify_token),
+    token_data: dict = Depends(require_admin),
 ):
+    """Editing an existing item (including its quantity) is admin-only -
+    cashiers may only view items and create new ones (with quantity forced
+    to 0, see add_inventory_item). Quantity also requires the Quantities
+    add-on to be licensed, regardless of role - other fields still apply."""
     svc = get_services()
     existing = svc["inventory"].get_by_id(item_id)
     if not existing:
         raise HTTPException(status_code=404, detail="Item not found")
+    can_set_quantity = svc["license"].has_feature("quantities")
     svc["inventory"].update_item(
         item_id=item_id,
         name=body.name         if body.name         is not None else existing["item"],
         barcode=body.barcode   if body.barcode       is not None else existing.get("barcode"),
         price=body.price       if body.price         is not None else existing["price"],
-        quantity=body.quantity if body.quantity       is not None else existing["quantity"],
+        quantity=body.quantity if (can_set_quantity and body.quantity is not None) else existing["quantity"],
         vat_rate=body.vat_rate if body.vat_rate       is not None else existing.get("vat_rate", 0.20),
         item_type=body.item_type if body.item_type    is not None else existing.get("item_type", "other"),
         category_id=body.category_id if body.category_id is not None else existing.get("category_id", 1),
@@ -665,7 +859,7 @@ def update_inventory_item(
 @app.delete("/api/inventory/{item_id}", status_code=204)
 def delete_inventory_item(
     item_id: int,
-    token_data: dict = Depends(verify_token),
+    token_data: dict = Depends(require_admin),
 ):
     svc = get_services()
     if not svc["inventory"].get_by_id(item_id):
@@ -677,7 +871,8 @@ def delete_inventory_item(
 def adjust_stock(
     item_id: int,
     body: StockAdjustRequest,
-    token_data: dict = Depends(verify_token),
+    token_data: dict = Depends(require_admin),
+    _feat: dict = Depends(require_feature("quantities")),
 ):
     svc = get_services()
     item = svc["inventory"].get_by_id(item_id)
@@ -703,10 +898,16 @@ def adjust_stock(
 @app.get("/api/sales/recent")
 def recent_sales(
     limit: int = Query(50, ge=1, le=500),
+    include_non_fiscal: bool = Query(False, description="Also show non-fiscal/loyalty sales - admin-only reveal"),
+    buyer_id: Optional[int] = Query(None),
+    buyer_q: str = Query(""),
     token_data: dict = Depends(verify_token),
 ):
     svc = get_services()
-    return svc["unified_sales"].get_recent_sales(limit)
+    # Only admins can actually reveal non-fiscal/loyalty sales, regardless of
+    # what the client requests - same boundary as the Reports internal reveal.
+    reveal = include_non_fiscal and token_data.get("role") == "admin"
+    return svc["unified_sales"].get_recent_sales(limit, include_non_fiscal=reveal, buyer_id=buyer_id, buyer_q=buyer_q)
 
 
 @app.post("/api/sales", status_code=201)
@@ -715,6 +916,8 @@ def process_sale(
     token_data: dict = Depends(verify_token),
 ):
     svc = get_services()
+    if req.payment.customer_id is not None and not svc["customer"].get_by_id(req.payment.customer_id):
+        raise HTTPException(status_code=400, detail="Купац не постоји")
     payment = PaymentInfo(
         payment_type=req.payment.payment_type,
         cash_amount=req.payment.cash_amount,
@@ -722,6 +925,9 @@ def process_sale(
         amount_tendered=req.payment.amount_tendered,
         change_given=req.payment.change_given,
         customer_id=req.payment.customer_id,
+        buyer_pib=req.payment.buyer_pib,
+        sponsor_buyer_id=req.payment.sponsor_buyer_id,
+        cashier_id=token_data.get("user_id"),
     )
     items = [{"id": i.id, "quantity": i.quantity} for i in req.items]
     result = svc["pos"].sell_items(
@@ -744,6 +950,55 @@ def get_sale(sale_id: int, token_data: dict = Depends(verify_token)):
     if not sale:
         raise HTTPException(status_code=404, detail="Sale not found")
     return sale
+
+
+@app.post("/api/sales/{sale_id}/mark-paid")
+def mark_sale_paid(sale_id: int, token_data: dict = Depends(verify_token)):
+    """Confirm a wire-transfer sale's bank transfer has arrived."""
+    svc = get_services()
+    sale = svc["unified_sales"].get_sale_with_items(sale_id)
+    if not sale:
+        raise HTTPException(status_code=404, detail="Sale not found")
+    svc["unified_sales"].mark_paid(sale_id)
+    return {"success": True}
+
+
+@app.post("/api/sales/{sale_id}/mark-unpaid")
+def mark_sale_unpaid(sale_id: int, token_data: dict = Depends(require_admin)):
+    """Admin-only correction: undo an accidental "mark paid"."""
+    svc = get_services()
+    sale = svc["unified_sales"].get_sale_with_items(sale_id)
+    if not sale:
+        raise HTTPException(status_code=404, detail="Sale not found")
+    if sale["sale"]["payment_type"] != "wire_transfer":
+        raise HTTPException(status_code=400, detail="Samo bezgotovinska plaćanja imaju status plaćeno/neplaćeno")
+    svc["unified_sales"].mark_unpaid(sale_id)
+    return {"success": True}
+
+
+@app.put("/api/sales/{sale_id}/payment-type")
+def update_sale_payment_type(
+    sale_id: int,
+    req: PaymentTypeUpdate,
+    token_data: dict = Depends(verify_token),
+):
+    """Correct a cash/card mix-up after the fact. Gated by the admin-configured
+    "payment_type_edit_permission" setting - admins can always do this
+    regardless of that setting."""
+    svc = get_services()
+    if token_data.get("role") != "admin":
+        permission = svc["settings"].get("payment_type_edit_permission", "admin")
+        if permission != "everyone":
+            raise HTTPException(status_code=403, detail="Само администратор може да мења начин плаћања")
+
+    sale = svc["unified_sales"].get_sale_with_items(sale_id)
+    if not sale:
+        raise HTTPException(status_code=404, detail="Sale not found")
+    if sale["sale"]["payment_type"] not in ("cash", "card"):
+        raise HTTPException(status_code=400, detail="Може се мењати само између готовине и картице")
+
+    svc["unified_sales"].update_payment_type(sale_id, req.payment_type)
+    return {"success": True}
 
 
 # ============================================================
@@ -779,6 +1034,36 @@ def monthly_report(
     return svc["report"].generate_monthly_report(year, month)
 
 
+@app.get("/api/reports/period")
+def period_report(
+    start: str = Query(..., description="Date in YYYY-MM-DD format"),
+    end: str = Query(..., description="Date in YYYY-MM-DD format"),
+    token_data: dict = Depends(verify_token),
+):
+    svc = get_services()
+    return svc["report"].generate_custom_report(start, end)
+
+
+@app.get("/api/reports/wire-transfers")
+def wire_transfer_summary(
+    start: str = Query(..., description="Date in YYYY-MM-DD format"),
+    end: str = Query(..., description="Date in YYYY-MM-DD format"),
+    token_data: dict = Depends(verify_token),
+):
+    svc = get_services()
+    return svc["report"].get_wire_transfer_summary(start, end)
+
+
+@app.get("/api/reports/cashiers")
+def cashier_summary(
+    start: str = Query(..., description="Date in YYYY-MM-DD format"),
+    end: str = Query(..., description="Date in YYYY-MM-DD format"),
+    token_data: dict = Depends(require_admin),
+):
+    svc = get_services()
+    return svc["report"].get_cashier_summary(start, end)
+
+
 @app.get("/api/reports/top-sellers")
 def top_sellers(
     days: int = Query(30, ge=1, le=365),
@@ -803,6 +1088,18 @@ def cash_reconciliation(
     return result
 
 
+@app.get("/api/reports/internal")
+def internal_report(
+    start: str = Query(..., description="Start date YYYY-MM-DD"),
+    end: str = Query(..., description="End date YYYY-MM-DD"),
+    token_data: dict = Depends(require_admin),
+):
+    """Admin-only: non-fiscal table settlements + per-sponsor consumption -
+    the hidden totals revealed by Ctrl+F12 on the Reports page."""
+    svc = get_services()
+    return svc["report"].generate_internal_report(start, end)
+
+
 # ============================================================
 # Customers
 # ============================================================
@@ -810,12 +1107,18 @@ def cash_reconciliation(
 @app.get("/api/customers")
 def list_customers(
     q: str = Query("", description="Search term"),
+    include_loyalty: bool = Query(False, description="Include 'Lojaliti' buyers (admin list reveal)"),
+    loyalty_only: bool = Query(False, description="Only 'Lojaliti' buyers (hidden loyalty-buyer pickers)"),
     token_data: dict = Depends(verify_token),
 ):
     svc = get_services()
+    # Loyalty/sponsor buyers stay available without the B2B add-on - only
+    # the regular company-customer CRM is gated.
+    if not loyalty_only and not svc["license"].has_feature("b2b"):
+        raise HTTPException(status_code=403, detail="Dodatak \"b2b\" nije aktivan za ovu licencu")
     if q:
-        return svc["customer"].search(q)
-    return svc["customer"].get_all()
+        return svc["customer"].search(q, include_loyalty=include_loyalty, loyalty_only=loyalty_only)
+    return svc["customer"].get_all(include_loyalty=include_loyalty, loyalty_only=loyalty_only)
 
 
 @app.post("/api/customers", status_code=201)
@@ -824,6 +1127,8 @@ def create_customer(
     token_data: dict = Depends(verify_token),
 ):
     svc = get_services()
+    if not body.is_loyalty_buyer and not svc["license"].has_feature("b2b"):
+        raise HTTPException(status_code=403, detail="Dodatak \"b2b\" nije aktivan za ovu licencu")
     try:
         cid = svc["customer"].create(
             name=body.name,
@@ -837,6 +1142,8 @@ def create_customer(
             email=body.email,
             is_company=body.is_company,
             notes=body.notes,
+            is_budget_user=body.is_budget_user,
+            is_loyalty_buyer=body.is_loyalty_buyer,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -852,6 +1159,8 @@ def update_customer(
     svc = get_services()
     if not svc["customer"].get_by_id(customer_id):
         raise HTTPException(status_code=404, detail="Customer not found")
+    if not body.is_loyalty_buyer and not svc["license"].has_feature("b2b"):
+        raise HTTPException(status_code=403, detail="Dodatak \"b2b\" nije aktivan za ovu licencu")
     svc["customer"].update(
         customer_id=customer_id,
         name=body.name,
@@ -865,6 +1174,8 @@ def update_customer(
         email=body.email,
         is_company=body.is_company,
         notes=body.notes,
+        is_budget_user=body.is_budget_user,
+        is_loyalty_buyer=body.is_loyalty_buyer,
     )
     return svc["customer"].get_by_id(customer_id)
 
@@ -875,9 +1186,80 @@ def delete_customer(
     token_data: dict = Depends(verify_token),
 ):
     svc = get_services()
+    existing = svc["customer"].get_by_id(customer_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    if not existing.get("is_loyalty_buyer") and not svc["license"].has_feature("b2b"):
+        raise HTTPException(status_code=403, detail="Dodatak \"b2b\" nije aktivan za ovu licencu")
+    svc["customer"].delete(customer_id)
+
+
+@app.get("/api/customers/{customer_id}/unpaid-wire-transfers")
+def get_customer_unpaid_wire_transfers(
+    customer_id: int,
+    token_data: dict = Depends(verify_token),
+):
+    """Sales this customer paid (or is still owing) by wire transfer, awaiting bank confirmation."""
+    svc = get_services()
     if not svc["customer"].get_by_id(customer_id):
         raise HTTPException(status_code=404, detail="Customer not found")
-    svc["customer"].delete(customer_id)
+    return svc["unified_sales"].get_unpaid_wire_transfers(customer_id)
+
+
+# ============================================================
+# Suppliers
+# ============================================================
+
+@app.get("/api/suppliers")
+def list_suppliers(
+    q: str = Query("", description="Search term"),
+    token_data: dict = Depends(verify_token),
+    _feat: dict = Depends(require_feature("quantities")),
+):
+    svc = get_services()
+    if q:
+        return svc["supplier"].search(q)
+    return svc["supplier"].get_all()
+
+
+@app.post("/api/suppliers", status_code=201)
+def create_supplier(
+    body: SupplierCreate,
+    token_data: dict = Depends(verify_token),
+    _feat: dict = Depends(require_feature("quantities")),
+):
+    svc = get_services()
+    try:
+        sid = svc["supplier"].create(name=body.name, phone=body.phone, notes=body.notes)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return svc["supplier"].get_by_id(sid)
+
+
+@app.put("/api/suppliers/{supplier_id}")
+def update_supplier(
+    supplier_id: int,
+    body: SupplierUpdate,
+    token_data: dict = Depends(verify_token),
+    _feat: dict = Depends(require_feature("quantities")),
+):
+    svc = get_services()
+    if not svc["supplier"].get_by_id(supplier_id):
+        raise HTTPException(status_code=404, detail="Supplier not found")
+    svc["supplier"].update(supplier_id, name=body.name, phone=body.phone, notes=body.notes)
+    return svc["supplier"].get_by_id(supplier_id)
+
+
+@app.delete("/api/suppliers/{supplier_id}", status_code=204)
+def delete_supplier(
+    supplier_id: int,
+    token_data: dict = Depends(verify_token),
+    _feat: dict = Depends(require_feature("quantities")),
+):
+    svc = get_services()
+    if not svc["supplier"].get_by_id(supplier_id):
+        raise HTTPException(status_code=404, detail="Supplier not found")
+    svc["supplier"].delete(supplier_id)
 
 
 # ============================================================
@@ -946,7 +1328,10 @@ def list_refunds(
 # ============================================================
 
 @app.get("/api/invoices")
-def list_invoices(token_data: dict = Depends(verify_token)):
+def list_invoices(
+    token_data: dict = Depends(verify_token),
+    _feat: dict = Depends(require_feature("quantities")),
+):
     svc = get_services()
     return svc["pos"].get_all_invoices()
 
@@ -955,6 +1340,7 @@ def list_invoices(token_data: dict = Depends(verify_token)):
 def create_invoice(
     req: CreateInvoice,
     token_data: dict = Depends(verify_token),
+    _feat: dict = Depends(require_feature("quantities")),
 ):
     svc = get_services()
     items = [
@@ -963,6 +1349,7 @@ def create_invoice(
             price=i.price,
             quantity=i.quantity,
             barcode=i.barcode,
+            vat_rate=i.vat_rate,
         )
         for i in req.items
     ]
@@ -975,7 +1362,11 @@ def create_invoice(
 
 
 @app.get("/api/invoices/{invoice_id}")
-def get_invoice(invoice_id: int, token_data: dict = Depends(verify_token)):
+def get_invoice(
+    invoice_id: int,
+    token_data: dict = Depends(verify_token),
+    _feat: dict = Depends(require_feature("quantities")),
+):
     svc = get_services()
     invoice = svc["invoice"].get_invoice_details(invoice_id)
     if not invoice:
@@ -987,11 +1378,30 @@ def get_invoice(invoice_id: int, token_data: dict = Depends(verify_token)):
 # Users (admin only)
 # ============================================================
 
+_PIN_RE = re.compile(r'^\d{1,8}$')
+
+
+def _validate_pin(pin: Optional[str], role: str) -> None:
+    """Raises if the given pin can't be set for an account with this role.
+    An empty/None pin is always fine - it means "leave unset"/"clear"."""
+    if not pin:
+        return
+    if role == "admin":
+        raise HTTPException(status_code=400, detail="Administratorski nalozi ne mogu imati PIN")
+    if not _PIN_RE.match(pin):
+        raise HTTPException(status_code=400, detail="PIN mora imati 1-8 cifara")
+
+
 @app.get("/api/users")
 def list_users(token_data: dict = Depends(require_admin)):
     svc = get_services()
     users = svc["user"].get_all_users()
-    return [{k: v for k, v in u.items() if k != "password_hash"} for u in users]
+    result = []
+    for u in users:
+        row = {k: v for k, v in u.items() if k not in ("password_hash", "pin_hash")}
+        row["has_pin"] = bool(u.get("pin_hash"))
+        result.append(row)
+    return result
 
 
 @app.post("/api/users", status_code=201)
@@ -1000,6 +1410,11 @@ def create_user(
     token_data: dict = Depends(require_admin),
 ):
     svc = get_services()
+    _validate_pin(req.pin, req.role)
+    if req.role != "admin" and not svc["license"].has_feature("multi_cashier"):
+        existing_cashiers = [u for u in svc["user_repo"].get_all_users() if u["role"] != "admin"]
+        if existing_cashiers:
+            raise HTTPException(status_code=403, detail="Dodatak \"multi_cashier\" nije aktivan za ovu licencu")
     try:
         user_id = svc["user_repo"].create_user(
             username=req.username,
@@ -1007,6 +1422,8 @@ def create_user(
             full_name=req.full_name,
             role=req.role,
         )
+        if req.pin:
+            svc["user_repo"].set_pin(user_id, req.pin)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"success": True, "user_id": user_id}
@@ -1025,6 +1442,9 @@ def update_user(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
+    effective_role = req.role if req.role is not None else user["role"]
+    _validate_pin(req.pin, effective_role)
+
     if req.password is not None:
         repo.update_password(user_id, req.password)
 
@@ -1037,6 +1457,9 @@ def update_user(
             full_name=req.full_name if req.full_name is not None else user["full_name"],
             role=req.role     if req.role     is not None else user["role"],
         )
+
+    if req.pin is not None:
+        repo.set_pin(user_id, req.pin)
 
     return {"success": True}
 
@@ -1105,6 +1528,71 @@ def set_theme(
     return {"success": True, "theme_id": req.theme_id}
 
 
+@app.get("/api/settings/pos-preferences")
+def get_pos_preferences(token_data: dict = Depends(verify_token)):
+    """Per-cashier POS preferences (receipt auto-close, quick cash amounts,
+    top-sellers count) - follow the cashier to any terminal, same pattern
+    as the per-user theme above."""
+    svc = get_services()
+    raw = svc["settings"].get(f"user_pos_prefs_{token_data.get('user_id')}")
+    defaults = PosPreferences()
+    if not raw:
+        return defaults.dict()
+    try:
+        saved = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        saved = {}
+    return {**defaults.dict(), **saved}
+
+
+@app.put("/api/settings/pos-preferences")
+def set_pos_preferences(
+    req: PosPreferences,
+    token_data: dict = Depends(verify_token),
+):
+    svc = get_services()
+    svc["settings"].set(f"user_pos_prefs_{token_data.get('user_id')}", json.dumps(req.dict()))
+    return {"success": True, **req.dict()}
+
+
+@app.get("/api/settings/payment-type-edit-permission")
+def get_payment_type_edit_permission(token_data: dict = Depends(verify_token)):
+    """Who may change a completed sale's payment type (cash/card) after the
+    fact - readable by any logged-in user, since a cashier needs to know
+    whether the edit control should show up for them."""
+    svc = get_services()
+    return {"value": svc["settings"].get("payment_type_edit_permission", "admin")}
+
+
+@app.put("/api/settings/payment-type-edit-permission")
+def set_payment_type_edit_permission(
+    req: PaymentTypeEditPermission,
+    token_data: dict = Depends(require_admin),
+):
+    svc = get_services()
+    svc["settings"].set("payment_type_edit_permission", req.value)
+    return {"success": True, "value": req.value}
+
+
+@app.get("/api/settings/reopened-order-edit-permission")
+def get_reopened_order_edit_permission(token_data: dict = Depends(verify_token)):
+    """Whether cashiers may decrease/remove a restaurant table order that was
+    already placed in a previous visit to the table (readable by any
+    logged-in user - a cashier needs to know whether to show the edit UI)."""
+    svc = get_services()
+    return {"value": svc["settings"].get("restaurant_allow_reopened_order_edit", "disallowed")}
+
+
+@app.put("/api/settings/reopened-order-edit-permission")
+def set_reopened_order_edit_permission(
+    req: ReopenedOrderEditPermission,
+    token_data: dict = Depends(require_admin),
+):
+    svc = get_services()
+    svc["settings"].set("restaurant_allow_reopened_order_edit", req.value)
+    return {"success": True, "value": req.value}
+
+
 # ============================================================
 # Restaurant Tables — floor plan setup
 # ============================================================
@@ -1131,8 +1619,20 @@ def list_tables(token_data: dict = Depends(verify_token)):
     return svc["table"].get_all_tables()
 
 
+@app.get("/api/tables/default")
+def get_default_table(token_data: dict = Depends(verify_token)):
+    """The one permanent table used when the Tables add-on isn't licensed -
+    the no-floor-plan restaurant mode routes straight into it."""
+    svc = get_services()
+    return svc["table"].get_or_create_default_table()
+
+
 @app.post("/api/tables", status_code=201)
-def create_table(req: TableRequest, token_data: dict = Depends(require_admin)):
+def create_table(
+    req: TableRequest,
+    token_data: dict = Depends(require_admin),
+    _feat: dict = Depends(require_feature("tables")),
+):
     svc = get_services()
     success, message, table_id = svc["table"].create_table(
         req.name, req.row, req.col, req.capacity, req.shape
@@ -1143,7 +1643,12 @@ def create_table(req: TableRequest, token_data: dict = Depends(require_admin)):
 
 
 @app.put("/api/tables/{table_id}")
-def update_table(table_id: int, req: TableRequest, token_data: dict = Depends(require_admin)):
+def update_table(
+    table_id: int,
+    req: TableRequest,
+    token_data: dict = Depends(require_admin),
+    _feat: dict = Depends(require_feature("tables")),
+):
     svc = get_services()
     success, message = svc["table"].update_table(
         table_id, req.name, req.row, req.col, req.capacity, req.shape
@@ -1154,7 +1659,11 @@ def update_table(table_id: int, req: TableRequest, token_data: dict = Depends(re
 
 
 @app.put("/api/tables/{table_id}/toggle-active")
-def toggle_table_active(table_id: int, token_data: dict = Depends(require_admin)):
+def toggle_table_active(
+    table_id: int,
+    token_data: dict = Depends(require_admin),
+    _feat: dict = Depends(require_feature("tables")),
+):
     svc = get_services()
     success, message = svc["table"].toggle_table_active(table_id)
     if not success:
@@ -1163,7 +1672,11 @@ def toggle_table_active(table_id: int, token_data: dict = Depends(require_admin)
 
 
 @app.delete("/api/tables/{table_id}", status_code=204)
-def delete_table(table_id: int, token_data: dict = Depends(require_admin)):
+def delete_table(
+    table_id: int,
+    token_data: dict = Depends(require_admin),
+    _feat: dict = Depends(require_feature("tables")),
+):
     svc = get_services()
     success, message = svc["table"].delete_table(table_id)
     if not success:
@@ -1191,9 +1704,21 @@ def get_table_order(table_id: int, token_data: dict = Depends(verify_token)):
         raise HTTPException(status_code=400, detail=message)
     return {
         "session_id": session_id,
-        "items": svc["table"].get_table_orders(session_id),
+        "items": svc["table"].get_orders_for_print(session_id),
         "total": svc["table"].get_table_total(session_id),
     }
+
+
+@app.post("/api/tables/{table_id}/open-visit")
+def open_table_visit(table_id: int, token_data: dict = Depends(verify_token)):
+    """Call once when the table screen mounts (not on every background poll)
+    to mark the start of a new "visit" - orders already on the table become
+    locked against decrease/removal unless the admin setting allows it."""
+    svc = get_services()
+    success, message, session_id = svc["table"].mark_visit_opened(table_id, token_data.get("user_id"))
+    if not success:
+        raise HTTPException(status_code=400, detail=message)
+    return {"success": True, "session_id": session_id}
 
 
 @app.post("/api/tables/{table_id}/order-items", status_code=201)
@@ -1202,13 +1727,13 @@ def add_table_order_item(table_id: int, req: TableOrderAddRequest, token_data: d
     success, message, session_id = svc["table"].open_table(table_id, token_data.get("user_id"))
     if not success:
         raise HTTPException(status_code=400, detail=message)
-    success, message = svc["table"].add_order(session_id, req.item_id, req.quantity, req.notes)
+    success, message = svc["table"].add_order(session_id, req.item_id, req.quantity, req.notes, waiter_id=token_data.get("user_id"))
     if not success:
         raise HTTPException(status_code=400, detail=message)
     return {
         "success": True,
         "message": message,
-        "items": svc["table"].get_table_orders(session_id),
+        "items": svc["table"].get_orders_for_print(session_id),
         "total": svc["table"].get_table_total(session_id),
     }
 
@@ -1238,16 +1763,9 @@ def close_table(table_id: int, req: PaymentRequest, token_data: dict = Depends(v
     open, with its orders intact, across navigation, PC reboots, or network
     drops, since they only ever live as DB rows, never in browser state."""
     svc = get_services()
-    session = svc["table_sessions"].get_open_session(table_id)
-    if not session:
-        raise HTTPException(status_code=400, detail="Sto nije otvoren")
-    session_id = session["id"]
+    if req.customer_id is not None and not svc["customer"].get_by_id(req.customer_id):
+        raise HTTPException(status_code=400, detail="Купац не постоји")
 
-    orders = svc["table"].get_table_orders(session_id)
-    if not orders:
-        raise HTTPException(status_code=400, detail="Sto nema porudžbina")
-
-    items = [{"id": o["item_id"], "quantity": o["quantity"]} for o in orders]
     payment = PaymentInfo(
         payment_type=req.payment_type,
         cash_amount=req.cash_amount,
@@ -1255,20 +1773,61 @@ def close_table(table_id: int, req: PaymentRequest, token_data: dict = Depends(v
         amount_tendered=req.amount_tendered,
         change_given=req.change_given,
         customer_id=req.customer_id,
+        buyer_pib=req.buyer_pib,
+        sponsor_buyer_id=req.sponsor_buyer_id,
+        cashier_id=token_data.get("user_id"),
     )
-    result = svc["pos"].sell_items(items, payment, allow_oversell=CONFIG.get("allow_oversell", True))
-    if not result.success:
-        raise HTTPException(status_code=400, detail=result.message)
+    result = svc["table_print"].settle_table(table_id, payment, fiscal=True, print_bill=False)
+    if not result["success"]:
+        raise HTTPException(status_code=400, detail=result["message"])
+    return {"success": True, "sale_id": result["sale_id"], "message": result["message"]}
 
-    svc["table"].close_table(session_id, req.payment_type)
-    return {"success": True, "sale_id": result.sale_id, "message": result.message}
+
+@app.post("/api/tables/{table_id}/print-kitchen")
+def print_kitchen(table_id: int, token_data: dict = Depends(verify_token)):
+    """Send only not-yet-printed food items to the kitchen printer
+    (incremental - already-sent items are never re-sent)."""
+    svc = get_services()
+    return svc["table_print"].print_kitchen_incremental(table_id, waiter_name=token_data.get("username"))
+
+
+@app.post("/api/tables/{table_id}/print-bill")
+def print_bill(table_id: int, token_data: dict = Depends(verify_token)):
+    """Print the full current order with prices - repeatable, never marks
+    anything as sent to the kitchen."""
+    svc = get_services()
+    return svc["table_print"].print_full_bill(table_id, waiter_name=token_data.get("username"))
+
+
+@app.post("/api/tables/{table_id}/settle-internal")
+def settle_internal(table_id: int, req: PaymentRequest, token_data: dict = Depends(verify_token)):
+    """Hidden (Ctrl+F12) action: settle a table WITHOUT a fiscal receipt -
+    prints the full bill, decrements inventory, frees the table, but never
+    touches the fiscal receipt-number sequence. Recorded as sale_type
+    'non_fiscal', only visible in the admin-only internal report."""
+    svc = get_services()
+    payment = PaymentInfo(
+        payment_type=req.payment_type,
+        cash_amount=req.cash_amount,
+        card_amount=req.card_amount,
+        amount_tendered=req.amount_tendered,
+        change_given=req.change_given,
+        sponsor_buyer_id=req.sponsor_buyer_id,
+        cashier_id=token_data.get("user_id"),
+    )
+    result = svc["table_print"].settle_table(
+        table_id, payment, fiscal=False, print_bill=True, waiter_name=token_data.get("username")
+    )
+    if not result["success"]:
+        raise HTTPException(status_code=400, detail=result["message"])
+    return result
 
 
 # ============================================================
 # Static Files — React build at pos_gui/dist/
 # ============================================================
 
-_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+_SCRIPT_DIR = app_paths.bundle_dir()
 _GUI_DIST   = os.path.join(_SCRIPT_DIR, "pos_gui", "dist")
 
 if os.path.exists(_GUI_DIST):

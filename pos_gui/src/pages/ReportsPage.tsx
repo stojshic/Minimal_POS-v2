@@ -1,8 +1,14 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
-import { TrendingUp, DollarSign, ShoppingBag, BarChart3, Calendar, RefreshCw, Clock, Wallet } from "lucide-react";
+import { TrendingUp, DollarSign, ShoppingBag, BarChart3, Calendar, RefreshCw, Clock, Wallet, EyeOff, Landmark, Users } from "lucide-react";
 import { reportsApi } from "@/api/reports";
+import { useAuth } from "@/contexts/AuthContext";
+import { useFeatures } from "@/hooks/useFeatures";
+import { useHiddenMode } from "@/contexts/HiddenModeContext";
+import { periodBounds } from "@/lib/reportPeriod";
+import { InternalSalesSection } from "@/components/reports/InternalSalesSection";
+import { DatePicker } from "@/components/ui/date-picker";
 
 const today = () => new Date().toISOString().slice(0, 10);
 const thisYear = new Date().getFullYear();
@@ -205,8 +211,7 @@ function CashReconciliationTab() {
   return (
     <div className="space-y-4">
       <div className="flex items-center gap-3 flex-wrap">
-        <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
-          className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary" />
+        <DatePicker value={date} onChange={setDate} />
         <input
           type="number" step="0.01" value={actualCash}
           onChange={(e) => setActualCash(e.target.value)}
@@ -260,14 +265,21 @@ function CashReconciliationTab() {
   );
 }
 
-type Tab = "daily" | "weekly" | "monthly" | "top" | "cash";
+type Tab = "daily" | "weekly" | "monthly" | "period" | "top" | "cash";
 const TABS: { id: Tab; label: string }[] = [
   { id: "daily", label: "Данас" },
   { id: "weekly", label: "Недеља" },
   { id: "monthly", label: "Месец" },
+  { id: "period", label: "Период" },
   { id: "top", label: "Топ артикли" },
   { id: "cash", label: "Каса" },
 ];
+
+function weekAgo(): string {
+  const d = new Date();
+  d.setDate(d.getDate() - 7);
+  return d.toISOString().slice(0, 10);
+}
 
 function normalizeReport(d: any) {
   if (!d?.has_sales) return null;
@@ -292,12 +304,42 @@ function normalizeReport(d: any) {
 }
 
 const ReportsPage = () => {
+  const { isAdmin } = useAuth();
+  const { features } = useFeatures();
   const [tab, setTab] = useState<Tab>("daily");
   const [date, setDate] = useState(today());
   const [year, setYear] = useState(thisYear);
   const [week, setWeek] = useState(1);
   const [month, setMonth] = useState(thisMonth);
+  const [periodStart, setPeriodStart] = useState(weekAgo());
+  const [periodEnd, setPeriodEnd] = useState(today());
   const [topDays, setTopDays] = useState(30);
+  const { revealed } = useHiddenMode();
+
+  const bounds = periodBounds(tab, { date, year, week, month, periodStart, periodEnd });
+
+  const { data: wireTransferSummary } = useQuery({
+    queryKey: ["report-wire-transfers", bounds?.start, bounds?.end],
+    queryFn: () => reportsApi.wireTransferSummary(bounds!.start, bounds!.end),
+    enabled: bounds !== null,
+  });
+
+  const { data: cashierSummary } = useQuery({
+    queryKey: ["report-cashiers", bounds?.start, bounds?.end],
+    queryFn: () => reportsApi.cashierSummary(bounds!.start, bounds!.end),
+    enabled: isAdmin && features.multi_cashier && bounds !== null,
+  });
+
+  const { data: internal } = useQuery({
+    queryKey: ["report-internal", bounds?.start, bounds?.end],
+    queryFn: () => reportsApi.internal(bounds!.start, bounds!.end),
+    enabled: revealed && isAdmin && bounds !== null,
+    // Always refetch on reveal rather than serving a cached result from
+    // before the most recent Ctrl+F12 settlement/sponsor sale - this data
+    // is requested rarely enough that the extra request cost is negligible,
+    // and showing a stale "0" right after a real settlement is worse.
+    staleTime: 0,
+  });
 
   const { data: daily, isLoading: l1 } = useQuery({
     queryKey: ["report-daily", date],
@@ -317,19 +359,25 @@ const ReportsPage = () => {
     select: normalizeReport,
     enabled: tab === "monthly",
   });
+  const { data: periodReport, isLoading: l5 } = useQuery({
+    queryKey: ["report-period", bounds?.start, bounds?.end],
+    queryFn: () => reportsApi.period(bounds!.start, bounds!.end),
+    select: normalizeReport,
+    enabled: tab === "period" && bounds !== null,
+  });
   const { data: topRaw, isLoading: l4 } = useQuery({
     queryKey: ["report-top", topDays],
     queryFn: () => reportsApi.topSellers(topDays, 20),
     enabled: tab === "top",
   });
 
-  const data = tab === "daily" ? daily : tab === "weekly" ? weekly : tab === "monthly" ? monthly : null;
-  const loading = l1 || l2 || l3 || l4;
+  const data = tab === "daily" ? daily : tab === "weekly" ? weekly : tab === "monthly" ? monthly : tab === "period" ? periodReport : null;
+  const loading = l1 || l2 || l3 || l4 || l5;
   const topItems = Array.isArray(topRaw) ? topRaw : topRaw?.items ?? [];
-  const isPeriod = tab === "weekly" || tab === "monthly";
+  const isPeriod = tab === "weekly" || tab === "monthly" || tab === "period";
 
   return (
-    <div className="flex flex-col h-[calc(100vh-48px)] overflow-auto p-4 lg:p-6 gap-6">
+    <div className="flex flex-col h-[calc(100vh-var(--topbar-h,48px))] overflow-auto p-4 lg:p-6 gap-6">
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-foreground font-display">Извештаји</h1>
@@ -354,8 +402,7 @@ const ReportsPage = () => {
       {tab !== "cash" && (
         <div className="flex items-center gap-3 flex-wrap">
           {tab === "daily" && (
-            <input type="date" value={date} onChange={(e) => setDate(e.target.value)}
-              className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary" />
+            <DatePicker value={date} onChange={setDate} />
           )}
           {tab === "weekly" && (<>
             <input type="number" value={year} onChange={(e) => setYear(+e.target.value)} min={2020} max={2030}
@@ -371,6 +418,11 @@ const ReportsPage = () => {
               className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary">
               {MONTHS.map((m, i) => <option key={i+1} value={i+1}>{m}</option>)}
             </select>
+          </>)}
+          {tab === "period" && (<>
+            <DatePicker value={periodStart} onChange={setPeriodStart} />
+            <span className="text-sm text-muted-foreground">до</span>
+            <DatePicker value={periodEnd} onChange={setPeriodEnd} />
           </>)}
           {tab === "top" && (
             <div className="flex gap-2">
@@ -407,7 +459,50 @@ const ReportsPage = () => {
             {!isPeriod && data.avg_transaction > 0 && (
               <StatCard label="Просечна трансакција" value={`${fmt(data.avg_transaction)} РСД`} icon={Wallet} />
             )}
+            {wireTransferSummary && wireTransferSummary.count > 0 && (
+              <StatCard
+                label={`Безготовинско (${wireTransferSummary.unpaid_count} неплаћено)`}
+                value={`${fmt(wireTransferSummary.paid_total)} / ${fmt(wireTransferSummary.unpaid_total)} РСД`}
+                icon={Landmark}
+              />
+            )}
+            {revealed && isAdmin && internal && (
+              <StatCard label="Интерно (нефискално)" value={`${fmt(internal.grand_total_value)} РСД`} icon={EyeOff} />
+            )}
           </div>
+
+          {revealed && isAdmin && internal && <InternalSalesSection data={internal} />}
+
+          {isAdmin && cashierSummary && cashierSummary.length > 0 && (
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="rounded-xl border border-border bg-card p-5 shadow-card"
+            >
+              <div className="flex items-center gap-2 mb-4">
+                <Users className="h-4 w-4 text-primary" />
+                <h3 className="font-semibold text-foreground">По касиру</h3>
+              </div>
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-xs text-muted-foreground">
+                    <th className="pb-2 font-medium">Касир</th>
+                    <th className="pb-2 font-medium text-right">Трансакције</th>
+                    <th className="pb-2 font-medium text-right">Промет</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {cashierSummary.map((row) => (
+                    <tr key={row.cashier_id ?? "unknown"} className="border-t border-border">
+                      <td className="py-2 text-foreground">{row.full_name}</td>
+                      <td className="py-2 text-right font-mono text-muted-foreground">{row.transaction_count}</td>
+                      <td className="py-2 text-right font-mono font-medium text-primary">{fmt(row.total_revenue)} РСД</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </motion.div>
+          )}
 
           {/* VAT breakdown */}
           {Object.keys(data.vat_breakdown).length > 0 && (

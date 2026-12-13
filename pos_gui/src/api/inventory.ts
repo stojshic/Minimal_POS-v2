@@ -12,11 +12,15 @@ export interface InventoryItem {
   item_type?: string;
 }
 
+export type MenuGroup = "food" | "drink";
+
 export interface Category {
   id: number;
   name: string;
   icon?: string;
   display_order?: number;
+  menu_group?: MenuGroup | null;
+  is_active?: number | boolean;
 }
 
 export interface InventoryListResponse {
@@ -59,6 +63,15 @@ export const inventoryApi = {
   search: (q: string): Promise<InventoryItem[]> =>
     api.get("/inventory/search", { params: { q } }).then((r) => r.data),
 
+  getByBarcode: (code: string): Promise<InventoryItem | null> =>
+    api
+      .get("/inventory/by-barcode", { params: { code } })
+      .then((r) => r.data)
+      .catch((e) => {
+        if (e?.response?.status === 404) return null;
+        throw e;
+      }),
+
   add: (data: Partial<InventoryItem>): Promise<InventoryItem> =>
     api.post("/inventory", data).then((r) => r.data),
 
@@ -91,9 +104,15 @@ export const inventoryApi = {
       .get("/inventory/adjustments", { params: item_id ? { item_id } : {} })
       .then((r) => r.data),
 
-  getTopSellersItems: (days = 30, limit = 30): Promise<TopSellerItem[]> =>
+  getTopSellersItems: (days = 30, limit = 30, categoryIds?: number[]): Promise<TopSellerItem[]> =>
     api
-      .get("/inventory/top-sellers-items", { params: { days, limit } })
+      .get("/inventory/top-sellers-items", {
+        params: {
+          days,
+          limit,
+          category_ids: categoryIds && categoryIds.length > 0 ? categoryIds.join(",") : undefined,
+        },
+      })
       .then((r) => r.data),
 
   getPinnedTopSellers: (): Promise<{ pinned_ids: number[] }> =>

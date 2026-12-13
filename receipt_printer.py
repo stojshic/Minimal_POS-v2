@@ -99,7 +99,8 @@ class FiscalReceipt:
             receipt.append("")
             receipt.append("KUPAC:")
             customer_name = customer_info.get('company_name') or customer_info.get('name', '')
-            receipt.append(f"  {customer_name[:36]}")
+            if customer_name:
+                receipt.append(f"  {customer_name[:36]}")
             if customer_info.get('address'):
                 receipt.append(f"  {customer_info['address'][:36]}")
             tax_id_type = customer_info.get('tax_id_type', 'pib')
@@ -292,6 +293,60 @@ class OrderTicketPrinter:
         ticket.append("-" * self.width)
         ticket.append(f"Ukupno stavki: {len(filtered_orders)}".center(self.width))
         ticket.append("=" * self.width)
+
+        return "\n".join(ticket)
+
+    def _lr(self, left: str, right: str) -> str:
+        """A line with `left` flush-left and `right` flush-right, padded to
+        self.width (truncates `left` if there isn't room for both)."""
+        space = self.width - len(right)
+        if space < 0:
+            return (left + right)[:self.width]
+        if len(left) > space:
+            left = left[:max(space - 1, 0)]
+        return left.ljust(space) + right
+
+    def generate_bill_ticket(
+        self,
+        table_name: str,
+        orders: List[Dict],
+        waiter_name: str = None,
+        title: str = "PREDRAČUN"
+    ) -> str:
+        """Generate a full-order ticket with prices (all items, food+drink),
+        for the cashier/customer to see the current bill - not sent to the
+        kitchen/bar, and never marks any order as printed."""
+        ticket = []
+        ticket.append("=" * self.width)
+        ticket.append(title.center(self.width))
+        ticket.append("=" * self.width)
+        ticket.append("")
+        ticket.append(f"Sto: {table_name}".center(self.width))
+        ticket.append(f"{datetime.now().strftime('%d.%m.%Y %H:%M:%S')}".center(self.width))
+        if waiter_name:
+            ticket.append(f"Konobar: {waiter_name}".center(self.width))
+        ticket.append("")
+        ticket.append("-" * self.width)
+
+        total = 0.0
+        for order in orders:
+            qty = order.get('quantity', 1)
+            price = order.get('unit_price', 0)
+            line_total = order.get('total_price', qty * price)
+            total += line_total
+
+            qty_str = f"{int(qty)}" if qty == int(qty) else f"{qty:.1f}"
+            item_name = order.get('item_name', 'Unknown')
+            if len(item_name) > self.width:
+                item_name = item_name[:self.width - 3] + "..."
+            ticket.append(item_name)
+            ticket.append(self._lr(f"  {qty_str} x {price:.2f}", f"{line_total:.2f}"))
+
+        ticket.append("-" * self.width)
+        ticket.append(self._lr("UKUPNO:", f"{total:.2f}"))
+        ticket.append("=" * self.width)
+        ticket.append("")
+        ticket.append("OVO NIJE FISKALNI RAČUN".center(self.width))
 
         return "\n".join(ticket)
 

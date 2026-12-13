@@ -1822,7 +1822,7 @@ class CustomerManagementScreen(Screen):
     def on_mount(self) -> None:
         """Setup table and load customers"""
         table = self.query_one("#customers-table", DataTable)
-        table.add_columns("ID", "Ime/Kompanija", "PIB", "Telefon", "Email", "Grad")
+        table.add_columns("ID", "Ime/Kompanija", "PIB", "Telefon", "Email", "Grad", "Budžet")
         table.cursor_type = "row"
         
         self.load_customers()
@@ -1865,7 +1865,8 @@ class CustomerManagementScreen(Screen):
                 customer['pib'] or "",
                 customer['phone'] or "",
                 customer['email'] or "",
-                customer['city'] or ""
+                customer['city'] or "",
+                "DA" if customer.get('is_company') and customer.get('is_budget_user') else ""
             )
     
     def get_selected_customer(self) -> Optional[dict]:
@@ -1992,6 +1993,7 @@ class AddEditCustomerScreen(Screen):
         self.customer = customer
         self.is_edit_mode = customer is not None
         self.is_company = customer['is_company'] if customer else False
+        self.is_budget_user = bool(customer.get('is_budget_user')) if customer else False
 
     def compose(self) -> ComposeResult:
         title = "✏️  IZMENA KUPCA" if self.is_edit_mode else "➕ NOVI KUPAC"
@@ -2027,6 +2029,11 @@ class AddEditCustomerScreen(Screen):
                     placeholder="Naziv firme...",
                     id="company-input",
                     value=self.customer['company_name'] if self.customer else ""
+                )
+                yield Button(
+                    self._budget_label(),
+                    id="budget-btn",
+                    variant="warning" if self.is_budget_user else "default"
                 )
 
             # Single tax ID field - label changes based on type
@@ -2101,11 +2108,19 @@ class AddEditCustomerScreen(Screen):
             self.query_one("#person-btn", Button).variant = "default"
             self._update_tax_id_field()
 
+        elif event.button.id == "budget-btn":
+            self.is_budget_user = not self.is_budget_user
+            event.button.label = self._budget_label()
+            event.button.variant = "warning" if self.is_budget_user else "default"
+
         elif event.button.id == "save-btn":
             self.save_customer()
 
         elif event.button.id == "cancel-btn":
             self.dismiss(None)
+
+    def _budget_label(self) -> str:
+        return f"Budžetski korisnik: {'DA' if self.is_budget_user else 'NE'}"
 
     def _update_tax_id_field(self) -> None:
         """Update tax ID field label and placeholder based on customer type"""
@@ -2166,7 +2181,8 @@ class AddEditCustomerScreen(Screen):
                     phone=phone,
                     email=email,
                     is_company=self.is_company,
-                    notes=notes
+                    notes=notes,
+                    is_budget_user=self.is_company and self.is_budget_user
                 )
 
                 if success:
@@ -2187,7 +2203,8 @@ class AddEditCustomerScreen(Screen):
                     phone=phone,
                     email=email,
                     is_company=self.is_company,
-                    notes=notes
+                    notes=notes,
+                    is_budget_user=self.is_company and self.is_budget_user
                 )
 
                 self.notify("✅ Kupac kreiran!", severity="success")
@@ -2259,7 +2276,7 @@ class CategoryManagementScreen(Screen):
     def on_mount(self) -> None:
         """Setup table and load categories"""
         table = self.query_one("#categories-table", DataTable)
-        table.add_columns("ID", "Ikona", "Naziv", "Redosled", "Artikala", "Status")
+        table.add_columns("ID", "Ikona", "Naziv", "Redosled", "Grupa", "Artikala", "Status")
         table.cursor_type = "row"
 
         self.load_categories()
@@ -2287,12 +2304,15 @@ class CategoryManagementScreen(Screen):
             item_count = self.category_service.categories.get_item_count(cat['id'])
             status = "Aktivna" if cat['is_active'] else "Neaktivna"
             status_display = f"{'✓':^8}" if cat['is_active'] else f"{'✗':^8}"
+            menu_group = cat.get('menu_group')
+            group_display = {"food": "Hrana", "drink": "Piće"}.get(menu_group, "—")
 
             table.add_row(
                 str(cat['id']),
                 cat['icon'] or "",
                 cat['name'],
                 str(cat['display_order']),
+                group_display,
                 str(item_count),
                 status_display
             )
@@ -2419,6 +2439,7 @@ class AddEditCategoryScreen(Screen):
         self.category_service = category_service
         self.category = category
         self.is_edit_mode = category is not None
+        self.menu_group: Optional[str] = category.get('menu_group') if category else None
 
     def compose(self) -> ComposeResult:
         title = "✏️  IZMENA KATEGORIJE" if self.is_edit_mode else "➕ NOVA KATEGORIJA"
@@ -2448,6 +2469,12 @@ class AddEditCategoryScreen(Screen):
                 value=str(self.category['display_order']) if self.category else "0"
             )
 
+            yield Label("Grupa menija (restoran režim):", classes="input-label")
+            with Horizontal(id="menu-group-row"):
+                yield Button("—", id="mg-none-btn", variant="primary" if self.menu_group is None else "default")
+                yield Button("Hrana", id="mg-food-btn", variant="primary" if self.menu_group == "food" else "default")
+                yield Button("Piće", id="mg-drink-btn", variant="primary" if self.menu_group == "drink" else "default")
+
             with Horizontal(id="buttons"):
                 yield Button("Sačuvaj", id="save-btn", variant="success")
                 yield Button("Otkaži [ESC]", id="cancel-btn", variant="error")
@@ -2462,6 +2489,11 @@ class AddEditCategoryScreen(Screen):
             self.save_category()
         elif event.button.id == "cancel-btn":
             self.action_cancel()
+        elif event.button.id in ("mg-none-btn", "mg-food-btn", "mg-drink-btn"):
+            self.menu_group = {"mg-none-btn": None, "mg-food-btn": "food", "mg-drink-btn": "drink"}[event.button.id]
+            self.query_one("#mg-none-btn", Button).variant = "primary" if self.menu_group is None else "default"
+            self.query_one("#mg-food-btn", Button).variant = "primary" if self.menu_group == "food" else "default"
+            self.query_one("#mg-drink-btn", Button).variant = "primary" if self.menu_group == "drink" else "default"
 
     def save_category(self) -> None:
         """Save the category"""
@@ -2483,7 +2515,7 @@ class AddEditCategoryScreen(Screen):
         try:
             if self.is_edit_mode:
                 success, msg = self.category_service.update_category(
-                    self.category['id'], name, display_order, icon
+                    self.category['id'], name, display_order, icon, self.menu_group
                 )
                 if success:
                     self.notify(f"✅ {msg}", severity="success")
@@ -2492,7 +2524,7 @@ class AddEditCategoryScreen(Screen):
                     self.notify(f"❌ {msg}", severity="error")
             else:
                 success, msg, category_id = self.category_service.create_category(
-                    name, display_order, icon
+                    name, display_order, icon, self.menu_group
                 )
                 if success:
                     self.notify(f"✅ {msg}", severity="success")
@@ -2613,7 +2645,12 @@ class CustomerSelectScreen(Screen):
             is_company = customer.get('is_company', False)
 
             # Show type and appropriate ID
-            customer_type = "Pravno" if is_company else "Fizičko"
+            if is_company and customer.get('is_budget_user'):
+                customer_type = "Budžetski"
+            elif is_company:
+                customer_type = "Pravno"
+            else:
+                customer_type = "Fizičko"
             tax_id = customer.get('pib', '') if is_company else customer.get('jmbg', '')
 
             table.add_row(

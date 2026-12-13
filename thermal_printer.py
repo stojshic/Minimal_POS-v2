@@ -99,6 +99,7 @@ class ThermalPrinter:
             # Initialize printer
             data.extend(ESCPOSCommands.INIT)
             data.extend(ESCPOSCommands.DEFAULT_LINE_SPACING)
+            data.extend(ESCPOSCommands.CHARSET_PC852)
 
             # Encode and send the text
             # Try UTF-8 first, fall back to ASCII with replacements
@@ -276,6 +277,22 @@ class KitchenBarPrinter:
             port=cfg.get('port', 9100),
             width=cfg.get('width', 32)
         )
+
+    def is_enabled(self, printer_type: str) -> bool:
+        """Whether the given printer (e.g. 'kitchen') is configured and enabled."""
+        return bool(self.config.get(printer_type, {}).get('enabled', False))
+
+    def get_width(self, printer_type: str) -> int:
+        """Characters per line for the given printer (32 for 58mm, 48 for 80mm)."""
+        return self.config.get(printer_type, {}).get('width', 32)
+
+    def print_text(self, printer_type: str, text: str) -> Tuple[bool, str]:
+        """Send already-formatted ticket text (e.g. from OrderTicketPrinter)
+        as-is, instead of building a header/items/footer ticket."""
+        printer = self._get_printer(printer_type)
+        if not printer:
+            return False, f"{printer_type} printer not configured or disabled"
+        return printer.print_ticket(text)
 
     def print_kitchen_ticket(
         self,

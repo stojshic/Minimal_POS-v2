@@ -19,6 +19,37 @@ VAT_RATES = {
     "zero": 0.00,       # 0% (books, some food items)
 }
 
+# Default categories seeded on a fresh DB in "shop" mode, when the categories
+# table is empty (unchanged from the original behavior).
+SHOP_DEFAULT_CATEGORIES = [
+    {"name": "Bez kategorije", "icon": "📦", "display_order": 0},
+    {"name": "Hrana", "icon": "🍔", "display_order": 1},
+    {"name": "Piće", "icon": "🥤", "display_order": 2},
+    {"name": "Alkohol", "icon": "🍷", "display_order": 3},
+    {"name": "Kozmetika", "icon": "💄", "display_order": 4},
+    {"name": "Hemija", "icon": "🧴", "display_order": 5},
+    {"name": "Elektronika", "icon": "💡", "display_order": 6},
+    {"name": "Ostalo", "icon": "🏷️", "display_order": 99},
+]
+
+# Canonical restaurant-mode categories, ensured (created if missing by name,
+# never deleted/renamed) on every startup when STORE_CONFIG["store_type"] is
+# "restaurant". Split into two menu rows (Hrana/Piće) in the table-order screen.
+RESTAURANT_CATEGORIES = [
+    {"name": "Predjela",      "icon": "🥗", "menu_group": "food",  "display_order": 10},
+    {"name": "Čorbe",         "icon": "🍲", "menu_group": "food",  "display_order": 11},
+    {"name": "Kuvana jela",   "icon": "🍛", "menu_group": "food",  "display_order": 12},
+    {"name": "Roštilj",       "icon": "🥩", "menu_group": "food",  "display_order": 13},
+    {"name": "Salate",        "icon": "🥬", "menu_group": "food",  "display_order": 14},
+    {"name": "Prilozi",       "icon": "🍟", "menu_group": "food",  "display_order": 15},
+    {"name": "Kafa i čajevi", "icon": "☕", "menu_group": "drink", "display_order": 20},
+    {"name": "Sokovi",        "icon": "🥤", "menu_group": "drink", "display_order": 21},
+    {"name": "Žestina",       "icon": "🥃", "menu_group": "drink", "display_order": 22},
+    {"name": "Voda",          "icon": "💧", "menu_group": "drink", "display_order": 23},
+    {"name": "Pivo",          "icon": "🍺", "menu_group": "drink", "display_order": 24},
+    {"name": "Vino",          "icon": "🍷", "menu_group": "drink", "display_order": 25},
+]
+
 # POS System Configuration
 CONFIG = {
     "low_stock_threshold": 10.0,     # Items below this trigger warnings
@@ -52,12 +83,15 @@ POS_API_CONFIG = {
 # but fiscal receipts fall back to Serbia's "Training" (non-fiscal) mode
 # instead of being blocked. See admin/ for the matching Supabase schema.
 LICENSE_CONFIG = {
-    "supabase_url": "https://YOUR_PROJECT.supabase.co",
-    "supabase_key": "YOUR_SUPABASE_ANON_KEY",
+    "supabase_url": "https://fjwuioupfdznzvtkqppf.supabase.co",
+    "supabase_key": "sb_publishable_nW08ULhwn7sCexqp2WCh2w_8VmebVl9",
     "warning_days": 10,  # start showing "license expires in N days" at this threshold
 }
 
-# Thermal printer configuration (used by api_server.py / waiter app)
+# Thermal printer configuration (used by api_server.py / waiter app, and by
+# pos_api.py's table-order kitchen/bill printing). "width" is the characters
+# per line the physical printer fits: 32 for 58mm/"56mm" printers, 48 for 80mm
+# printers (42 if using a narrower/"Font B" print mode).
 PRINTER_CONFIG = {
     "kitchen": {
         "enabled": False,

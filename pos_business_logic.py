@@ -4,9 +4,9 @@ Pure business rules - no UI dependencies
 """
 import json
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, Dict, Any
 from datetime import datetime, date
-from receipt_printer import FiscalReceipt
+from receipt_printer import FiscalReceipt, OrderTicketPrinter
 from config import STORE_CONFIG
 
 
@@ -20,6 +20,9 @@ class PaymentInfo:
     change_given: float = 0.0  # Change returned
     customer_id: Optional[int] = None  # Selected customer for invoice
     customer_tax_id_type: Optional[str] = None  # 'pib' or 'jmbg'
+    buyer_pib: Optional[str] = None  # One-time buyer's PIB (no saved customer record)
+    sponsor_buyer_id: Optional[int] = None  # Owner/sponsor buyer - free, non-fiscal sale
+    cashier_id: Optional[int] = None  # Who's logged in and making this sale (from the JWT, never client input)
 
 
 @dataclass
@@ -32,6 +35,7 @@ class SaleResult:
     payment_info: Optional['PaymentInfo'] = None
     sale_items: Optional[List[dict]] = None  # Items in the sale for PDF
     customer_info: Optional[dict] = None  # Customer data for PDF invoice
+    sale_type: str = 'fiscal'  # 'fiscal' | 'non_fiscal' | 'sponsor'
 
 
 @dataclass
@@ -41,6 +45,7 @@ class InvoiceItem:
     price: float
     quantity: float
     barcode: Optional[str] = None
+    vat_rate: float = 0.20
 
 
 class LicenseService:
@@ -112,6 +117,12 @@ class LicenseService:
             cache = self._refresh()
         return cache
 
+    def force_refresh(self) -> dict:
+        """Re-check with the licensing server right now, bypassing the
+        once-a-day cache - lets an admin who just paid (or just changed an
+        add-on) unlock it immediately instead of waiting up to a day."""
+        return self._refresh()
+
     def is_fiscal_mode(self) -> bool:
         """True = issue real ('Normal') fiscal receipts; False = 'Training'."""
         status = self.get_status()
@@ -126,10 +137,41 @@ class LicenseService:
                 return False
         return True
 
+    FEATURE_NAMES = ("quantities", "tables", "multi_cashier", "b2b")
+
+    def has_feature(self, name: str) -> bool:
+        """Whether a paid add-on is active for this store. Fails closed:
+        an invalid/expired/unreachable license grants no add-ons, same
+        posture as is_fiscal_mode() falling back to Training receipts
+        rather than silently allowing anything."""
+        if not self.is_fiscal_mode():
+            return False
+        status = self.get_status()
+        return bool(status.get("features", {}).get(name, False))
+
+    def get_features(self) -> dict:
+        """All add-on flags at once, for the GUI (/api/license/status)."""
+        return {name: self.has_feature(name) for name in self.FEATURE_NAMES}
+
+    REASON_MESSAGES = {
+        "expired": "Licenca je istekla.",
+        "inactive": "Licenca nije aktivna.",
+        "not_found": "Licenca nije pronađena.",
+    }
+
     def get_expiry_warning(self) -> Optional[str]:
         """User-facing reminder string, or None if there's nothing to show."""
         status = self.get_status()
-        if not status.get("valid") or not status.get("expires_at"):
+        if not status.get("valid"):
+            # checked_at is only ever set after an actual network check
+            # against the licensing server succeeded - its absence means
+            # this install has simply never been connected to one (e.g. a
+            # fresh/dev install with the placeholder Supabase URL), which
+            # isn't the same as a real store whose license lapsed.
+            if not status.get("checked_at"):
+                return None
+            return self.REASON_MESSAGES.get(status.get("reason"), "Licenca nije važeća.")
+        if not status.get("expires_at"):
             return None
         try:
             expires = date.fromisoformat(status["expires_at"][:10])
@@ -137,7 +179,7 @@ class LicenseService:
             return None
         days_left = (expires - date.today()).days
         if days_left < 0:
-            return "Licenca je istekla - fiskalni računi se izdaju u trening režimu."
+            return "Licenca je istekla."
         if days_left <= self.warning_days:
             unit = "dan" if days_left == 1 else "dana"
             return f"Licenca ističe za {days_left} {unit}."
@@ -166,7 +208,7 @@ class POSService:
         return self.license_service.is_fiscal_mode() if self.license_service else True
     
     def sell_items(self, items: List[dict], payment_info: PaymentInfo,
-                   allow_oversell: bool = False) -> SaleResult:
+                   allow_oversell: bool = False, fiscal: bool = True) -> SaleResult:
         """
         Sell one or more items in a single transaction.
 
@@ -174,6 +216,11 @@ class POSService:
             items: List of dicts with 'id' and 'quantity'
             payment_info: Payment details
             allow_oversell: Allow selling out of stock items
+            fiscal: False for the hidden non-fiscal table settlement - no
+                receipt is generated and the fiscal receipt-number sequence
+                is never consumed, but the sale/inventory bookkeeping still
+                happens normally. Always treated as False when a sponsor
+                buyer is selected, regardless of what's passed in.
 
         Returns:
             SaleResult for the transaction
@@ -182,6 +229,26 @@ class POSService:
 
         if not items:
             return SaleResult(success=False, message="No items to sell")
+
+        sale_type = 'sponsor' if payment_info.sponsor_buyer_id else ('fiscal' if fiscal else 'non_fiscal')
+
+        if sale_type != 'fiscal' and (payment_info.customer_id or payment_info.buyer_pib):
+            return SaleResult(success=False, message="Nefiskalna prodaja ne može imati kupca sa PIB/JMBG")
+
+        if payment_info.payment_type == 'wire_transfer' and not payment_info.customer_id:
+            # Wire transfer is unpaid-until-confirmed and needs a known buyer
+            # to collect from - there's no one to chase otherwise.
+            return SaleResult(success=False, message="Bezgotovinsko plaćanje zahteva izabranog kupca")
+
+        if payment_info.sponsor_buyer_id:
+            # "Lojaliti" buyers are just customers flagged is_loyalty_buyer=1
+            # (added via the hidden mode of the normal add-customer dialog),
+            # not a separate table/service.
+            if not self.customers:
+                return SaleResult(success=False, message="Servis kupaca nije dostupan")
+            loyalty_buyer = self.customers.get_by_id(payment_info.sponsor_buyer_id)
+            if not loyalty_buyer or not loyalty_buyer.get('is_loyalty_buyer'):
+                return SaleResult(success=False, message="Kupac lojaliti programa ne postoji")
 
         # Validate all items first
         all_items_data = []
@@ -225,31 +292,41 @@ class POSService:
         # Look up customer if provided
         customer_info = None
         if payment_info.customer_id and self.customers:
-            customer_info = self.customers.get_by_id(payment_info.customer_id)
-            if customer_info:
-                customer_info['tax_id_type'] = payment_info.customer_tax_id_type
+            found = self.customers.get_by_id(payment_info.customer_id)
+            if found:
+                tax_id_type = payment_info.customer_tax_id_type or (
+                    'pib' if found.get('is_company') else 'jmbg'
+                )
+                customer_info = {**found, 'tax_id_type': tax_id_type}
+        elif payment_info.buyer_pib:
+            # One-time, unregistered buyer: print their PIB only, no saved customer record.
+            customer_info = {'pib': payment_info.buyer_pib, 'tax_id_type': 'pib'}
 
         timestamp = datetime.now().strftime("%d.%m.%Y %H:%M:%S")
 
         # Use unified sales repository if available (new structure)
         if self.unified_sales:
-            receipt_number = self.unified_sales.get_next_receipt_number()
-
-            sale_data = {
-                'sale_id': None,
-                'timestamp': timestamp,
-                'items': all_items_data,
-                'payment_info': {
-                    'payment_type': payment_info.payment_type,
-                    'cash_amount': payment_info.cash_amount,
-                    'card_amount': payment_info.card_amount,
-                    'amount_tendered': payment_info.amount_tendered,
-                    'change_given': payment_info.change_given,
-                },
-                'customer_info': customer_info
-            }
-
-            receipt_text = self.fiscal_printer.generate_receipt(sale_data, fiscal_mode=self._is_fiscal_mode())
+            if sale_type == 'fiscal':
+                receipt_number = self.unified_sales.get_next_receipt_number()
+                sale_data = {
+                    'sale_id': None,
+                    'timestamp': timestamp,
+                    'items': all_items_data,
+                    'payment_info': {
+                        'payment_type': payment_info.payment_type,
+                        'cash_amount': payment_info.cash_amount,
+                        'card_amount': payment_info.card_amount,
+                        'amount_tendered': payment_info.amount_tendered,
+                        'change_given': payment_info.change_given,
+                    },
+                    'customer_info': customer_info
+                }
+                receipt_text = self.fiscal_printer.generate_receipt(sale_data, fiscal_mode=self._is_fiscal_mode())
+            else:
+                # Non-fiscal settlement or sponsor consumption: no fiscal
+                # receipt, no fiscal receipt-number consumed.
+                receipt_number = 0
+                receipt_text = None
 
             sale_id = self.unified_sales.create_sale_with_items(
                 receipt_number=receipt_number,
@@ -262,13 +339,19 @@ class POSService:
                 amount_tendered=payment_info.amount_tendered,
                 change_given=payment_info.change_given,
                 customer_id=payment_info.customer_id,
-                receipt_text=receipt_text
+                receipt_text=receipt_text,
+                sale_type=sale_type,
+                sponsor_buyer_id=payment_info.sponsor_buyer_id,
+                paid=payment_info.payment_type != 'wire_transfer',
+                cashier_id=payment_info.cashier_id,
             )
 
             for item_data in all_items_data:
                 self.inventory.update_quantity(item_data['id'], -item_data['quantity'])
 
         else:
+            if sale_type != 'fiscal':
+                return SaleResult(success=False, message="Nefiskalna prodaja zahteva unified sales")
             # Fallback to old structure (backward compatibility)
             sale_ids = []
             for item_data in all_items_data:
@@ -325,7 +408,8 @@ class POSService:
             payment_info=payment_info,
             sale_items=all_items_data,
             customer_info=customer_info,
-            remaining_quantity=remaining_qty
+            remaining_quantity=remaining_qty,
+            sale_type=sale_type,
         )
 
     def search_inventory(self, search_term: str = "") -> List[dict]:
@@ -393,10 +477,10 @@ class POSService:
                 matches = self.inventory.search(item.item_name)
                 if matches and matches[0]['item'].lower() == item.item_name.lower():
                     # Exact match - update
-                    self.inventory.update(matches[0]['id'], item.price, item.quantity)
+                    self.inventory.update(matches[0]['id'], item.price, item.quantity, vat_rate=item.vat_rate)
                 else:
                     # Add new
-                    self.inventory.add(item.item_name, item.price, item.quantity, item.barcode)
+                    self.inventory.add(item.item_name, item.price, item.quantity, item.barcode, vat_rate=item.vat_rate)
             
             return True, f"Invoice {invoice_number} created successfully", invoice_id
             
@@ -802,6 +886,41 @@ class DailyReportService:
 
         return self._generate_period_report(start_str, end_str, period_name)
 
+    def generate_custom_report(self, start_date: str, end_date: str) -> dict:
+        """Arbitrary-range report for the Reports page's "Period" tab - same
+        shape as the weekly/monthly reports, just with caller-supplied bounds
+        instead of ones derived from a year/week or year/month."""
+        return self._generate_period_report(start_date, end_date, f"{start_date} - {end_date}")
+
+    def get_wire_transfer_summary(self, start_date: str, end_date: str) -> dict:
+        """Wire-transfer totals (paid vs unpaid) for the Reports page."""
+        if not self.unified_sales:
+            return {"count": 0, "total": 0, "paid_total": 0, "unpaid_total": 0, "unpaid_count": 0}
+        return self.unified_sales.get_wire_transfer_summary(start_date, end_date)
+
+    def get_cashier_summary(self, start_date: str, end_date: str) -> list:
+        """Per-cashier revenue breakdown for the Reports page (admin-only)."""
+        if not self.unified_sales:
+            return []
+        return self.unified_sales.get_cashier_summary_between(start_date, end_date)
+
+    def generate_internal_report(self, start_date: str, end_date: str) -> dict:
+        """Admin-only: non-fiscal table settlements + per-sponsor consumption
+        for the period. Deliberately separate from the fiscal report methods
+        above - never mixed into normal totals."""
+        if not self.unified_sales:
+            return {'non_fiscal': {'count': 0, 'total_amount': 0.0, 'items': []}, 'sponsors': [], 'grand_total_value': 0.0}
+
+        non_fiscal = self.unified_sales.get_non_fiscal_summary_between(start_date, end_date)
+        sponsors = self.unified_sales.get_sponsor_consumption_between(start_date, end_date)
+        grand_total_value = non_fiscal['total_amount'] + sum(s['total_value'] for s in sponsors)
+
+        return {
+            'non_fiscal': non_fiscal,
+            'sponsors': sponsors,
+            'grand_total_value': grand_total_value,
+        }
+
     def _generate_period_report(self, start_date: str, end_date: str, period_name: str) -> dict:
         """
         Generate report for a date range
@@ -1020,6 +1139,66 @@ class UserService:
         else:
             return False, None, "Pogrešno korisničko ime ili lozinka!"
 
+    def login_with_pin(self, user_id: int, pin: str) -> Tuple[bool, Optional[dict], str]:
+        """Fast cashier login via short PIN (admin accounts are never
+        PIN-loginable - enforced in UserRepository.authenticate_pin).
+
+        Returns:
+            (success, user_dict, message)
+        """
+        if not pin:
+            return False, None, "PIN je obavezan!"
+
+        from config import CONFIG
+        max_attempts = CONFIG.get('max_login_attempts', 5)
+        lockout_minutes = CONFIG.get('lockout_duration_minutes', 15)
+
+        user, error = self.users.authenticate_pin(
+            user_id, pin,
+            max_attempts=max_attempts,
+            lockout_minutes=lockout_minutes
+        )
+
+        if user:
+            return True, user, f"Dobrodošli, {user['full_name']}!"
+        elif error and error.startswith("locked:"):
+            remaining = error.split(":")[1]
+            return False, None, f"Nalog zaključan! Pokušajte ponovo za {remaining} minuta."
+        else:
+            return False, None, "Pogrešan PIN!"
+
+    def change_own_password(self, user_id: int, username: str, current_password: str, new_password: str) -> Tuple[bool, str]:
+        """Self-service password change - requires the current password as
+        proof of identity (goes through the same brute-force-protected check
+        a real login would, so repeated wrong attempts here lock the account
+        exactly like a failed login does)."""
+        if not current_password or not new_password:
+            return False, "Trenutna i nova lozinka su obavezne!"
+        user, error = self.users.authenticate(username, current_password)
+        if not user:
+            if error and error.startswith("locked:"):
+                remaining = error.split(":")[1]
+                return False, f"Nalog zaključan! Pokušajte ponovo za {remaining} minuta."
+            return False, "Pogrešna trenutna lozinka!"
+        self.users.update_password(user_id, new_password)
+        return True, "Lozinka promenjena"
+
+    def change_own_pin(self, user_id: int, username: str, role: str, current_password: str, pin: str) -> Tuple[bool, str]:
+        """Self-service PIN set/change/clear - requires the current password.
+        Admin accounts can never have a PIN (same rule as the admin-managed path)."""
+        if role == 'admin':
+            return False, "Administratorski nalozi ne mogu imati PIN"
+        if not current_password:
+            return False, "Trenutna lozinka je obavezna!"
+        user, error = self.users.authenticate(username, current_password)
+        if not user:
+            if error and error.startswith("locked:"):
+                remaining = error.split(":")[1]
+                return False, f"Nalog zaključan! Pokušajte ponovo za {remaining} minuta."
+            return False, "Pogrešna trenutna lozinka!"
+        self.users.set_pin(user_id, pin)
+        return True, "PIN sačuvan" if pin else "PIN uklonjen"
+
     def get_all_users(self) -> List[dict]:
         """Get all users (admin only)"""
         return self.users.get_all_users()
@@ -1120,6 +1299,9 @@ class RefundService:
         sale_data = self.unified_sales.get_sale_with_items(sale_id)
         if not sale_data:
             return False, f"Prodaja #{sale_id} nije pronađena"
+
+        if sale_data['sale'].get('sale_type', 'fiscal') != 'fiscal':
+            return False, "Nefiskalna prodaja se ne može refundirati"
 
         sold_items = sale_data['items']
         already_refunded = self.refunds.get_refunded_quantities_for_sale(sale_id)
@@ -1310,6 +1492,19 @@ class TableService:
         """Get all tables"""
         return self.tables.get_all()
 
+    DEFAULT_TABLE_NAME = "Сто 1"
+
+    def get_or_create_default_table(self) -> dict:
+        """The one permanent table used in restaurant mode when the Tables
+        add-on isn't active - created lazily on first use, found by name
+        afterward. Bypasses grid placement validation (position doesn't
+        matter - there's no floor plan to show it on)."""
+        existing = self.tables.get_by_name(self.DEFAULT_TABLE_NAME)
+        if existing:
+            return existing
+        table_id = self.tables.create(self.DEFAULT_TABLE_NAME, 0, 0, 4, 'rectangle')
+        return self.tables.get_by_id(table_id)
+
     def get_tables_with_status(self) -> List[dict]:
         """Get all active tables with their current status (for grid display)"""
         tables = self.tables.get_tables_with_status()
@@ -1367,11 +1562,16 @@ class TableService:
         return False, "Greška pri ažuriranju"
 
     def delete_table(self, table_id: int) -> Tuple[bool, str]:
-        """Delete a table (only if not occupied)"""
-        # Check if table has open session
+        """Delete a table (only if not occupied). A table whose only open
+        session has no orders counts as empty - same definition as
+        get_tables_with_status uses for the floor-plan display - so that
+        leftover empty session is closed out first instead of silently
+        blocking deletion or being left as an orphaned row."""
         session = self.sessions.get_open_session(table_id)
         if session:
-            return False, "Ne možete obrisati zauzet sto!"
+            if self.orders.get_session_total(session['id']) > 0:
+                return False, "Ne možete obrisati zauzet sto!"
+            self.sessions.close_session(session['id'])
 
         success = self.tables.delete(table_id)
         if success:
@@ -1384,10 +1584,11 @@ class TableService:
         if not table:
             return False, "Sto nije pronađen"
 
-        # Check if trying to deactivate occupied table
+        # Check if trying to deactivate occupied table (an open session with
+        # no orders counts as empty, same as get_tables_with_status)
         if table['is_active']:
             session = self.sessions.get_open_session(table_id)
-            if session:
+            if session and self.orders.get_session_total(session['id']) > 0:
                 return False, "Ne možete deaktivirati zauzet sto!"
 
         new_status = not table['is_active']
@@ -1410,6 +1611,16 @@ class TableService:
 
         session_id = self.sessions.open_session(table_id, waiter_id)
         return True, "Sto otvoren", session_id
+
+    def mark_visit_opened(self, table_id: int, waiter_id: int = None) -> Tuple[bool, str, Optional[int]]:
+        """Called once when the table screen is (re)opened - not on every
+        background poll - so every order currently on the table has its
+        quantity captured as its new locked floor (see _is_order_locked)."""
+        success, message, session_id = self.open_table(table_id, waiter_id)
+        if not success:
+            return success, message, None
+        self.orders.snapshot_locked_quantities(session_id)
+        return True, "Poseta otvorena", session_id
 
     def close_table(self, session_id: int, payment_type: str = 'cash') -> Tuple[bool, str]:
         """Close a table (finalize payment)"""
@@ -1439,9 +1650,14 @@ class TableService:
         session_id: int,
         item_id: int,
         quantity: float = 1.0,
-        notes: str = ""
+        notes: str = "",
+        waiter_id: Optional[int] = None
     ) -> Tuple[bool, str]:
-        """Add an item to a table's order (aggregates if item already exists)"""
+        """Add an item to a table's order (aggregates if item already exists).
+
+        waiter_id, when given, is whoever is adding right now - it updates
+        the session's waiter so "served by" tracks whoever is actively
+        working the table, not just whoever happened to open it first."""
         # Get item from inventory
         item = self.inventory.get_by_id(item_id)
         if not item:
@@ -1472,14 +1688,32 @@ class TableService:
         # Update session total
         total = self.orders.get_session_total(session_id)
         self.sessions.update_total(session_id, total)
+        if waiter_id is not None:
+            self.sessions.update_waiter(session_id, waiter_id)
 
         return True, msg
+
+    def _is_order_locked(self, order: dict, new_quantity: float = 0) -> bool:
+        """An order's locked_quantity is the floor it had at the start of the
+        current table visit (set by snapshot_locked_quantities) - decreasing
+        below that floor, or removing it entirely, is blocked unless the
+        admin-configured setting allows it. Freely adding more on top of the
+        floor (or decreasing down to it) is always allowed."""
+        return new_quantity < (order.get('locked_quantity') or 0)
+
+    def _reopened_order_edit_allowed(self) -> bool:
+        if not self.settings:
+            return False
+        return self.settings.get('restaurant_allow_reopened_order_edit', 'disallowed') == 'allowed'
 
     def remove_order(self, order_id: int) -> Tuple[bool, str]:
         """Remove an order from a table"""
         order = self.orders.get_by_id(order_id)
         if not order:
             return False, "Porudžbina nije pronađena"
+
+        if self._is_order_locked(order, 0) and not self._reopened_order_edit_allowed():
+            return False, "Stavka je naručena u prethodnoj poseti stolu - samo administrator to može dozvoliti"
 
         session_id = order['session_id']
         item_name = order['item_name']
@@ -1498,8 +1732,19 @@ class TableService:
         if not order:
             return False, "Porudžbina nije pronađena"
 
+        if self._is_order_locked(order, new_quantity) and not self._reopened_order_edit_allowed():
+            return False, "Stavka je naručena u prethodnoj poseti stolu - samo administrator to može dozvoliti"
+
         if new_quantity <= 0:
             return self.remove_order(order_id)
+
+        if order['status'] != 'ordered' and new_quantity > order['quantity']:
+            # Already sent to the kitchen - the increase becomes a new,
+            # unprinted row rather than silently growing a row the kitchen
+            # was already told about (a decrease on an already-printed row
+            # still just shrinks it in place, as before).
+            delta = new_quantity - order['quantity']
+            return self.add_order(order['session_id'], order['item_id'], delta, order.get('notes', ''))
 
         success = self.orders.update_quantity(order_id, new_quantity, order['unit_price'])
         if success:
@@ -1512,6 +1757,18 @@ class TableService:
     def get_table_orders(self, session_id: int) -> List[dict]:
         """Get all orders for a session"""
         return self.orders.get_session_orders(session_id)
+
+    def get_orders_for_print(self, session_id: int) -> List[dict]:
+        """All orders for a session, with item_type resolved from the item's
+        category (falls back to the item's own item_type, then 'other')."""
+        return self.orders.get_session_orders_for_print(session_id)
+
+    def get_unsent_food_orders(self, session_id: int) -> List[dict]:
+        """Food orders not yet sent to the kitchen printer."""
+        return [
+            o for o in self.get_orders_for_print(session_id)
+            if o['status'] == 'ordered' and o['item_type'] == 'food'
+        ]
 
     def get_table_total(self, session_id: int) -> float:
         """Get total for a session"""
@@ -1553,6 +1810,141 @@ class TableService:
         return self.sessions.get_last_ticket(session_id)
 
 
+class TablePrintService:
+    """Prints kitchen/bill tickets for a restaurant table, and settles a
+    table without going through a normal fiscal checkout (the hidden
+    Ctrl+F12 action). Kept separate from TableService, which is already
+    large and is about order/session CRUD rather than printing."""
+
+    def __init__(self, table_repo, session_repo, order_repo,
+                 table_service: 'TableService', printer, pos_service=None):
+        self.tables = table_repo
+        self.sessions = session_repo
+        self.orders = order_repo
+        self.table_service = table_service
+        self.printer = printer
+        self.pos = pos_service
+
+    def _table_context(self, table_id: int) -> Tuple[Optional[dict], str]:
+        session = self.sessions.get_open_session(table_id)
+        if not session:
+            return None, ""
+        table = self.tables.get_by_id(table_id)
+        table_name = table['name'] if table else f"Sto {table_id}"
+        return session, table_name
+
+    def print_kitchen_incremental(self, table_id: int, waiter_name: Optional[str] = None) -> Dict[str, Any]:
+        """Send only not-yet-printed food items to the kitchen printer."""
+        session, table_name = self._table_context(table_id)
+        if not session:
+            return {"printed": False, "count": 0, "message": "Sto nije otvoren", "ticket_text": ""}
+
+        session_id = session['id']
+        unsent = self.table_service.get_unsent_food_orders(session_id)
+        if not unsent:
+            return {"printed": False, "count": 0, "message": "Nema novih jela za kuhinju", "ticket_text": ""}
+
+        order_ids = [o['id'] for o in unsent]
+        claimed_ids = self.orders.claim_for_print(order_ids)
+        claimed = [o for o in unsent if o['id'] in claimed_ids]
+        if not claimed:
+            return {"printed": False, "count": 0, "message": "Stavke je već poslao neko drugi", "ticket_text": ""}
+
+        ticket_printer = OrderTicketPrinter(width=self.printer.get_width('kitchen'))
+        ticket_text = ticket_printer.generate_kitchen_ticket(table_name, claimed, waiter_name)
+
+        if not self.printer.is_enabled('kitchen'):
+            # No physical printer configured (dev/testing without hardware).
+            # The claim stays in place - these items are considered sent, so
+            # they're never shown again on the next print - only an actual
+            # send failure below rolls the claim back.
+            self.table_service.save_last_ticket(session_id, ticket_text)
+            return {"printed": False, "count": len(claimed), "message": "Kuhinjski štampač nije podešen (prikaz)", "ticket_text": ticket_text}
+
+        success, msg = self.printer.print_text('kitchen', ticket_text)
+        if not success:
+            self.orders.release_claim(claimed_ids)
+            return {"printed": False, "count": len(claimed), "message": msg, "ticket_text": ticket_text}
+
+        self.table_service.save_last_ticket(session_id, ticket_text)
+        return {"printed": True, "count": len(claimed), "message": f"Poslato u kuhinju: {len(claimed)} stavki", "ticket_text": ticket_text}
+
+    def build_bill_text(self, session_id: int, table_name: str, waiter_name: Optional[str] = None) -> str:
+        orders = self.table_service.get_orders_for_print(session_id)
+        ticket_printer = OrderTicketPrinter(width=self.printer.get_width('kitchen'))
+        return ticket_printer.generate_bill_ticket(table_name, orders, waiter_name)
+
+    def print_full_bill(self, table_id: int, waiter_name: Optional[str] = None) -> Dict[str, Any]:
+        """Print the full current order with prices. Never touches order status."""
+        session, table_name = self._table_context(table_id)
+        if not session:
+            return {"printed": False, "message": "Sto nije otvoren", "ticket_text": ""}
+
+        session_id = session['id']
+        orders = self.table_service.get_orders_for_print(session_id)
+        if not orders:
+            return {"printed": False, "message": "Sto nema porudžbina", "ticket_text": ""}
+
+        ticket_text = self.build_bill_text(session_id, table_name, waiter_name)
+
+        if not self.printer.is_enabled('kitchen'):
+            return {"printed": False, "message": "Štampač nije podešen", "ticket_text": ticket_text}
+
+        success, msg = self.printer.print_text('kitchen', ticket_text)
+        return {"printed": success, "message": msg, "ticket_text": ticket_text}
+
+    def settle_table(self, table_id: int, payment: 'PaymentInfo', fiscal: bool,
+                     print_bill: bool, waiter_name: Optional[str] = None) -> Dict[str, Any]:
+        """Finalize a table's orders into a sale (fiscal or non-fiscal) and
+        free the table, optionally printing the full bill first. Orders are
+        aggregated by item_id first, since an item can be split across
+        several table_orders rows (e.g. after a kitchen print splits off a
+        later, unprinted delta)."""
+        if self.pos is None:
+            return {"success": False, "message": "POS servis nije dostupan"}
+
+        session = self.sessions.get_open_session(table_id)
+        if not session:
+            return {"success": False, "message": "Sto nije otvoren"}
+        session_id = session['id']
+
+        orders = self.table_service.get_orders_for_print(session_id)
+        if not orders:
+            return {"success": False, "message": "Sto nema porudžbina"}
+
+        ticket_text = ""
+        if print_bill:
+            table = self.tables.get_by_id(table_id)
+            table_name = table['name'] if table else f"Sto {table_id}"
+            ticket_text = self.build_bill_text(session_id, table_name, waiter_name)
+
+        totals: Dict[int, float] = {}
+        for o in orders:
+            totals[o['item_id']] = totals.get(o['item_id'], 0) + o['quantity']
+        items = [{"id": item_id, "quantity": qty} for item_id, qty in totals.items()]
+
+        result = self.pos.sell_items(items, payment, fiscal=fiscal)
+        if not result.success:
+            return {"success": False, "message": result.message}
+
+        self.table_service.close_table(session_id, payment.payment_type)
+
+        print_ok = False
+        if print_bill:
+            if self.printer.is_enabled('kitchen'):
+                print_ok, _ = self.printer.print_text('kitchen', ticket_text)
+        else:
+            print_ok = True
+
+        return {
+            "success": True,
+            "sale_id": result.sale_id,
+            "message": result.message,
+            "print_ok": print_ok,
+            "ticket_text": ticket_text,
+        }
+
+
 class CategoryService:
     """Service for managing item categories"""
 
@@ -1568,7 +1960,8 @@ class CategoryService:
         """Get a specific category by ID"""
         return self.categories.get_by_id(category_id)
 
-    def create_category(self, name: str, display_order: int = 0, icon: str = "") -> Tuple[bool, str, Optional[int]]:
+    def create_category(self, name: str, display_order: int = 0, icon: str = "",
+                        menu_group: Optional[str] = None) -> Tuple[bool, str, Optional[int]]:
         """
         Create a new category
 
@@ -1577,6 +1970,8 @@ class CategoryService:
         """
         if not name or not name.strip():
             return False, "Naziv kategorije je obavezan!", None
+        if menu_group not in (None, "food", "drink"):
+            return False, "Nevažeća grupa menija", None
 
         # Check for duplicate name
         existing = self.categories.get_by_name(name.strip())
@@ -1584,12 +1979,13 @@ class CategoryService:
             return False, f"Kategorija '{name}' već postoji!", None
 
         try:
-            category_id = self.categories.create(name.strip(), display_order, icon)
+            category_id = self.categories.create(name.strip(), display_order, icon, menu_group)
             return True, f"Kategorija '{name}' kreirana", category_id
         except Exception as e:
             return False, f"Greška: {str(e)}", None
 
-    def update_category(self, category_id: int, name: str, display_order: int, icon: str) -> Tuple[bool, str]:
+    def update_category(self, category_id: int, name: str, display_order: int, icon: str,
+                        menu_group: Optional[str] = None) -> Tuple[bool, str]:
         """
         Update a category
 
@@ -1598,6 +1994,8 @@ class CategoryService:
         """
         if not name or not name.strip():
             return False, "Naziv kategorije je obavezan!"
+        if menu_group not in (None, "food", "drink"):
+            return False, "Nevažeća grupa menija"
 
         # Check for duplicate name (excluding current category)
         existing = self.categories.get_by_name(name.strip())
@@ -1605,7 +2003,7 @@ class CategoryService:
             return False, f"Kategorija '{name}' već postoji!"
 
         try:
-            success = self.categories.update(category_id, name.strip(), display_order, icon)
+            success = self.categories.update(category_id, name.strip(), display_order, icon, menu_group)
             if success:
                 return True, f"Kategorija '{name}' ažurirana"
             return False, "Greška pri ažuriranju kategorije"

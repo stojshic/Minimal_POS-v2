@@ -4,6 +4,7 @@ Exposes REST API endpoints for table management, ordering, and printing.
 """
 
 import os
+import app_paths
 from datetime import datetime, timedelta
 from typing import Optional, List
 from fastapi import FastAPI, HTTPException, Depends, status, Query
@@ -531,7 +532,7 @@ def health_check():
 # ============================================================
 
 # Get the directory where this script is located
-SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+SCRIPT_DIR = app_paths.bundle_dir()
 WAITER_APP_DIR = os.path.join(SCRIPT_DIR, "waiter_app")
 
 # Serve static files (CSS, JS, icons)

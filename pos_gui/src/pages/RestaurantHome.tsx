@@ -35,7 +35,7 @@ const RestaurantHome = () => {
   }
 
   return (
-    <div className="flex flex-col h-[calc(100vh-48px)] overflow-hidden p-4 lg:p-6 gap-4">
+    <div className="flex flex-col h-[calc(100vh-var(--topbar-h,48px))] overflow-hidden p-4 lg:p-6 gap-4">
       <div>
         <h1 className="text-2xl font-bold text-foreground font-display">Столови</h1>
         <p className="text-sm text-muted-foreground">Кликни на сто да унесеш/наставиш поручивање</p>
@@ -80,7 +80,7 @@ const RestaurantHome = () => {
                     {occupied && (
                       <span className="text-xs font-bold text-primary font-mono">{fmt(table.total)} РСД</span>
                     )}
-                    {table.waiter_name && (
+                    {occupied && table.waiter_name && (
                       <span className="text-[10px] text-muted-foreground truncate max-w-full px-1">
                         {table.waiter_name}
                       </span>

@@ -46,6 +46,10 @@ export interface TableOrderItem {
   status: string;
   notes: string;
   created_at: string;
+  /** The quantity this row had at the start of the current table visit -
+   * decreasing below this floor (or removing the row) is blocked unless the
+   * admin "reopened order edit" setting allows it. 0 = not locked at all. */
+  locked_quantity: number;
 }
 
 export interface TableOrder {
@@ -55,12 +59,21 @@ export interface TableOrder {
 }
 
 export interface TablePayment {
-  payment_type: "cash" | "card" | "split";
+  payment_type: "cash" | "card" | "split" | "sponsor" | "wire_transfer";
   cash_amount?: number;
   card_amount?: number;
   amount_tendered?: number;
   change_given?: number;
   customer_id?: number | null;
+  buyer_pib?: string | null;
+  sponsor_buyer_id?: number | null;
+}
+
+export interface PrintResult {
+  printed: boolean;
+  count?: number;
+  message: string;
+  ticket_text: string;
 }
 
 export const tablesApi = {
@@ -69,6 +82,7 @@ export const tablesApi = {
     api.put("/restaurant/grid", { rows, cols }).then((r) => r.data),
 
   list: (): Promise<RestaurantTable[]> => api.get("/tables").then((r) => r.data),
+  getDefault: (): Promise<RestaurantTable> => api.get("/tables/default").then((r) => r.data),
   create: (data: TableInput) => api.post("/tables", data).then((r) => r.data),
   update: (id: number, data: TableInput) => api.put(`/tables/${id}`, data).then((r) => r.data),
   toggleActive: (id: number) => api.put(`/tables/${id}/toggle-active`).then((r) => r.data),
@@ -78,6 +92,8 @@ export const tablesApi = {
   status: (): Promise<TableStatus[]> => api.get("/tables/status").then((r) => r.data),
   getOrder: (tableId: number): Promise<TableOrder> =>
     api.get(`/tables/${tableId}/order`).then((r) => r.data),
+  openVisit: (tableId: number): Promise<{ success: boolean; session_id: number }> =>
+    api.post(`/tables/${tableId}/open-visit`).then((r) => r.data),
   addOrderItem: (tableId: number, item_id: number, quantity = 1, notes = ""): Promise<TableOrder> =>
     api.post(`/tables/${tableId}/order-items`, { item_id, quantity, notes }).then((r) => r.data),
   updateOrderItem: (orderId: number, quantity: number) =>
@@ -85,4 +101,10 @@ export const tablesApi = {
   removeOrderItem: (orderId: number) => api.delete(`/table-order-items/${orderId}`),
   close: (tableId: number, payment: TablePayment): Promise<{ success: boolean; sale_id: number; message: string }> =>
     api.post(`/tables/${tableId}/close`, payment).then((r) => r.data),
+  printKitchen: (tableId: number): Promise<PrintResult> =>
+    api.post(`/tables/${tableId}/print-kitchen`).then((r) => r.data),
+  printBill: (tableId: number): Promise<PrintResult> =>
+    api.post(`/tables/${tableId}/print-bill`).then((r) => r.data),
+  settleInternal: (tableId: number, payment: TablePayment): Promise<{ success: boolean; sale_id: number; message: string; print_ok: boolean; ticket_text: string }> =>
+    api.post(`/tables/${tableId}/settle-internal`, payment).then((r) => r.data),
 };

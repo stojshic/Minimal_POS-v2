@@ -2,16 +2,17 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
 import { Plus, Edit2, Trash2, X, Check, Tag } from "lucide-react";
-import { inventoryApi, Category } from "@/api/inventory";
+import { inventoryApi, Category, MenuGroup } from "@/api/inventory";
 import { useToast } from "@/hooks/use-toast";
 
 interface CategoryForm {
   name: string;
   icon: string;
   display_order: string;
+  menu_group: MenuGroup | null;
 }
 
-const emptyForm: CategoryForm = { name: "", icon: "", display_order: "0" };
+const emptyForm: CategoryForm = { name: "", icon: "", display_order: "0", menu_group: null };
 
 function CategoryDialog({
   open, onClose, onSave, initial,
@@ -23,12 +24,12 @@ function CategoryDialog({
 }) {
   const [form, setForm] = useState<CategoryForm>(
     initial
-      ? { name: initial.name, icon: initial.icon || "", display_order: String(initial.display_order ?? 0) }
+      ? { name: initial.name, icon: initial.icon || "", display_order: String(initial.display_order ?? 0), menu_group: initial.menu_group ?? null }
       : emptyForm
   );
   const [loading, setLoading] = useState(false);
 
-  function set(field: keyof CategoryForm, value: string) {
+  function set<K extends keyof CategoryForm>(field: K, value: CategoryForm[K]) {
     setForm((prev) => ({ ...prev, [field]: value }));
   }
 
@@ -40,6 +41,7 @@ function CategoryDialog({
         name: form.name,
         icon: form.icon,
         display_order: parseInt(form.display_order) || 0,
+        menu_group: form.menu_group,
       });
       onClose();
     } finally {
@@ -87,6 +89,28 @@ function CategoryDialog({
                 <label className="text-xs text-muted-foreground mb-1 block">Редослед</label>
                 <input type="number" value={form.display_order} onChange={(e) => set("display_order", e.target.value)}
                   className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono" />
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs text-muted-foreground mb-1 block">Група менија (ресторан режим)</label>
+              <div className="flex items-center gap-2 p-1 rounded-lg bg-secondary/50">
+                {([
+                  { value: null, label: "—" },
+                  { value: "food" as const, label: "Храна" },
+                  { value: "drink" as const, label: "Пиће" },
+                ]).map((opt) => (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    onClick={() => set("menu_group", opt.value)}
+                    className={`flex-1 rounded-md py-2 text-sm font-medium transition-all ${
+                      form.menu_group === opt.value ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -146,7 +170,7 @@ const CategoriesPage = () => {
   }
 
   return (
-    <div className="flex flex-col h-[calc(100vh-48px)] overflow-hidden p-4 lg:p-6 gap-4">
+    <div className="flex flex-col h-[calc(100vh-var(--topbar-h,48px))] overflow-hidden p-4 lg:p-6 gap-4">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold text-foreground font-display">Категорије</h1>
@@ -194,7 +218,17 @@ const CategoriesPage = () => {
                 className="border-t border-border hover:bg-secondary/30 transition-colors"
               >
                 <td className="px-4 py-3 text-xl">{cat.icon || "—"}</td>
-                <td className="px-4 py-3 font-medium text-foreground">{cat.name}</td>
+                <td className="px-4 py-3 font-medium text-foreground">
+                  <span className="flex items-center gap-1.5">
+                    {cat.name}
+                    {cat.menu_group === "food" && (
+                      <span className="bg-primary/15 text-primary text-[10px] rounded px-1.5 py-0.5">Храна</span>
+                    )}
+                    {cat.menu_group === "drink" && (
+                      <span className="bg-primary/15 text-primary text-[10px] rounded px-1.5 py-0.5">Пиће</span>
+                    )}
+                  </span>
+                </td>
                 <td className="px-4 py-3 text-right text-muted-foreground font-mono hidden sm:table-cell">{cat.display_order ?? 0}</td>
                 <td className="px-4 py-3">
                   <div className="flex items-center justify-end gap-1">

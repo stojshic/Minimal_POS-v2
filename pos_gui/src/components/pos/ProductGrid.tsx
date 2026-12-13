@@ -8,6 +8,7 @@ interface ProductGridProps {
   showPinButton?: boolean;
   pinnedIds?: Set<number>;
   onTogglePin?: (productId: number) => void;
+  pinPosition?: "top-left" | "top-right";
 }
 
 export function ProductGrid({
@@ -16,6 +17,7 @@ export function ProductGrid({
   showPinButton = false,
   pinnedIds,
   onTogglePin,
+  pinPosition = "top-left",
 }: ProductGridProps) {
   if (products.length === 0) {
     return (
@@ -29,8 +31,13 @@ export function ProductGrid({
     );
   }
 
+  const pinOnRight = pinPosition === "top-right";
+
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
+    <div
+      className="grid gap-3"
+      style={{ gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))" }}
+    >
       {products.map((product) => {
         const numId = Number(product.id);
         const isPinned = pinnedIds?.has(numId) ?? false;
@@ -51,12 +58,15 @@ export function ProductGrid({
               {product.price.toLocaleString("sr-RS")} РСД
             </span>
 
-            {/* Add-to-cart indicator */}
-            <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity">
-              <div className="rounded-full bg-primary p-1">
-                <Plus className="h-3 w-3 text-primary-foreground" />
+            {/* Add-to-cart indicator (shares the top-right corner with the pin
+                button, so only one of the two is shown there) */}
+            {!(showPinButton && pinOnRight) && (
+              <div className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                <div className="rounded-full bg-primary p-1">
+                  <Plus className="h-3 w-3 text-primary-foreground" />
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Pin button (top-sellers mode) */}
             {showPinButton && onTogglePin && (
@@ -66,7 +76,7 @@ export function ProductGrid({
                   onTogglePin(numId);
                 }}
                 title={isPinned ? "Откачи" : "Закачи на врх"}
-                className={`absolute top-2 left-2 rounded-full p-1 transition-all ${
+                className={`absolute top-2 ${pinOnRight ? "right-2" : "left-2"} rounded-full p-1 transition-all ${
                   isPinned
                     ? "bg-amber-400/90 text-amber-900 opacity-100"
                     : "bg-muted/80 text-muted-foreground opacity-0 group-hover:opacity-100"
@@ -76,8 +86,8 @@ export function ProductGrid({
               </button>
             )}
 
-            {/* Low-stock badge (only when pin button not shown) */}
-            {!showPinButton && product.stock <= 5 && (
+            {/* Low-stock badge (only when the same corner isn't used by the pin button) */}
+            {!(showPinButton && !pinOnRight) && product.stock <= 5 && (
               <span className="absolute top-2 left-2 text-xs bg-destructive/20 text-destructive px-1.5 py-0.5 rounded-md font-medium">
                 {product.stock} ком
               </span>

@@ -1,8 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, CreditCard, Banknote, ArrowLeftRight, Check, Printer } from "lucide-react";
+import { X, CreditCard, Banknote, ArrowLeftRight, Check, Printer, UserPlus, Landmark } from "lucide-react";
 import { Payment } from "@/api/sales";
-import { getQuickAmounts } from "@/pages/SettingsPage";
+import { settingsApi, DEFAULT_POS_PREFERENCES } from "@/api/settings";
+import { CustomerPickerDialog } from "@/components/pos/CustomerPickerDialog";
+import { customerDisplayName, customerTaxId, isBudgetUser, isLoyaltyBuyer, SelectedBuyer } from "@/lib/customer";
 
 interface PaymentDialogProps {
   open: boolean;
@@ -11,7 +14,7 @@ interface PaymentDialogProps {
   onConfirm: (payment: Payment) => Promise<void>;
 }
 
-type Method = "cash" | "card" | "combo";
+type Method = "cash" | "card" | "combo" | "wire_transfer";
 
 export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialogProps) {
   const [method, setMethod] = useState<Method>("cash");
@@ -19,33 +22,64 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
   const [cardAmount, setCardAmount] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [buyer, setBuyer] = useState<SelectedBuyer | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
 
+  useEffect(() => {
+    if (!open) {
+      setBuyer(null);
+      setPickerOpen(false);
+    }
+  }, [open]);
+
+  const isLoyalty = buyer?.kind === "customer" && isLoyaltyBuyer(buyer.customer);
+  // Wire transfer needs a real, known buyer to collect the bank transfer
+  // from - not a one-time PIB-only entry, and not the separate loyalty flow.
+  const canWireTransfer = !isLoyalty && buyer?.kind === "customer";
   const cashEmpty = cashAmount.trim() === "";
   const cashValue = parseFloat(cashAmount) || 0;
   const cardValue = parseFloat(cardAmount) || 0;
   const change = method === "cash" ? Math.max(0, (cashEmpty ? total : cashValue) - total) : 0;
   const comboValid = method !== "combo" || cashValue + cardValue >= total;
-  const quickAmounts = getQuickAmounts();
+  const { data: posPrefs } = useQuery({
+    queryKey: ["pos-preferences"],
+    queryFn: () => settingsApi.getPosPreferences(),
+  });
+  const quickAmounts = posPrefs?.quick_amounts ?? DEFAULT_POS_PREFERENCES.quick_amounts;
+
+  useEffect(() => {
+    if (method === "wire_transfer" && !canWireTransfer) setMethod("cash");
+  }, [canWireTransfer, method]);
 
   async function handleConfirm() {
     let payment: Payment;
-    if (method === "cash") {
+    if (isLoyalty && buyer?.kind === "customer") {
+      payment = { payment_type: "sponsor", sponsor_buyer_id: buyer.customer.id, cash_amount: 0, card_amount: 0, amount_tendered: 0, change_given: 0 };
+    } else if (method === "cash") {
       const tendered = cashEmpty ? total : cashValue;
       payment = { payment_type: "cash", cash_amount: total, amount_tendered: tendered, change_given: Math.max(0, tendered - total) };
     } else if (method === "card") {
       payment = { payment_type: "card", card_amount: total };
+    } else if (method === "wire_transfer") {
+      payment = { payment_type: "wire_transfer", cash_amount: 0, card_amount: 0, amount_tendered: 0, change_given: 0 };
     } else {
       payment = { payment_type: "split", cash_amount: cashValue, card_amount: cardValue, amount_tendered: cashValue, change_given: 0 };
     }
+    const withBuyer: Payment = {
+      ...payment,
+      customer_id: buyer?.kind === "customer" && !isLoyalty ? buyer.customer.id : null,
+      buyer_pib: buyer?.kind === "one_time" ? buyer.pib : null,
+    };
     setLoading(true);
     try {
-      await onConfirm(payment);
+      await onConfirm(withBuyer);
       setConfirmed(true);
       setTimeout(() => {
         setConfirmed(false);
         setCashAmount("");
         setCardAmount("");
         setMethod("cash");
+        setBuyer(null);
         onClose();
       }, 1500);
     } catch {
@@ -59,6 +93,7 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
     { id: "cash" as const, label: "Готовина", icon: Banknote },
     { id: "card" as const, label: "Картица", icon: CreditCard },
     { id: "combo" as const, label: "Комбо", icon: ArrowLeftRight },
+    ...(canWireTransfer ? [{ id: "wire_transfer" as const, label: "Безготовинско", icon: Landmark }] : []),
   ];
 
   return (
@@ -114,6 +149,45 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
                   </p>
                 </div>
 
+                <div className="px-6 pt-4">
+                  {buyer ? (
+                    <div className="flex items-center justify-between gap-2 rounded-lg bg-secondary/50 px-3 py-2.5">
+                      <div className="min-w-0">
+                        <p className="text-xs text-muted-foreground">
+                          👤 {buyer.kind === "one_time" ? "Једнократни купац" : isLoyalty ? "Лојалити" : "Купац"}
+                          {buyer.kind === "customer" && isBudgetUser(buyer.customer) && (
+                            <span className="ml-1 bg-primary/15 text-primary text-[10px] rounded px-1.5 py-0.5">Буџетски</span>
+                          )}
+                        </p>
+                        <p className="text-sm font-medium text-foreground truncate">
+                          {buyer.kind === "customer"
+                            ? isLoyalty
+                              ? buyer.customer.name
+                              : `${customerDisplayName(buyer.customer)} · ${customerTaxId(buyer.customer).label}: ${customerTaxId(buyer.customer).value || "—"}`
+                            : `ПИБ: ${buyer.pib}`}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button onClick={() => setPickerOpen(true)} className="rounded-md px-2 py-1 text-xs font-medium text-primary hover:bg-primary/10 transition-colors">
+                          Промени
+                        </button>
+                        <button onClick={() => setBuyer(null)} className="rounded-md p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors">
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      onClick={() => setPickerOpen(true)}
+                      className="w-full flex items-center justify-center gap-2 rounded-lg border border-dashed border-border py-2.5 text-sm text-muted-foreground hover:text-foreground hover:border-primary transition-colors touch-target"
+                    >
+                      <UserPlus className="h-4 w-4" />
+                      👤 Купац: Није изабран — Изабери купца
+                    </button>
+                  )}
+                </div>
+
+                {!isLoyalty && (
                 <div className="flex gap-2 px-6 pt-4">
                   {methods.map((m) => (
                     <button
@@ -128,7 +202,26 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
                     </button>
                   ))}
                 </div>
+                )}
 
+                {isLoyalty && (
+                  <div className="px-6 pt-4">
+                    <div className="rounded-lg bg-amber-500/10 border border-amber-500/20 px-4 py-3 text-sm text-muted-foreground">
+                      Без наплате — евидентира се као интерна потрошња лојалити купца.
+                    </div>
+                  </div>
+                )}
+
+                {!isLoyalty && method === "wire_transfer" && (
+                  <div className="px-6 pt-4">
+                    <div className="rounded-lg bg-primary/10 border border-primary/20 px-4 py-3 text-sm text-muted-foreground">
+                      Рачун се издаје одмах, али плаћање остаје неплаћено док уплата не стигне на рачун -
+                      означите га као плаћено касније у профилу купца.
+                    </div>
+                  </div>
+                )}
+
+                {!isLoyalty && method !== "wire_transfer" && (
                 <div className="px-6 py-4 space-y-4">
                   {(method === "cash" || method === "combo") && (
                     <div>
@@ -206,19 +299,39 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
                     </div>
                   )}
                 </div>
+                )}
 
                 <div className="px-6 pb-6">
                   <button
                     onClick={handleConfirm}
-                    disabled={loading || (method === "cash" && !cashEmpty && cashValue < total) || (method === "combo" && !comboValid)}
+                    disabled={loading || (!isLoyalty && method === "cash" && !cashEmpty && cashValue < total) || (!isLoyalty && method === "combo" && !comboValid)}
                     className="w-full touch-target rounded-lg gradient-primary py-4 text-base font-bold text-primary-foreground transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-30 disabled:cursor-not-allowed glow-primary"
                   >
-                    {loading ? "Обрада..." : "Потврди плаћање"}
+                    {loading
+                      ? "Обрада..."
+                      : isLoyalty
+                      ? "Евидентирај (без наплате)"
+                      : method === "wire_transfer"
+                      ? "Евидентирај (неплаћено)"
+                      : "Потврди плаћање"}
                   </button>
                 </div>
               </>
             )}
           </motion.div>
+          <CustomerPickerDialog
+            open={pickerOpen}
+            selected={buyer}
+            onSelect={(b) => {
+              setBuyer(b);
+              setPickerOpen(false);
+            }}
+            onClear={() => {
+              setBuyer(null);
+              setPickerOpen(false);
+            }}
+            onClose={() => setPickerOpen(false)}
+          />
         </motion.div>
       )}
     </AnimatePresence>

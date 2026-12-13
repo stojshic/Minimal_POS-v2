@@ -4,6 +4,8 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Plus, Search, Edit2, Trash2, X, Check, Package, SlidersHorizontal } from "lucide-react";
 import { inventoryApi, InventoryItem, Category } from "@/api/inventory";
 import { useToast } from "@/hooks/use-toast";
+import { useAuth } from "@/contexts/AuthContext";
+import { useFeatures } from "@/hooks/useFeatures";
 
 function fmt(n: number) {
   return (n || 0).toLocaleString("sr-RS", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -29,6 +31,8 @@ function ItemDialog({
   initial?: InventoryItem | null;
   categories: Category[];
 }) {
+  const { isAdmin } = useAuth();
+  const { features } = useFeatures();
   const [form, setForm] = useState<ItemFormData>(
     initial
       ? { item: initial.item, price: String(initial.price), quantity: String(initial.quantity), barcode: initial.barcode || "", category_id: String(initial.category_id || ""), vat_rate: String(initial.vat_rate || 20) }
@@ -92,17 +96,22 @@ function ItemDialog({
               <input value={form.item} onChange={(e) => set("item", e.target.value)} required autoFocus
                 className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors" />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className={features.quantities ? "grid grid-cols-2 gap-3" : ""}>
               <div>
                 <label className="text-xs text-muted-foreground mb-1 block">Цена (РСД) *</label>
                 <input type="number" step="0.01" value={form.price} onChange={(e) => set("price", e.target.value)} required
                   className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono" />
               </div>
-              <div>
-                <label className="text-xs text-muted-foreground mb-1 block">Количина</label>
-                <input type="number" value={form.quantity} onChange={(e) => set("quantity", e.target.value)}
-                  className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono" />
-              </div>
+              {features.quantities && (
+                <div>
+                  <label className="text-xs text-muted-foreground mb-1 block">
+                    Количина {!isAdmin && <span className="text-muted-foreground/70">(само администратор)</span>}
+                  </label>
+                  <input type="number" value={form.quantity} onChange={(e) => set("quantity", e.target.value)}
+                    disabled={!isAdmin}
+                    className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono disabled:opacity-60 disabled:cursor-not-allowed" />
+                </div>
+              )}
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -282,6 +291,8 @@ function StockAdjustDialog({
 
 const InventoryPage = () => {
   const { toast } = useToast();
+  const { isAdmin } = useAuth();
+  const { features } = useFeatures();
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
   const [editItem, setEditItem] = useState<InventoryItem | null | undefined>(undefined); // undefined = closed, null = new
@@ -332,7 +343,7 @@ const InventoryPage = () => {
   }
 
   return (
-    <div className="flex flex-col h-[calc(100vh-48px)] overflow-hidden p-4 lg:p-6 gap-4">
+    <div className="flex flex-col h-[calc(100vh-var(--topbar-h,48px))] overflow-hidden p-4 lg:p-6 gap-4">
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-foreground font-display">Залихе</h1>
@@ -366,17 +377,17 @@ const InventoryPage = () => {
               <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground hidden sm:table-cell">Баркод</th>
               <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground hidden md:table-cell">Категорија</th>
               <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Цена</th>
-              <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Залиха</th>
+              {features.quantities && <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Залиха</th>}
               <th className="px-4 py-3 w-28"></th>
             </tr>
           </thead>
           <tbody>
             {isLoading && (
-              <tr><td colSpan={6} className="text-center py-8 text-muted-foreground text-sm">Учитавање...</td></tr>
+              <tr><td colSpan={features.quantities ? 6 : 5} className="text-center py-8 text-muted-foreground text-sm">Учитавање...</td></tr>
             )}
             {!isLoading && items.length === 0 && (
               <tr>
-                <td colSpan={6}>
+                <td colSpan={features.quantities ? 6 : 5}>
                   <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
                     <Package className="h-12 w-12 mb-3 opacity-30" />
                     <p className="text-sm">Нема артикала</p>
@@ -396,24 +407,32 @@ const InventoryPage = () => {
                 <td className="px-4 py-3 text-muted-foreground font-mono text-xs hidden sm:table-cell">{item.barcode || "—"}</td>
                 <td className="px-4 py-3 text-muted-foreground text-xs hidden md:table-cell">{item.category_name || "—"}</td>
                 <td className="px-4 py-3 text-right font-mono font-medium text-primary">{fmt(item.price)}</td>
-                <td className={`px-4 py-3 text-right font-mono font-medium ${item.quantity <= 0 ? "text-destructive" : item.quantity <= 5 ? "text-warning" : "text-foreground"}`}>
-                  {item.quantity}
-                </td>
+                {features.quantities && (
+                  <td className={`px-4 py-3 text-right font-mono font-medium ${item.quantity <= 0 ? "text-destructive" : item.quantity <= 5 ? "text-warning" : "text-foreground"}`}>
+                    {item.quantity}
+                  </td>
+                )}
                 <td className="px-4 py-3">
                   <div className="flex items-center justify-end gap-1">
-                    <button onClick={() => setAdjustItem(item)}
-                      title="Корекција залиха"
-                      className="rounded-md p-1.5 text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors">
-                      <SlidersHorizontal className="h-4 w-4" />
-                    </button>
-                    <button onClick={() => setEditItem(item)}
-                      className="rounded-md p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors">
-                      <Edit2 className="h-4 w-4" />
-                    </button>
-                    <button onClick={() => handleDelete(item)}
-                      className="rounded-md p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors">
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    {isAdmin && (
+                      <>
+                        {features.quantities && (
+                          <button onClick={() => setAdjustItem(item)}
+                            title="Корекција залиха"
+                            className="rounded-md p-1.5 text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors">
+                            <SlidersHorizontal className="h-4 w-4" />
+                          </button>
+                        )}
+                        <button onClick={() => setEditItem(item)}
+                          className="rounded-md p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors">
+                          <Edit2 className="h-4 w-4" />
+                        </button>
+                        <button onClick={() => handleDelete(item)}
+                          className="rounded-md p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors">
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </td>
               </motion.tr>

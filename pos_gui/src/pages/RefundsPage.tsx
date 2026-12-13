@@ -6,6 +6,7 @@ import { RefreshCw, Search, CreditCard, Banknote, Calendar, CheckSquare } from "
 import { refundsApi } from "@/api/refunds";
 import { salesApi, RefundableItem } from "@/api/sales";
 import { useToast } from "@/hooks/use-toast";
+import { DatePicker } from "@/components/ui/date-picker";
 
 function fmt(n: number) {
   return (n || 0).toLocaleString("sr-RS", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -140,7 +141,7 @@ const RefundsPage = () => {
   );
 
   return (
-    <div className="flex flex-col h-[calc(100vh-48px)] overflow-auto p-4 lg:p-6 gap-6">
+    <div className="flex flex-col h-[calc(100vh-var(--topbar-h,48px))] overflow-auto p-4 lg:p-6 gap-6">
       <div>
         <h1 className="text-2xl font-bold text-foreground font-display">Повраћаји</h1>
         <p className="text-sm text-muted-foreground">Обрада повраћаја робе</p>
@@ -316,12 +317,7 @@ const RefundsPage = () => {
               <Calendar className="h-4 w-4 text-primary" />
               Повраћаји за дан
             </h3>
-            <input
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              className="rounded-lg border border-border bg-secondary px-3 py-1.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors"
-            />
+            <DatePicker value={date} onChange={setDate} className="bg-secondary py-1.5" />
           </div>
 
           <div className="flex-1 overflow-auto space-y-2">

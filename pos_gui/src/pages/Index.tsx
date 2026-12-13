@@ -9,7 +9,7 @@ import { PaymentDialog } from "@/components/pos/PaymentDialog";
 import { ShoppingCart, X, Receipt } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { inventoryApi, InventoryItem, Category, TopSellerItem } from "@/api/inventory";
-import { TOP_SELLERS_LIMIT_KEY, TOP_SELLERS_LIMIT_DEFAULT } from "./SettingsPage";
+import { settingsApi, DEFAULT_POS_PREFERENCES } from "@/api/settings";
 import { salesApi, Payment, SaleResult } from "@/api/sales";
 import { useToast } from "@/hooks/use-toast";
 import { Product } from "@/data/products";
@@ -35,16 +35,19 @@ interface SaleReceipt {
   change: number;
 }
 
-const RECEIPT_CLOSE_KEY = "pos-receipt-close-ms";
-
 function SaleReceiptDialog({ receipt, onClose }: { receipt: SaleReceipt | null; onClose: () => void }) {
+  const { data: posPrefs } = useQuery({
+    queryKey: ["pos-preferences"],
+    queryFn: () => settingsApi.getPosPreferences(),
+  });
+
   useEffect(() => {
     if (!receipt) return;
-    const ms = parseInt(localStorage.getItem(RECEIPT_CLOSE_KEY) || "3000", 10);
+    const ms = posPrefs?.receipt_close_ms ?? DEFAULT_POS_PREFERENCES.receipt_close_ms;
     if (ms === 0) return;
     const t = setTimeout(onClose, ms);
     return () => clearTimeout(t);
-  }, [receipt, onClose]);
+  }, [receipt, onClose, posPrefs]);
 
   if (!receipt) return null;
   function fmt(n: number) {
@@ -157,10 +160,11 @@ const Index = () => {
     enabled: !isTopSellers,
   });
 
-  const topSellersLimit = parseInt(
-    localStorage.getItem(TOP_SELLERS_LIMIT_KEY) || String(TOP_SELLERS_LIMIT_DEFAULT),
-    10
-  );
+  const { data: indexPosPrefs } = useQuery({
+    queryKey: ["pos-preferences"],
+    queryFn: () => settingsApi.getPosPreferences(),
+  });
+  const topSellersLimit = indexPosPrefs?.top_sellers_limit ?? DEFAULT_POS_PREFERENCES.top_sellers_limit;
 
   const { data: topSellersData = [] } = useQuery({
     queryKey: ["top-sellers-items", topSellersLimit],
@@ -270,6 +274,9 @@ const Index = () => {
     try {
       const result: SaleResult = await salesApi.process(saleItems, payment);
       cart.clearCart();
+      // So items just sold immediately count toward "top sellers" instead of
+      // waiting out the query's staleTime.
+      queryClient.invalidateQueries({ queryKey: ["top-sellers-items"] });
       const change = payment.change_given ?? 0;
       setLastReceipt({ saleId: result.sale_id, items: cartSnapshot, total: totalSnapshot, payment, change });
     } catch (err: any) {
@@ -282,7 +289,7 @@ const Index = () => {
   }
 
   return (
-    <div className="flex h-[calc(100vh-48px)] overflow-hidden">
+    <div className="flex h-[calc(100vh-var(--topbar-h,48px))] overflow-hidden">
       <div className="flex-1 flex flex-col overflow-hidden p-4 gap-4">
         <SearchBar
           value={search}

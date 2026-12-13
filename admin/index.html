@@ -293,13 +293,14 @@
               <th>PIB</th>
               <th>Prodavnica</th>
               <th>Tip</th>
+              <th>Dodaci</th>
               <th>Status</th>
               <th>Ističe</th>
               <th style="width:130px">Akcije</th>
             </tr>
           </thead>
           <tbody id="licenses-body">
-            <tr class="empty-row"><td colspan="6">Učitavanje...</td></tr>
+            <tr class="empty-row"><td colspan="7">Učitavanje...</td></tr>
           </tbody>
         </table>
       </div>
@@ -409,6 +410,24 @@
             <option value="false">❌ Ne</option>
           </select>
         </div>
+      </div>
+      <div class="field">
+        <label>Dodaci (plaćeni moduli)</label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:4px">
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;font-weight:400">
+            <input type="checkbox" id="feat-quantities"> Količine (zalihe, prijem, dobavljači)
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;font-weight:400">
+            <input type="checkbox" id="feat-tables"> Stolovi (restoran režim)
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;font-weight:400">
+            <input type="checkbox" id="feat-multi_cashier"> Više kasira
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;font-weight:400">
+            <input type="checkbox" id="feat-b2b"> B2B (kupci, eFaktura)
+          </label>
+        </div>
+        <div class="field-hint">Bez ovoga, prodavnica ima samo osnovni POS (prodaja, fiskalni računi, jedan nalog).</div>
       </div>
       <div class="field">
         <label>Napomena</label>
@@ -672,7 +691,7 @@ function renderLicenses() {
 function renderLicenseRows(list) {
   const tbody = document.getElementById('licenses-body');
   if (list.length === 0) {
-    tbody.innerHTML = '<tr class="empty-row"><td colspan="6">Nema licenci</td></tr>';
+    tbody.innerHTML = '<tr class="empty-row"><td colspan="7">Nema licenci</td></tr>';
     return;
   }
   tbody.innerHTML = list.map(l => {
@@ -692,6 +711,7 @@ function renderLicenseRows(list) {
         </td>
         <td>${custName(l)}</td>
         <td><span class="badge badge-blue">${licTypeLabel(l.type)}</span></td>
+        <td>${featureBadges(l.features)}</td>
         <td>${statusBadge}</td>
         <td style="font-size:12px;color:${expiryColor(l)}">${expLabel}</td>
         <td>
@@ -706,6 +726,19 @@ function renderLicenseRows(list) {
   }).join('');
 }
 
+const FEATURE_KEYS = ['quantities', 'tables', 'multi_cashier', 'b2b'];
+
+function setFeatureCheckboxes(features) {
+  const f = features || {};
+  FEATURE_KEYS.forEach(k => { document.getElementById('feat-' + k).checked = !!f[k]; });
+}
+
+function readFeatureCheckboxes() {
+  const f = {};
+  FEATURE_KEYS.forEach(k => { f[k] = document.getElementById('feat-' + k).checked; });
+  return f;
+}
+
 function openNewLicense() {
   document.getElementById('lic-id').value        = '';
   document.getElementById('lic-pib').value       = '';
@@ -715,6 +748,7 @@ function openNewLicense() {
   document.getElementById('lic-active').value    = 'true';
   document.getElementById('lic-expires').value   = nextMonth();
   document.getElementById('lic-notes').value     = '';
+  setFeatureCheckboxes({});
   document.getElementById('lic-modal-title').textContent = 'Nova licenca';
   openModal('modal-license');
 }
@@ -730,6 +764,7 @@ function editLicense(id) {
   document.getElementById('lic-active').value   = String(l.active);
   document.getElementById('lic-expires').value  = l.expires_at ? l.expires_at.slice(0,10) : '';
   document.getElementById('lic-notes').value    = l.notes || '';
+  setFeatureCheckboxes(l.features);
   document.getElementById('lic-modal-title').textContent = 'Izmeni licencu';
   openModal('modal-license');
 }
@@ -746,6 +781,7 @@ async function saveLicense() {
     active:      document.getElementById('lic-active').value === 'true',
     expires_at:  document.getElementById('lic-expires').value || null,
     notes:       document.getElementById('lic-notes').value.trim() || null,
+    features:    readFeatureCheckboxes(),
   };
 
   let error;
@@ -973,6 +1009,17 @@ function custName(l) {
 
 function licTypeLabel(type) {
   return { monthly: 'Mesečna', yearly: 'Godišnja' }[type] || type;
+}
+
+const FEATURE_LABELS = { quantities: 'Količine', tables: 'Stolovi', multi_cashier: 'Više kasira', b2b: 'B2B' };
+
+function featureBadges(features) {
+  const f = features || {};
+  const active = FEATURE_KEYS.filter(k => f[k]);
+  if (active.length === 0) return '<span style="font-size:11px;color:var(--muted)">Osnovni POS</span>';
+  return active.map(k =>
+    `<span class="badge badge-blue" title="${FEATURE_LABELS[k]}" style="margin-right:3px">${FEATURE_LABELS[k]}</span>`
+  ).join('');
 }
 
 function expiryLabel(l) {
