@@ -1,0 +1,108 @@
+import pytest
+
+from fiscal_device import FiscalDeviceError, InvoiceType, TransactionType
+from fiscal_device_service import FiscalDeviceService
+from mock_fiscal_device_server import make_server
+
+
+@pytest.fixture
+def mock_device():
+    server, state, base_url = make_server()
+    try:
+        yield state, base_url
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def _sale_data(payment_type="cash", **payment_overrides):
+    payment_info = {"payment_type": payment_type, **payment_overrides}
+    return {
+        "items": [
+            {"item": "Pepsi 2 l", "price": 110.0, "quantity": 1, "vat_rate": 0.20, "total": 110.0},
+            {"item": "Hleb", "price": 90.0, "quantity": 1, "vat_rate": 0.10, "total": 90.0},
+        ],
+        "payment_info": payment_info,
+        "customer_info": None,
+    }
+
+
+def test_resolve_label_matches_live_tax_rates(mock_device):
+    _, base_url = mock_device
+    service = FiscalDeviceService(base_url, pin="1111")
+    assert service.resolve_label(0.20) == "A"
+    assert service.resolve_label(0.10) == "Đ"
+
+
+def test_resolve_label_no_match_raises(mock_device):
+    _, base_url = mock_device
+    service = FiscalDeviceService(base_url, pin="1111")
+    with pytest.raises(FiscalDeviceError):
+        service.resolve_label(0.17)
+
+
+def test_create_invoice_happy_path(mock_device):
+    state, base_url = mock_device
+    service = FiscalDeviceService(base_url, pin="1111")
+
+    result = service.create_invoice(_sale_data(), invoice_type=InvoiceType.NORMAL,
+                                     transaction_type=TransactionType.SALE)
+
+    assert result["invoiceNumber"].startswith("MOCK0001")
+    sent = state.invoices_received[0]
+    assert sent["invoiceType"] == 0
+    assert sent["transactionType"] == 0
+    assert sent["payment"] == [{"amount": 200.0, "paymentType": 1}]
+    assert sent["items"][0]["labels"] == ["A"]
+    assert sent["items"][1]["labels"] == ["Đ"]
+
+
+def test_split_payment_builds_two_entries(mock_device):
+    state, base_url = mock_device
+    service = FiscalDeviceService(base_url, pin="1111")
+
+    service.create_invoice(_sale_data("split", cash_amount=50.0, card_amount=150.0))
+
+    sent = state.invoices_received[0]
+    assert sent["payment"] == [
+        {"amount": 50.0, "paymentType": 1},
+        {"amount": 150.0, "paymentType": 2},
+    ]
+
+
+def test_missing_pin_raises_before_any_call(mock_device):
+    _, base_url = mock_device
+    service = FiscalDeviceService(base_url, pin=None)
+    with pytest.raises(FiscalDeviceError):
+        service.create_invoice(_sale_data())
+
+
+def test_wrong_pin_raises(mock_device):
+    _, base_url = mock_device
+    service = FiscalDeviceService(base_url, pin="0000")
+    with pytest.raises(FiscalDeviceError):
+        service.create_invoice(_sale_data())
+
+
+def test_retries_once_when_device_demands_pin_again(mock_device):
+    """Simulates the card being removed/re-inserted mid-session (status
+    code 1500): the service should silently re-verify and retry, rather
+    than failing the sale."""
+    state, base_url = mock_device
+    service = FiscalDeviceService(base_url, pin="1111")
+    service.ensure_pin_verified()
+
+    state.force_pin_required_once = True
+    result = service.create_invoice(_sale_data())
+
+    assert result["invoiceNumber"].startswith("MOCK0001")
+    assert len(state.invoices_received) == 1
+
+
+def test_training_invoice_type_when_not_fiscal_mode(mock_device):
+    state, base_url = mock_device
+    service = FiscalDeviceService(base_url, pin="1111")
+
+    service.print_sale_receipt(_sale_data(), fiscal_mode=False)
+
+    assert state.invoices_received[0]["invoiceType"] == int(InvoiceType.TRAINING)
