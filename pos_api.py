@@ -13,7 +13,7 @@ import app_paths
 from datetime import datetime, timedelta
 from typing import Optional, List, Literal
 
-from fastapi import FastAPI, HTTPException, Depends, Query
+from fastapi import FastAPI, HTTPException, Depends, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
@@ -23,6 +23,8 @@ from jose import JWTError, jwt
 
 from config import API_CONFIG, POS_API_CONFIG, STORE_CONFIG, CONFIG, LICENSE_CONFIG, PRINTER_CONFIG, FISCAL_DEVICE_CONFIG
 from fiscal_device_service import create_fiscal_device_service
+from pdf_kalkulacija import generate_kalkulacija
+from pdf_customer_card import generate_customer_card
 from pos_db_layer import (
     Database,
     UserRepository,
@@ -33,6 +35,7 @@ from pos_db_layer import (
     InvoiceRepository,
     RefundRepository,
     CustomerRepository,
+    CustomerPaymentRepository,
     SupplierRepository,
     StockAdjustmentRepository,
     SettingsRepository,
@@ -102,6 +105,7 @@ def get_services() -> dict:
         invoice_repo  = InvoiceRepository(db)
         refund_repo   = RefundRepository(db)
         customer_repo = CustomerRepository(db)
+        customer_payment_repo = CustomerPaymentRepository(db)
         supplier_repo = SupplierRepository(db)
         adj_repo      = StockAdjustmentRepository(db)
         settings_repo = SettingsRepository(db)
@@ -157,6 +161,7 @@ def get_services() -> dict:
             "user_repo":     user_repo,
             "settings":      settings_repo,
             "customer":      customer_repo,
+            "customer_payment": customer_payment_repo,
             "supplier":      supplier_repo,
             "adj_repo":      adj_repo,
             "stock_adjust":  StockAdjustmentService(inv_repo, adj_repo),
@@ -261,6 +266,16 @@ class UpdateInventoryItem(BaseModel):
     item_type: Optional[str] = None
 
 
+def _normalize_barcode(value: Optional[str]) -> Optional[str]:
+    """"" means "no barcode" - store that as NULL, not "", so the inventory
+    table's barcode UNIQUE constraint doesn't collide between two items that
+    both have none (SQLite treats each NULL as distinct, but "" == "")."""
+    if value is None:
+        return None
+    value = value.strip()
+    return value or None
+
+
 class CategoryCreate(BaseModel):
     name: str
     display_order: int = 0
@@ -280,7 +295,10 @@ class RefundRequest(BaseModel):
     item_name: Optional[str] = None   # required when whole_receipt=False
     quantity: float = 1
     refund_method: str                 # 'cash' | 'card'
-    reason: str = ""
+    # 'error' (standard - restocks) or 'budget_user' (Budzetski korisnik /
+    # JBKJS cashless-sale fiscal workaround required by Serbian law - does
+    # NOT restock, since the goods were genuinely sold)
+    reason_code: Literal["error", "budget_user"] = "error"
     whole_receipt: bool = False
 
 
@@ -290,12 +308,24 @@ class InvoiceItemModel(BaseModel):
     quantity: float
     barcode: Optional[str] = None
     vat_rate: float = 0.20
+    purchase_price: float = 0
 
 
 class CreateInvoice(BaseModel):
     invoice_number: str
     items: List[InvoiceItemModel]
     supplier: str = ""
+    date: Optional[str] = None
+    due_date: str = ""
+
+
+def _validate_invoice_required_fields(body: CreateInvoice) -> None:
+    """Broj fakture and Dobavljac are both required to receive goods - mirrors
+    the disabled Sacuvaj button on the frontend, re-checked here since that's
+    just a UI convenience."""
+    missing = [label for label, value in (("Broj fakture", body.invoice_number), ("Dobavljac", body.supplier)) if not value.strip()]
+    if missing:
+        raise HTTPException(status_code=400, detail=f"Obavezna polja: {', '.join(missing)}")
 
 
 class CreateUser(BaseModel):
@@ -363,7 +393,9 @@ class CustomerCreate(BaseModel):
     name: str
     company_name: str = ""
     pib: str = ""
+    mb: str = ""
     jmbg: str = ""
+    jbkjs: str = ""
     address: str = ""
     city: str = ""
     postal_code: str = ""
@@ -379,7 +411,9 @@ class CustomerUpdate(BaseModel):
     name: str
     company_name: str = ""
     pib: str = ""
+    mb: str = ""
     jmbg: str = ""
+    jbkjs: str = ""
     address: str = ""
     city: str = ""
     postal_code: str = ""
@@ -391,16 +425,57 @@ class CustomerUpdate(BaseModel):
     is_loyalty_buyer: bool = False
 
 
+class CustomerPaymentCreate(BaseModel):
+    amount: float
+    payment_date: str
+    notes: str = ""
+
+
+def _validate_customer_required_fields(body: "CustomerCreate | CustomerUpdate") -> None:
+    """A "Pravno lice" (company) customer must have Naziv, PIB and MB - mirrors
+    the required fields enforced in the add/edit form, re-checked here since
+    the frontend validation is just a UI convenience. JBKJS is optional and
+    is itself what marks a company "Budzetski korisnik" (is_budget_user is
+    derived from its presence on the frontend, not a separate flag)."""
+    if body.is_loyalty_buyer or not body.is_company:
+        return
+    missing = [label for label, value in (("PIB", body.pib), ("MB", body.mb)) if not value.strip()]
+    if missing:
+        raise HTTPException(status_code=400, detail=f"Obavezna polja za pravno lice: {', '.join(missing)}")
+
+
 class SupplierCreate(BaseModel):
     name: str
+    company_name: str = ""
+    pib: str = ""
+    mb: str = ""
+    address: str = ""
+    city: str = ""
+    postal_code: str = ""
     phone: str = ""
+    email: str = ""
     notes: str = ""
 
 
 class SupplierUpdate(BaseModel):
     name: str
+    company_name: str = ""
+    pib: str = ""
+    mb: str = ""
+    address: str = ""
+    city: str = ""
+    postal_code: str = ""
     phone: str = ""
+    email: str = ""
     notes: str = ""
+
+
+def _validate_supplier_required_fields(body: "SupplierCreate | SupplierUpdate") -> None:
+    """A supplier is always a company - same required fields as a "Pravno
+    lice" customer (Naziv, PIB, MB), minus JBKJS which doesn't apply here."""
+    missing = [label for label, value in (("PIB", body.pib), ("MB", body.mb)) if not value.strip()]
+    if missing:
+        raise HTTPException(status_code=400, detail=f"Obavezna polja za dobavljaca: {', '.join(missing)}")
 
 
 class StockAdjustRequest(BaseModel):
@@ -822,7 +897,7 @@ def add_inventory_item(
         item=body.name,
         price=body.price,
         quantity=quantity,
-        barcode=body.barcode,
+        barcode=_normalize_barcode(body.barcode),
         vat_rate=body.vat_rate,
         item_type=body.item_type,
         category_id=body.category_id or 1,
@@ -848,7 +923,7 @@ def update_inventory_item(
     svc["inventory"].update_item(
         item_id=item_id,
         name=body.name         if body.name         is not None else existing["item"],
-        barcode=body.barcode   if body.barcode       is not None else existing.get("barcode"),
+        barcode=_normalize_barcode(body.barcode) if body.barcode is not None else existing.get("barcode"),
         price=body.price       if body.price         is not None else existing["price"],
         quantity=body.quantity if (can_set_quantity and body.quantity is not None) else existing["quantity"],
         vat_rate=body.vat_rate if body.vat_rate       is not None else existing.get("vat_rate", 0.20),
@@ -1131,12 +1206,15 @@ def create_customer(
     svc = get_services()
     if not body.is_loyalty_buyer and not svc["license"].has_feature("b2b"):
         raise HTTPException(status_code=403, detail="Dodatak \"b2b\" nije aktivan za ovu licencu")
+    _validate_customer_required_fields(body)
     try:
         cid = svc["customer"].create(
             name=body.name,
             company_name=body.company_name,
             pib=body.pib,
+            mb=body.mb,
             jmbg=body.jmbg,
+            jbkjs=body.jbkjs,
             address=body.address,
             city=body.city,
             postal_code=body.postal_code,
@@ -1163,12 +1241,15 @@ def update_customer(
         raise HTTPException(status_code=404, detail="Customer not found")
     if not body.is_loyalty_buyer and not svc["license"].has_feature("b2b"):
         raise HTTPException(status_code=403, detail="Dodatak \"b2b\" nije aktivan za ovu licencu")
+    _validate_customer_required_fields(body)
     svc["customer"].update(
         customer_id=customer_id,
         name=body.name,
         company_name=body.company_name,
         pib=body.pib,
+        mb=body.mb,
         jmbg=body.jmbg,
+        jbkjs=body.jbkjs,
         address=body.address,
         city=body.city,
         postal_code=body.postal_code,
@@ -1208,6 +1289,152 @@ def get_customer_unpaid_wire_transfers(
     return svc["unified_sales"].get_unpaid_wire_transfers(customer_id)
 
 
+def _build_customer_ledger(svc, customer_id: int, start: Optional[str], end: Optional[str]) -> dict:
+    """Kartica kupca as an actual Duguje/Potrazuje/Saldo running ledger
+    (the format the business already uses on paper), not a purchases list.
+
+    Only wire-transfer sales create Duguje (debt) rows - a cash/card sale is
+    settled in full the moment it's rung up, so it never belongs on a debt
+    ledger at all (same reasoning "Istorija" already uses for what counts as
+    unpaid). Potrazuje rows come from two, non-overlapping sources: logged
+    Kartica kupca payments (customer_payments - dated when the money was
+    actually received), and a bill History's "mark paid" button settled
+    directly without going through that ledger (sales.paid_at is only ever
+    set by that path - CustomerPaymentRepository's own FIFO settlement never
+    touches it, so there's no double-counting between the two).
+    """
+    all_sales = svc["unified_sales"].get_sales_with_items_by_customer(customer_id)
+    all_payments = svc["customer_payment"].get_all(customer_id)
+
+    entries = []
+    for row in all_sales:
+        sale = row["sale"]
+        if sale["payment_type"] != "wire_transfer":
+            continue
+        entries.append({
+            "date": sale["created_at"][:10],
+            "ref": f"Racun #{sale['id']}",
+            "kind": "sale",
+            "items": row["items"],
+            "duguje": sale["total_amount"],
+            "potrazuje": 0.0,
+        })
+        if sale.get("paid") and sale.get("paid_at"):
+            entries.append({
+                "date": sale["paid_at"][:10],
+                "ref": f"Racun #{sale['id']}",
+                "kind": "settled",
+                "items": [],
+                "duguje": 0.0,
+                "potrazuje": sale["total_amount"],
+            })
+    for p in all_payments:
+        entries.append({
+            "date": p["payment_date"],
+            "ref": f"Uplata #{p['id']}",
+            "kind": "payment",
+            "notes": p.get("notes") or "",
+            "items": [],
+            "duguje": 0.0,
+            "potrazuje": p["amount"],
+        })
+    entries.sort(key=lambda e: (e["date"], e["ref"]))
+
+    opening_balance = sum(e["duguje"] - e["potrazuje"] for e in entries if start and e["date"] < start)
+
+    period_entries = [e for e in entries if (not start or e["date"] >= start) and (not end or e["date"] <= end)]
+    running = opening_balance
+    rows = []
+    for e in period_entries:
+        running += e["duguje"] - e["potrazuje"]
+        rows.append({**e, "saldo": running})
+
+    total_duguje = sum(e["duguje"] for e in period_entries)
+    total_potrazuje = sum(e["potrazuje"] for e in period_entries)
+
+    return {
+        "opening_balance": opening_balance,
+        "rows": rows,
+        "total_duguje": total_duguje,
+        "total_potrazuje": total_potrazuje,
+        "closing_balance": opening_balance + total_duguje - total_potrazuje,
+    }
+
+
+@app.get("/api/customers/{customer_id}/card")
+def get_customer_card(
+    customer_id: int,
+    start: str = Query("", description="YYYY-MM-DD, inclusive"),
+    end: str = Query("", description="YYYY-MM-DD, inclusive"),
+    token_data: dict = Depends(verify_token),
+):
+    """Kartica kupca: the Duguje/Potrazuje/Saldo ledger for the given period
+    (or lifetime, with no start/end)."""
+    svc = get_services()
+    customer = svc["customer"].get_by_id(customer_id)
+    if not customer:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    if not svc["license"].has_feature("b2b"):
+        raise HTTPException(status_code=403, detail="Dodatak \"b2b\" nije aktivan za ovu licencu")
+
+    ledger = _build_customer_ledger(svc, customer_id, start or None, end or None)
+
+    return {
+        "customer": customer,
+        "opening_balance": ledger["opening_balance"],
+        "rows": ledger["rows"],
+        "total_duguje": ledger["total_duguje"],
+        "total_potrazuje": ledger["total_potrazuje"],
+        "closing_balance": ledger["closing_balance"],
+    }
+
+
+@app.post("/api/customers/{customer_id}/payments", status_code=201)
+def create_customer_payment(
+    customer_id: int,
+    body: CustomerPaymentCreate,
+    token_data: dict = Depends(verify_token),
+):
+    svc = get_services()
+    if not svc["customer"].get_by_id(customer_id):
+        raise HTTPException(status_code=404, detail="Customer not found")
+    if not svc["license"].has_feature("b2b"):
+        raise HTTPException(status_code=403, detail="Dodatak \"b2b\" nije aktivan za ovu licencu")
+    if body.amount <= 0:
+        raise HTTPException(status_code=400, detail="Iznos mora biti veci od nule")
+    payment_id = svc["customer_payment"].create(
+        customer_id=customer_id,
+        amount=body.amount,
+        payment_date=body.payment_date,
+        notes=body.notes,
+        created_by=token_data.get("user_id"),
+    )
+    return {"success": True, "id": payment_id}
+
+
+@app.get("/api/customers/{customer_id}/card/pdf")
+def get_customer_card_pdf(
+    customer_id: int,
+    start: str = Query("", description="YYYY-MM-DD, inclusive"),
+    end: str = Query("", description="YYYY-MM-DD, inclusive"),
+    token_data: dict = Depends(verify_token),
+):
+    svc = get_services()
+    customer = svc["customer"].get_by_id(customer_id)
+    if not customer:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    if not svc["license"].has_feature("b2b"):
+        raise HTTPException(status_code=403, detail="Dodatak \"b2b\" nije aktivan za ovu licencu")
+
+    ledger = _build_customer_ledger(svc, customer_id, start or None, end or None)
+    pdf_bytes = generate_customer_card(customer, ledger, start or None, end or None)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="kartica_kupca_{customer_id}.pdf"'},
+    )
+
+
 # ============================================================
 # Suppliers
 # ============================================================
@@ -1231,8 +1458,20 @@ def create_supplier(
     _feat: dict = Depends(require_feature("quantities")),
 ):
     svc = get_services()
+    _validate_supplier_required_fields(body)
     try:
-        sid = svc["supplier"].create(name=body.name, phone=body.phone, notes=body.notes)
+        sid = svc["supplier"].create(
+            name=body.name,
+            company_name=body.company_name,
+            pib=body.pib,
+            mb=body.mb,
+            address=body.address,
+            city=body.city,
+            postal_code=body.postal_code,
+            phone=body.phone,
+            email=body.email,
+            notes=body.notes,
+        )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return svc["supplier"].get_by_id(sid)
@@ -1248,7 +1487,20 @@ def update_supplier(
     svc = get_services()
     if not svc["supplier"].get_by_id(supplier_id):
         raise HTTPException(status_code=404, detail="Supplier not found")
-    svc["supplier"].update(supplier_id, name=body.name, phone=body.phone, notes=body.notes)
+    _validate_supplier_required_fields(body)
+    svc["supplier"].update(
+        supplier_id,
+        name=body.name,
+        company_name=body.company_name,
+        pib=body.pib,
+        mb=body.mb,
+        address=body.address,
+        city=body.city,
+        postal_code=body.postal_code,
+        phone=body.phone,
+        email=body.email,
+        notes=body.notes,
+    )
     return svc["supplier"].get_by_id(supplier_id)
 
 
@@ -1304,7 +1556,7 @@ def process_refund(
         item_name=req.item_name,
         quantity=req.quantity,
         refund_method=req.refund_method,
-        reason=req.reason,
+        reason_code=req.reason_code,
         user_id=token_data.get("user_id"),
         whole_receipt=req.whole_receipt,
     )
@@ -1344,6 +1596,7 @@ def create_invoice(
     token_data: dict = Depends(verify_token),
     _feat: dict = Depends(require_feature("quantities")),
 ):
+    _validate_invoice_required_fields(req)
     svc = get_services()
     items = [
         InvoiceItem(
@@ -1352,11 +1605,12 @@ def create_invoice(
             quantity=i.quantity,
             barcode=i.barcode,
             vat_rate=i.vat_rate,
+            purchase_price=i.purchase_price,
         )
         for i in req.items
     ]
     success, message, invoice_id = svc["pos"].create_invoice_from_items(
-        req.invoice_number, items, req.supplier
+        req.invoice_number, items, req.supplier, req.date, req.due_date
     )
     if not success:
         raise HTTPException(status_code=400, detail=message)
@@ -1374,6 +1628,26 @@ def get_invoice(
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
     return invoice
+
+
+@app.get("/api/invoices/{invoice_id}/pdf")
+def get_invoice_kalkulacija_pdf(
+    invoice_id: int,
+    token_data: dict = Depends(verify_token),
+    _feat: dict = Depends(require_feature("quantities")),
+):
+    """The printable A4 "Kalkulacija cena" document for a receiving - the
+    purchase-side breakdown (Nabavna/Prodajna vrednost, PDV) per article."""
+    svc = get_services()
+    invoice = svc["invoice"].get_invoice_details(invoice_id)
+    if not invoice:
+        raise HTTPException(status_code=404, detail="Invoice not found")
+    pdf_bytes = generate_kalkulacija(invoice["header"], invoice["items"])
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="kalkulacija_{invoice_id}.pdf"'},
+    )
 
 
 # ============================================================
@@ -1743,7 +2017,8 @@ def add_table_order_item(table_id: int, req: TableOrderAddRequest, token_data: d
 @app.put("/api/table-order-items/{order_id}")
 def update_table_order_item(order_id: int, req: TableOrderQuantityRequest, token_data: dict = Depends(verify_token)):
     svc = get_services()
-    success, message = svc["table"].update_order_quantity(order_id, req.quantity)
+    is_admin = token_data.get("role") == "admin"
+    success, message = svc["table"].update_order_quantity(order_id, req.quantity, is_admin=is_admin)
     if not success:
         raise HTTPException(status_code=400, detail=message)
     return {"success": True, "message": message}
@@ -1752,7 +2027,8 @@ def update_table_order_item(order_id: int, req: TableOrderQuantityRequest, token
 @app.delete("/api/table-order-items/{order_id}", status_code=204)
 def delete_table_order_item(order_id: int, token_data: dict = Depends(verify_token)):
     svc = get_services()
-    success, message = svc["table"].remove_order(order_id)
+    is_admin = token_data.get("role") == "admin"
+    success, message = svc["table"].remove_order(order_id, is_admin=is_admin)
     if not success:
         raise HTTPException(status_code=400, detail=message)
 

@@ -52,7 +52,12 @@ function ItemDialog({
         item: form.item,
         price: parseFloat(form.price) || 0,
         quantity: parseInt(form.quantity) || 0,
-        barcode: form.barcode || undefined,
+        // Editing an existing item must send "" through when the field was
+        // cleared, so the backend can tell "cleared" apart from "untouched"
+        // (and clear it) - omitting it here would just leave the old value.
+        // Adding a new item has no old value to preserve, so an empty field
+        // is simply left out.
+        barcode: initial ? form.barcode : (form.barcode || undefined),
         category_id: form.category_id ? parseInt(form.category_id) : undefined,
         vat_rate: parseFloat(form.vat_rate) || 20,
       });

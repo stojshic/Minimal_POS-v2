@@ -7,11 +7,22 @@ import { useToast } from "@/hooks/use-toast";
 
 interface SupplierForm {
   name: string;
+  company_name: string;
+  pib: string;
+  mb: string;
+  address: string;
+  city: string;
+  postal_code: string;
   phone: string;
+  email: string;
   notes: string;
 }
 
-const emptyForm: SupplierForm = { name: "", phone: "", notes: "" };
+const emptyForm: SupplierForm = {
+  name: "", company_name: "", pib: "", mb: "",
+  address: "", city: "", postal_code: "",
+  phone: "", email: "", notes: "",
+};
 
 function SupplierDialog({
   open, onClose, onSave, initial,
@@ -22,7 +33,20 @@ function SupplierDialog({
   initial?: Supplier | null;
 }) {
   const [form, setForm] = useState<SupplierForm>(
-    initial ? { name: initial.name, phone: initial.phone || "", notes: initial.notes || "" } : emptyForm
+    initial
+      ? {
+          name: initial.name,
+          company_name: initial.company_name || "",
+          pib: initial.pib || "",
+          mb: initial.mb || "",
+          address: initial.address || "",
+          city: initial.city || "",
+          postal_code: initial.postal_code || "",
+          phone: initial.phone || "",
+          email: initial.email || "",
+          notes: initial.notes || "",
+        }
+      : emptyForm
   );
   const [loading, setLoading] = useState(false);
 
@@ -54,9 +78,9 @@ function SupplierDialog({
           initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }}
           transition={{ type: "spring", bounce: 0.2 }}
           onClick={(e) => e.stopPropagation()}
-          className="w-full max-w-md rounded-2xl border border-border bg-card shadow-card overflow-hidden"
+          className="w-full max-w-lg rounded-2xl border border-border bg-card shadow-card overflow-hidden max-h-[90vh] flex flex-col"
         >
-          <div className="flex items-center justify-between border-b border-border px-6 py-4">
+          <div className="flex items-center justify-between border-b border-border px-6 py-4 shrink-0">
             <h2 className="text-lg font-bold text-foreground font-display">
               {initial ? "Измени добављача" : "Нови добављач"}
             </h2>
@@ -65,17 +89,64 @@ function SupplierDialog({
             </button>
           </div>
 
-          <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-auto flex-1">
             <div>
               <label className="text-xs text-muted-foreground mb-1 block">Назив *</label>
               <input value={form.name} onChange={(e) => set("name", e.target.value)} required autoFocus
                 className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors" />
             </div>
+
             <div>
-              <label className="text-xs text-muted-foreground mb-1 block">Телефон</label>
-              <input value={form.phone} onChange={(e) => set("phone", e.target.value)}
+              <label className="text-xs text-muted-foreground mb-1 block">Назив фирме</label>
+              <input value={form.company_name} onChange={(e) => set("company_name", e.target.value)}
                 className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors" />
             </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-muted-foreground mb-1 block">ПИБ *</label>
+                <input value={form.pib} onChange={(e) => set("pib", e.target.value)} required
+                  className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono" />
+              </div>
+              <div>
+                <label className="text-xs text-muted-foreground mb-1 block">МБ *</label>
+                <input value={form.mb} onChange={(e) => set("mb", e.target.value)} required
+                  className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono" />
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs text-muted-foreground mb-1 block">Адреса</label>
+              <input value={form.address} onChange={(e) => set("address", e.target.value)}
+                className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors" />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-muted-foreground mb-1 block">Место</label>
+                <input value={form.city} onChange={(e) => set("city", e.target.value)}
+                  className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors" />
+              </div>
+              <div>
+                <label className="text-xs text-muted-foreground mb-1 block">ПТТ</label>
+                <input value={form.postal_code} onChange={(e) => set("postal_code", e.target.value)}
+                  className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono" />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-muted-foreground mb-1 block">Телефон</label>
+                <input value={form.phone} onChange={(e) => set("phone", e.target.value)}
+                  className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors" />
+              </div>
+              <div>
+                <label className="text-xs text-muted-foreground mb-1 block">E-mail</label>
+                <input type="email" value={form.email} onChange={(e) => set("email", e.target.value)}
+                  className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors" />
+              </div>
+            </div>
+
             <div>
               <label className="text-xs text-muted-foreground mb-1 block">Напомена</label>
               <textarea value={form.notes} onChange={(e) => set("notes", e.target.value)} rows={2}
@@ -171,6 +242,7 @@ const SuppliersPage = () => {
           <thead className="bg-secondary/50 sticky top-0">
             <tr>
               <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground">Назив</th>
+              <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground hidden sm:table-cell">ПИБ</th>
               <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground hidden sm:table-cell">Телефон</th>
               <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground hidden md:table-cell">Напомена</th>
               <th className="px-4 py-3 w-20"></th>
@@ -178,11 +250,11 @@ const SuppliersPage = () => {
           </thead>
           <tbody>
             {isLoading && (
-              <tr><td colSpan={4} className="text-center py-8 text-muted-foreground text-sm">Учитавање...</td></tr>
+              <tr><td colSpan={5} className="text-center py-8 text-muted-foreground text-sm">Учитавање...</td></tr>
             )}
             {!isLoading && suppliers.length === 0 && (
               <tr>
-                <td colSpan={4}>
+                <td colSpan={5}>
                   <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
                     <Truck className="h-12 w-12 mb-3 opacity-30" />
                     <p className="text-sm">Нема добављача</p>
@@ -198,7 +270,11 @@ const SuppliersPage = () => {
                 transition={{ delay: idx * 0.02 }}
                 className="border-t border-border hover:bg-secondary/30 transition-colors"
               >
-                <td className="px-4 py-3 font-medium text-foreground">{s.name}</td>
+                <td className="px-4 py-3 font-medium text-foreground">
+                  <p>{s.name}</p>
+                  {s.company_name && <p className="text-xs text-muted-foreground font-normal">{s.company_name}</p>}
+                </td>
+                <td className="px-4 py-3 font-mono text-xs text-muted-foreground hidden sm:table-cell">{s.pib || "—"}</td>
                 <td className="px-4 py-3 font-mono text-xs text-muted-foreground hidden sm:table-cell">{s.phone || "—"}</td>
                 <td className="px-4 py-3 text-muted-foreground hidden md:table-cell truncate max-w-xs">{s.notes || "—"}</td>
                 <td className="px-4 py-3">

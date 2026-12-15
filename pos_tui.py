@@ -7989,7 +7989,7 @@ class RefundItemQuantityScreen(Screen):
             margin-bottom: 1;
         }
 
-        #refund-method {
+        #refund-method, #refund-reason {
             layout: horizontal;
             height: auto;
             margin: 1 0;
@@ -8014,6 +8014,7 @@ class RefundItemQuantityScreen(Screen):
         self.user_id = user_id
         self.unified_sales = unified_sales
         self.refund_method = "cash"
+        self.reason_code = "error"
 
     def compose(self) -> ComposeResult:
         with Vertical(id="quantity-dialog"):
@@ -8037,10 +8038,9 @@ class RefundItemQuantityScreen(Screen):
             )
 
             yield Label("Razlog povraćaja:", classes="input-label")
-            yield Input(
-                placeholder="Opciono - razlog povraćaja...",
-                id="reason-input"
-            )
+            with Horizontal(id="refund-reason"):
+                yield Button("Greška", id="reason-error-btn", variant="primary")
+                yield Button("Budžetski korisnik", id="reason-budget-btn", variant="default")
 
             yield Label("Način povraćaja:", classes="input-label")
             with Horizontal(id="refund-method"):
@@ -8063,6 +8063,14 @@ class RefundItemQuantityScreen(Screen):
             self.refund_method = "card"
             event.button.variant = "primary"
             self.query_one("#cash-btn", Button).variant = "default"
+        elif event.button.id == "reason-error-btn":
+            self.reason_code = "error"
+            event.button.variant = "primary"
+            self.query_one("#reason-budget-btn", Button).variant = "default"
+        elif event.button.id == "reason-budget-btn":
+            self.reason_code = "budget_user"
+            event.button.variant = "primary"
+            self.query_one("#reason-error-btn", Button).variant = "default"
         elif event.button.id == "process-btn":
             self.process_refund()
         elif event.button.id == "cancel-btn":
@@ -8074,7 +8082,6 @@ class RefundItemQuantityScreen(Screen):
     def process_refund(self) -> None:
         """Process the refund for this item"""
         quantity_str = self.query_one("#quantity-input", Input).value.strip()
-        reason = self.query_one("#reason-input", Input).value.strip()
 
         if not quantity_str:
             self.notify("Unesite količinu!", severity="error")
@@ -8100,7 +8107,7 @@ class RefundItemQuantityScreen(Screen):
                 item_name=self.item['item'],
                 quantity=quantity,
                 refund_method=self.refund_method,
-                reason=reason,
+                reason_code=self.reason_code,
                 user_id=self.user_id
             )
 
@@ -8175,7 +8182,7 @@ class RefundConfirmScreen(Screen):
             margin-bottom: 1;
         }
 
-        #refund-method {
+        #refund-method, #refund-reason {
             layout: horizontal;
             height: auto;
             margin: 1 0;
@@ -8201,6 +8208,7 @@ class RefundConfirmScreen(Screen):
         self.user_id = user_id
         self.unified_sales = unified_sales
         self.refund_method = "cash"
+        self.reason_code = "error"
 
     def compose(self) -> ComposeResult:
         # Calculate totals
@@ -8229,10 +8237,9 @@ class RefundConfirmScreen(Screen):
             )
 
             yield Label("Razlog povraćaja:", classes="input-label")
-            yield Input(
-                placeholder="Opciono - razlog povraćaja...",
-                id="reason-input"
-            )
+            with Horizontal(id="refund-reason"):
+                yield Button("Greška", id="reason-error-btn", variant="primary")
+                yield Button("Budžetski korisnik", id="reason-budget-btn", variant="default")
 
             yield Label("Način povraćaja:", classes="input-label")
             with Horizontal(id="refund-method"):
@@ -8252,6 +8259,14 @@ class RefundConfirmScreen(Screen):
             self.refund_method = "card"
             event.button.variant = "primary"
             self.query_one("#cash-btn", Button).variant = "default"
+        elif event.button.id == "reason-error-btn":
+            self.reason_code = "error"
+            event.button.variant = "primary"
+            self.query_one("#reason-budget-btn", Button).variant = "default"
+        elif event.button.id == "reason-budget-btn":
+            self.reason_code = "budget_user"
+            event.button.variant = "primary"
+            self.query_one("#reason-error-btn", Button).variant = "default"
         elif event.button.id == "confirm-btn":
             self.process_full_refund()
         elif event.button.id == "cancel-btn":
@@ -8262,8 +8277,6 @@ class RefundConfirmScreen(Screen):
 
     def process_full_refund(self) -> None:
         """Process refunds for all items with available quantity"""
-        reason = self.query_one("#reason-input", Input).value.strip()
-
         success_count = 0
         fail_count = 0
 
@@ -8274,7 +8287,7 @@ class RefundConfirmScreen(Screen):
                     item_name=item['item'],
                     quantity=item['quantity_available'],
                     refund_method=self.refund_method,
-                    reason=reason,
+                    reason_code=self.reason_code,
                     user_id=self.user_id
                 )
 
@@ -8428,8 +8441,6 @@ class RefundReceiptScreen(Screen):
     
     def process_full_refund(self) -> None:
         """Process refund for all items"""
-        reason = self.query_one("#reason-input", Input).value.strip()
-        
         # Confirm first
         self.app.push_screen(
             ConfirmDialog(
@@ -8438,21 +8449,21 @@ class RefundReceiptScreen(Screen):
                 f"Broj stavki: {len(self.items)}",
                 "POTVRDA POVRAĆAJA"
             ),
-            lambda confirmed: self.do_refund(confirmed, reason) if confirmed else None
+            lambda confirmed: self.do_refund(confirmed) if confirmed else None
         )
-    
-    def do_refund(self, confirmed: bool, reason: str) -> None:
+
+    def do_refund(self, confirmed: bool) -> None:
         """Actually process the refund"""
         success_count = 0
         total_refunded = 0
-        
+
         for item in self.items:
             success, message = self.refund_service.process_refund(
                 sale_id=self.sale_id,
                 item_name=item['item'],
                 quantity=item['quantity'],
                 refund_method=self.refund_method,
-                reason=reason or "Povraćaj celog računa",
+                reason_code="error",
                 user_id=self.user_id
             )
             
@@ -8598,36 +8609,35 @@ class ProcessRefundScreen(Screen):
     def process_refund(self) -> None:
         """Process the refund"""
         quantity_str = self.query_one("#quantity-input", Input).value.strip()
-        reason = self.query_one("#reason-input", Input).value.strip()
-        
+
         if not quantity_str:
             self.notify("Unesite količinu!", severity="error")
             return
-        
+
         try:
             quantity = float(quantity_str)
-            
+
             if quantity <= 0:
                 self.notify("Količina mora biti veća od 0!", severity="error")
                 return
-            
+
             if quantity > self.quantity_sold:
                 self.notify(
                     f"Ne možete vratiti više nego što je prodato ({self.quantity_sold:.2f})!",
                     severity="error"
                 )
                 return
-            
+
             # Process refund
             success, message = self.refund_service.process_refund(
                 sale_id=self.sale_id,
                 item_name=self.item_name,
                 quantity=quantity,
                 refund_method=self.refund_method,
-                reason=reason,
+                reason_code="error",
                 user_id=self.user_id
             )
-            
+
             if success:
                 self.notify(f"✅ {message}", severity="success")
                 self.dismiss(True)

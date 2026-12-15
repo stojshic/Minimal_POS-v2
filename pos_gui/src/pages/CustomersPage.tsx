@@ -1,32 +1,35 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
-import { UserPlus, Edit2, Trash2, X, Check, Users, Search, Building2, User, Crown, Landmark } from "lucide-react";
+import { UserPlus, Edit2, Trash2, X, Check, Users, Search, Building2, User, Crown, CreditCard, Printer } from "lucide-react";
 import { customersApi, Customer } from "@/api/customers";
-import { salesApi } from "@/api/sales";
 import { useToast } from "@/hooks/use-toast";
 import { isBudgetUser, isLoyaltyBuyer } from "@/lib/customer";
 import { useHiddenMode } from "@/contexts/HiddenModeContext";
+import { DatePicker } from "@/components/ui/date-picker";
+import { openPdfBlob } from "@/lib/openPdfBlob";
+import { fmtDate } from "@/lib/format";
 
 interface CustomerForm {
   name: string;
   company_name: string;
   pib: string;
+  mb: string;
   jmbg: string;
+  jbkjs: string;
   address: string;
   city: string;
   postal_code: string;
   phone: string;
   email: string;
   is_company: boolean;
-  is_budget_user: boolean;
   notes: string;
 }
 
 const emptyForm: CustomerForm = {
-  name: "", company_name: "", pib: "", jmbg: "",
+  name: "", company_name: "", pib: "", mb: "", jmbg: "", jbkjs: "",
   address: "", city: "", postal_code: "",
-  phone: "", email: "", is_company: false, is_budget_user: false, notes: "",
+  phone: "", email: "", is_company: false, notes: "",
 };
 
 function CustomerDialog({
@@ -47,14 +50,15 @@ function CustomerDialog({
           name: initial.name,
           company_name: initial.company_name || "",
           pib: initial.pib || "",
+          mb: initial.mb || "",
           jmbg: initial.jmbg || "",
+          jbkjs: initial.jbkjs || "",
           address: initial.address || "",
           city: initial.city || "",
           postal_code: initial.postal_code || "",
           phone: initial.phone || "",
           email: initial.email || "",
           is_company: initial.is_company || false,
-          is_budget_user: !!initial.is_budget_user,
           notes: initial.notes || "",
         }
       : emptyForm
@@ -71,11 +75,11 @@ function CustomerDialog({
     try {
       const payload = revealed
         ? {
-            name: form.name, company_name: "", pib: "", jmbg: "", address: "",
+            name: form.name, company_name: "", pib: "", mb: "", jmbg: "", jbkjs: "", address: "",
             city: "", postal_code: "", phone: "", email: "", notes: "",
             is_company: false, is_budget_user: false, is_loyalty_buyer: true,
           }
-        : { ...form, is_budget_user: form.is_company && form.is_budget_user, is_loyalty_buyer: false };
+        : { ...form, is_budget_user: form.is_company && !!form.jbkjs.trim(), is_loyalty_buyer: false };
       await onSave(payload);
       hide();
       onClose();
@@ -143,48 +147,48 @@ function CustomerDialog({
             )}
 
             {!revealed && form.is_company && (
-              <label className="flex items-start gap-2 p-3 rounded-lg bg-secondary/50 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={form.is_budget_user}
-                  onChange={(e) => set("is_budget_user", e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-border accent-primary"
-                />
-                <span>
-                  <span className="text-sm font-medium text-foreground block">Буџетски корисник</span>
-                  <span className="text-xs text-muted-foreground">Јавна институција финансирана из буџета</span>
-                </span>
-              </label>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs text-muted-foreground mb-1 block">ПИБ *</label>
+                  <input value={form.pib} onChange={(e) => set("pib", e.target.value)} required
+                    className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono" />
+                </div>
+                <div>
+                  <label className="text-xs text-muted-foreground mb-1 block">МБ *</label>
+                  <input value={form.mb} onChange={(e) => set("mb", e.target.value)} required
+                    className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono" />
+                </div>
+              </div>
+            )}
+
+            {!revealed && form.is_company && (
+              <div>
+                <label className="text-xs text-muted-foreground mb-1 block">Буџетски корисник (ЈБКЈС)</label>
+                <input value={form.jbkjs} onChange={(e) => set("jbkjs", e.target.value)} placeholder="Попуните само ако је буџетски корисник"
+                  className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono placeholder:font-sans" />
+              </div>
+            )}
+
+            {!revealed && !form.is_company && (
+              <div>
+                <label className="text-xs text-muted-foreground mb-1 block">ЈМБГ</label>
+                <input value={form.jmbg} onChange={(e) => set("jmbg", e.target.value)}
+                  className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono" />
+              </div>
             )}
 
             {!revealed && (
             <div className="grid grid-cols-2 gap-3">
-              {form.is_company ? (
-                <div>
-                  <label className="text-xs text-muted-foreground mb-1 block">ПИБ</label>
-                  <input value={form.pib} onChange={(e) => set("pib", e.target.value)}
-                    className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono" />
-                </div>
-              ) : (
-                <div>
-                  <label className="text-xs text-muted-foreground mb-1 block">ЈМБГ</label>
-                  <input value={form.jmbg} onChange={(e) => set("jmbg", e.target.value)}
-                    className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono" />
-                </div>
-              )}
               <div>
                 <label className="text-xs text-muted-foreground mb-1 block">Телефон</label>
                 <input value={form.phone} onChange={(e) => set("phone", e.target.value)}
                   className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors" />
               </div>
-            </div>
-            )}
-
-            {!revealed && (
-            <div>
-              <label className="text-xs text-muted-foreground mb-1 block">E-mail</label>
-              <input type="email" value={form.email} onChange={(e) => set("email", e.target.value)}
-                className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors" />
+              <div>
+                <label className="text-xs text-muted-foreground mb-1 block">E-mail</label>
+                <input type="email" value={form.email} onChange={(e) => set("email", e.target.value)}
+                  className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors" />
+              </div>
             </div>
             )}
 
@@ -240,23 +244,81 @@ function fmtMoney(n: number) {
   return (n || 0).toLocaleString("sr-RS", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-function UnpaidWireTransfersDrawer({ customer, onClose }: { customer: Customer | null; onClose: () => void }) {
+type QuickRange = "year" | "month" | "week" | "custom";
+
+function quickRangeBounds(range: QuickRange, customStart: string, customEnd: string): { start?: string; end?: string } {
+  const now = new Date();
+  const iso = (d: Date) => d.toISOString().slice(0, 10);
+  if (range === "year") return { start: `${now.getFullYear()}-01-01`, end: `${now.getFullYear()}-12-31` };
+  if (range === "month") {
+    return { start: iso(new Date(now.getFullYear(), now.getMonth(), 1)), end: iso(new Date(now.getFullYear(), now.getMonth() + 1, 0)) };
+  }
+  if (range === "week") {
+    const mondayOffset = (now.getDay() + 6) % 7; // Mon=0 .. Sun=6
+    const monday = new Date(now);
+    monday.setDate(now.getDate() - mondayOffset);
+    const sunday = new Date(monday);
+    sunday.setDate(monday.getDate() + 6);
+    return { start: iso(monday), end: iso(sunday) };
+  }
+  return { start: customStart || undefined, end: customEnd || undefined };
+}
+
+const QUICK_RANGE_OPTIONS: { value: QuickRange; label: string }[] = [
+  { value: "year", label: "Ова година" },
+  { value: "month", label: "Овај месец" },
+  { value: "week", label: "Ова недеља" },
+  { value: "custom", label: "Прилагођено" },
+];
+
+function CustomerCardDialog({ customer, onClose }: { customer: Customer | null; onClose: () => void }) {
   const qc = useQueryClient();
   const { toast } = useToast();
-  const { data: sales = [], isLoading } = useQuery({
-    queryKey: ["customer-unpaid-wire-transfers", customer?.id],
-    queryFn: () => customersApi.getUnpaidWireTransfers(customer!.id),
+  const [quickRange, setQuickRange] = useState<QuickRange>("year");
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
+  const [paymentAmount, setPaymentAmount] = useState("");
+  const [paymentDate, setPaymentDate] = useState(new Date().toISOString().slice(0, 10));
+  const [paymentNotes, setPaymentNotes] = useState("");
+
+  const range = quickRangeBounds(quickRange, customStart, customEnd);
+
+  const { data, isLoading } = useQuery({
+    queryKey: ["customer-card", customer?.id, range.start, range.end],
+    queryFn: () => customersApi.getCard(customer!.id, range),
     enabled: customer !== null,
   });
 
-  const markPaidMutation = useMutation({
-    mutationFn: (saleId: number) => salesApi.markPaid(saleId),
+  const addPaymentMutation = useMutation({
+    mutationFn: () =>
+      customersApi.addPayment(customer!.id, {
+        amount: parseFloat(paymentAmount) || 0,
+        payment_date: paymentDate,
+        notes: paymentNotes || undefined,
+      }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["customer-unpaid-wire-transfers", customer?.id] });
-      toast({ description: "Означено као плаћено" });
+      qc.invalidateQueries({ queryKey: ["customer-card", customer?.id] });
+      setPaymentAmount("");
+      setPaymentNotes("");
+      toast({ description: "Уплата сачувана" });
     },
-    onError: (e: any) => toast({ variant: "destructive", description: e?.response?.data?.detail || "Грешка" }),
+    onError: (e: any) => toast({ variant: "destructive", description: e?.response?.data?.detail || "Грешка при чувању уплате" }),
   });
+
+  function handleAddPayment(e: React.FormEvent) {
+    e.preventDefault();
+    if (!(parseFloat(paymentAmount) > 0)) return;
+    addPaymentMutation.mutate();
+  }
+
+  async function handlePrint() {
+    if (!customer) return;
+    try {
+      await openPdfBlob(() => customersApi.getCardPdfBlob(customer.id, range));
+    } catch {
+      toast({ variant: "destructive", description: "Грешка при отварању PDF-а" });
+    }
+  }
 
   if (customer === null) return null;
 
@@ -271,38 +333,135 @@ function UnpaidWireTransfersDrawer({ customer, onClose }: { customer: Customer |
           initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }}
           transition={{ type: "spring", bounce: 0.2 }}
           onClick={(e) => e.stopPropagation()}
-          className="w-full max-w-md rounded-2xl border border-border bg-card shadow-card overflow-hidden max-h-[80vh] flex flex-col"
+          className="w-full max-w-2xl rounded-2xl border border-border bg-card shadow-card overflow-hidden max-h-[90vh] flex flex-col"
         >
           <div className="flex items-center justify-between border-b border-border px-6 py-4 shrink-0">
             <h2 className="text-lg font-bold text-foreground font-display flex items-center gap-2">
-              <Landmark className="h-5 w-5 text-primary" />
-              Неплаћено - {customer.name}
+              <CreditCard className="h-5 w-5 text-primary" />
+              Картица купца - {customer.company_name || customer.name}
             </h2>
-            <button onClick={onClose} className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
-              <X className="h-5 w-5" />
-            </button>
+            <div className="flex items-center gap-1">
+              <button onClick={handlePrint} title="Штампај (PDF)"
+                className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
+                <Printer className="h-5 w-5" />
+              </button>
+              <button onClick={onClose} className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
           </div>
 
-          <div className="overflow-auto flex-1 p-6 space-y-2">
-            {isLoading && <p className="text-sm text-muted-foreground text-center py-8">Учитавање...</p>}
-            {!isLoading && sales.length === 0 && (
-              <p className="text-sm text-muted-foreground text-center py-8">Нема неплаћених рачуна по безготовинском плаћању.</p>
-            )}
-            {sales.map((s) => (
-              <div key={s.id} className="flex items-center justify-between gap-3 rounded-lg border border-border bg-secondary/30 p-3">
-                <div className="min-w-0">
-                  <p className="font-mono font-bold text-foreground">{fmtMoney(s.total_amount)} РСД</p>
-                  <p className="text-xs text-muted-foreground">Рачун #{s.id} &middot; {s.created_at}</p>
-                </div>
-                <button
-                  onClick={() => markPaidMutation.mutate(s.id)}
-                  disabled={markPaidMutation.isPending}
-                  className="shrink-0 rounded-lg bg-success/15 px-3 py-2 text-xs font-medium text-success hover:bg-success/25 transition-colors disabled:opacity-50"
-                >
-                  Означи као плаћено
-                </button>
+          <div className="overflow-auto flex-1 p-6 space-y-4">
+            <div className="grid grid-cols-3 gap-3">
+              <div className="rounded-lg border border-border bg-secondary/30 p-3">
+                <p className="text-xs text-muted-foreground">Дугује</p>
+                <p className="font-mono text-lg font-bold text-foreground">{fmtMoney(data?.total_duguje ?? 0)} РСД</p>
               </div>
-            ))}
+              <div className="rounded-lg border border-border bg-secondary/30 p-3">
+                <p className="text-xs text-muted-foreground">Потражује</p>
+                <p className="font-mono text-lg font-bold text-foreground">{fmtMoney(data?.total_potrazuje ?? 0)} РСД</p>
+              </div>
+              <div className="rounded-lg border border-border bg-secondary/30 p-3">
+                <p className="text-xs text-muted-foreground">Салдо</p>
+                <p className={`font-mono text-lg font-bold ${(data?.closing_balance ?? 0) > 0 ? "text-destructive" : "text-success"}`}>
+                  {fmtMoney(data?.closing_balance ?? 0)} РСД
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              {QUICK_RANGE_OPTIONS.map((opt) => (
+                <button key={opt.value} type="button" onClick={() => setQuickRange(opt.value)}
+                  className={`rounded-lg px-3 py-2 text-xs font-medium transition-all ${
+                    quickRange === opt.value ? "bg-primary text-primary-foreground" : "bg-secondary text-secondary-foreground hover:bg-muted"
+                  }`}>
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            {quickRange === "custom" && (
+              <div className="grid grid-cols-2 gap-3">
+                <DatePicker value={customStart} onChange={setCustomStart} className="w-full" placeholder="Од" />
+                <DatePicker value={customEnd} onChange={setCustomEnd} className="w-full" placeholder="До" />
+              </div>
+            )}
+            <form onSubmit={handleAddPayment} className="rounded-lg border border-border bg-secondary/20 p-3 space-y-2">
+              <p className="text-xs font-medium text-foreground">Унеси уплату</p>
+              <div className="grid grid-cols-3 gap-2">
+                <input type="number" step="0.01" min="0" value={paymentAmount} onChange={(e) => setPaymentAmount(e.target.value)}
+                  placeholder="Износ" required
+                  className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono" />
+                <DatePicker value={paymentDate} onChange={setPaymentDate} className="w-full" />
+                <input type="text" value={paymentNotes} onChange={(e) => setPaymentNotes(e.target.value)}
+                  placeholder="Напомена (опционо)"
+                  className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary transition-colors" />
+              </div>
+              <button type="submit" disabled={addPaymentMutation.isPending}
+                className="w-full rounded-lg gradient-primary py-2 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all disabled:opacity-50 touch-target">
+                {addPaymentMutation.isPending ? "Чување..." : "Сачувај уплату"}
+              </button>
+            </form>
+
+            <div className="rounded-lg border border-border overflow-hidden">
+              <table className="w-full text-sm">
+                <thead className="bg-secondary/50">
+                  <tr>
+                    <th className="text-left px-3 py-2 text-xs font-medium text-muted-foreground">Датум</th>
+                    <th className="text-left px-3 py-2 text-xs font-medium text-muted-foreground">Бр.</th>
+                    <th className="text-left px-3 py-2 text-xs font-medium text-muted-foreground">Опис</th>
+                    <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Дугује</th>
+                    <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Потражује</th>
+                    <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Салдо</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {isLoading && (
+                    <tr><td colSpan={6} className="text-center py-8 text-muted-foreground text-sm">Учитавање...</td></tr>
+                  )}
+                  {!isLoading && data && (
+                    <tr className="border-t border-border bg-secondary/20">
+                      <td className="px-3 py-2 text-xs text-muted-foreground whitespace-nowrap">{range.start ? fmtDate(range.start) : "—"}</td>
+                      <td className="px-3 py-2 text-xs text-muted-foreground">0</td>
+                      <td className="px-3 py-2 text-xs text-foreground font-medium">Почетно стање</td>
+                      <td className="px-3 py-2"></td>
+                      <td className="px-3 py-2"></td>
+                      <td className="px-3 py-2 text-right font-mono text-xs text-foreground">{fmtMoney(data.opening_balance)}</td>
+                    </tr>
+                  )}
+                  {!isLoading && data?.rows.map((e, idx) => (
+                    <tr key={idx} className="border-t border-border hover:bg-secondary/20 transition-colors">
+                      <td className="px-3 py-2 text-xs text-muted-foreground whitespace-nowrap">{fmtDate(e.date)}</td>
+                      <td className="px-3 py-2 text-xs text-muted-foreground whitespace-nowrap">{e.ref}</td>
+                      <td className="px-3 py-2 text-xs text-foreground">
+                        {e.kind === "sale"
+                          ? e.items?.map((it) => `${it.item} x${it.quantity}`).join(", ") || "—"
+                          : e.kind === "settled"
+                          ? "Ручно означено плаћено"
+                          : e.notes || "Уплата"}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono text-xs text-destructive">{e.duguje ? fmtMoney(e.duguje) : ""}</td>
+                      <td className="px-3 py-2 text-right font-mono text-xs text-success">{e.potrazuje ? fmtMoney(e.potrazuje) : ""}</td>
+                      <td className="px-3 py-2 text-right font-mono text-xs font-medium text-foreground">{fmtMoney(e.saldo)}</td>
+                    </tr>
+                  ))}
+                  {!isLoading && data && data.rows.length === 0 && (
+                    <tr><td colSpan={6} className="text-center py-8 text-muted-foreground text-sm">Нема промета у изабраном периоду.</td></tr>
+                  )}
+                </tbody>
+                {!isLoading && data && (
+                  <tfoot>
+                    <tr className="border-t-2 border-border bg-secondary/30 font-bold">
+                      <td className="px-3 py-2 text-xs text-muted-foreground whitespace-nowrap"></td>
+                      <td className="px-3 py-2 text-xs text-muted-foreground whitespace-nowrap"></td>
+                      <td className="px-3 py-2 text-xs text-foreground">Укупно</td>
+                      <td className="px-3 py-2 text-right font-mono text-xs text-foreground">{fmtMoney(data.total_duguje)}</td>
+                      <td className="px-3 py-2 text-right font-mono text-xs text-foreground">{fmtMoney(data.total_potrazuje)}</td>
+                      <td className="px-3 py-2 text-right font-mono text-xs text-foreground">{fmtMoney(data.closing_balance)}</td>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
           </div>
         </motion.div>
       </motion.div>
@@ -314,7 +473,7 @@ const CustomersPage = () => {
   const { toast } = useToast();
   const qc = useQueryClient();
   const [editCustomer, setEditCustomer] = useState<Customer | null | undefined>(undefined);
-  const [unpaidCustomer, setUnpaidCustomer] = useState<Customer | null>(null);
+  const [cardCustomer, setCardCustomer] = useState<Customer | null>(null);
   const [search, setSearch] = useState("");
   // Reveals "Lojaliti" buyers in this list (the global hidden switch).
   const { revealed } = useHiddenMode();
@@ -411,7 +570,8 @@ const CustomersPage = () => {
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 transition={{ delay: idx * 0.02 }}
-                className="border-t border-border hover:bg-secondary/30 transition-colors"
+                onClick={() => !isLoyaltyBuyer(c) && setCardCustomer(c)}
+                className={`border-t border-border hover:bg-secondary/30 transition-colors ${!isLoyaltyBuyer(c) ? "cursor-pointer" : ""}`}
               >
                 <td className="px-4 py-3">
                   <div className="flex items-center gap-2">
@@ -445,18 +605,11 @@ const CustomersPage = () => {
                 <td className="px-4 py-3 font-mono text-xs text-muted-foreground hidden lg:table-cell">{isLoyaltyBuyer(c) ? "Лојалити" : c.phone || "—"}</td>
                 <td className="px-4 py-3">
                   <div className="flex items-center justify-end gap-1">
-                    {!isLoyaltyBuyer(c) && (
-                      <button onClick={() => setUnpaidCustomer(c)}
-                        title="Неплаћени рачуни (безготовинско плаћање)"
-                        className="rounded-md p-1.5 text-muted-foreground hover:text-primary hover:bg-primary/10 transition-colors">
-                        <Landmark className="h-4 w-4" />
-                      </button>
-                    )}
-                    <button onClick={() => setEditCustomer(c)}
+                    <button onClick={(e) => { e.stopPropagation(); setEditCustomer(c); }}
                       className="rounded-md p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors">
                       <Edit2 className="h-4 w-4" />
                     </button>
-                    <button onClick={() => handleDelete(c)}
+                    <button onClick={(e) => { e.stopPropagation(); handleDelete(c); }}
                       className="rounded-md p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors">
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -476,7 +629,7 @@ const CustomersPage = () => {
         initial={editCustomer ?? null}
       />
 
-      <UnpaidWireTransfersDrawer customer={unpaidCustomer} onClose={() => setUnpaidCustomer(null)} />
+      <CustomerCardDialog key={cardCustomer?.id ?? "closed"} customer={cardCustomer} onClose={() => setCardCustomer(null)} />
     </div>
   );
 };

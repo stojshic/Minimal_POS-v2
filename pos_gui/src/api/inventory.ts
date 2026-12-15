@@ -72,11 +72,17 @@ export const inventoryApi = {
         throw e;
       }),
 
-  add: (data: Partial<InventoryItem>): Promise<InventoryItem> =>
-    api.post("/inventory", data).then((r) => r.data),
+  add: (data: Partial<InventoryItem>): Promise<InventoryItem> => {
+    const { item, ...rest } = data;
+    return api.post("/inventory", { ...rest, name: item }).then((r) => r.data);
+  },
 
-  update: (id: number, data: Partial<InventoryItem>): Promise<InventoryItem> =>
-    api.put(`/inventory/${id}`, data).then((r) => r.data),
+  update: (id: number, data: Partial<InventoryItem>): Promise<InventoryItem> => {
+    const { item, ...rest } = data;
+    return api
+      .put(`/inventory/${id}`, { ...rest, ...(item !== undefined ? { name: item } : {}) })
+      .then((r) => r.data);
+  },
 
   delete: (id: number): Promise<void> =>
     api.delete(`/inventory/${id}`),

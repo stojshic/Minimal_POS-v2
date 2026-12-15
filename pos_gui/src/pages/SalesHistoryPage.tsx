@@ -10,30 +10,10 @@ import { isLoyaltyBuyer } from "@/lib/customer";
 import { useHiddenMode } from "@/contexts/HiddenModeContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
+import { fmtDate, paymentLabel } from "@/lib/format";
 
 function fmt(n: number) {
   return (n || 0).toLocaleString("sr-RS", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
-function fmtDate(ts: string) {
-  if (!ts) return "—";
-  try {
-    return new Date(ts).toLocaleString("sr-RS", {
-      day: "2-digit", month: "2-digit", year: "numeric",
-      hour: "2-digit", minute: "2-digit",
-    });
-  } catch {
-    return ts;
-  }
-}
-
-function paymentLabel(type: string) {
-  if (type === "cash") return "Готовина";
-  if (type === "card") return "Картица";
-  if (type === "split") return "Мешовито";
-  if (type === "sponsor") return "Лојалити";
-  if (type === "wire_transfer") return "Безготовинско";
-  return type;
 }
 
 function SaleDetailDrawer({ saleId, onClose }: { saleId: number; onClose: () => void }) {

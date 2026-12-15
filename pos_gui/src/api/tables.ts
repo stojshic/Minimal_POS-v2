@@ -50,6 +50,11 @@ export interface TableOrderItem {
    * decreasing below this floor (or removing the row) is blocked unless the
    * admin "reopened order edit" setting allows it. 0 = not locked at all. */
   locked_quantity: number;
+  /** How much of `quantity` has actually been sent to the kitchen printer.
+   * If this is less than `quantity` (while status is back to "ordered"),
+   * more of this item was added after the first batch was sent - only the
+   * difference still needs to go to the kitchen. */
+  sent_quantity: number;
 }
 
 export interface TableOrder {
