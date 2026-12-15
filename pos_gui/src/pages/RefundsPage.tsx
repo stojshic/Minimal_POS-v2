@@ -14,6 +14,8 @@ function fmt(n: number) {
 
 const today = () => new Date().toISOString().slice(0, 10);
 
+type ReasonCode = "error" | "budget_user";
+
 const RefundsPage = () => {
   const { toast } = useToast();
   const qc = useQueryClient();
@@ -26,7 +28,7 @@ const RefundsPage = () => {
   const [wholeReceipt, setWholeReceipt] = useState(false);
   const [selectedItem, setSelectedItem] = useState("");
   const [quantity, setQuantity] = useState(1);
-  const [reason, setReason] = useState("");
+  const [reasonCode, setReasonCode] = useState<ReasonCode>("error");
   const [refundMethod, setRefundMethod] = useState<"cash" | "card">("cash");
 
   const selectedRefundable = refundableItems.find((r) => r.item_name === selectedItem);
@@ -52,6 +54,7 @@ const RefundsPage = () => {
       setSelectedItem(first?.item_name ?? refundableRes.items[0]?.item_name ?? "");
       setQuantity(1);
       setWholeReceipt(false);
+      setReasonCode("error");
     } catch {
       toast({ variant: "destructive", description: "Продаја није пронађена" });
       setSaleData(null);
@@ -99,7 +102,7 @@ const RefundsPage = () => {
       item_name: wholeReceipt ? undefined : selectedItem,
       quantity: wholeReceipt ? undefined : quantity,
       refund_method: refundMethod,
-      reason: reason || undefined,
+      reason_code: reasonCode,
     });
   }
 
@@ -275,13 +278,36 @@ const RefundsPage = () => {
             )}
 
             <div>
-              <label className="text-xs text-muted-foreground mb-1 block">Разлог (опционо)</label>
-              <input
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-                placeholder="Нпр. неисправан производ"
-                className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors touch-target"
-              />
+              <label className="text-xs text-muted-foreground mb-1 block">Разлог повраћаја</label>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setReasonCode("error")}
+                  className={`flex-1 rounded-lg py-2.5 text-sm font-medium transition-all touch-target ${
+                    reasonCode === "error"
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-secondary text-secondary-foreground hover:bg-muted"
+                  }`}
+                >
+                  Грешка
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReasonCode("budget_user")}
+                  className={`flex-1 rounded-lg py-2.5 text-sm font-medium transition-all touch-target ${
+                    reasonCode === "budget_user"
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-secondary text-secondary-foreground hover:bg-muted"
+                  }`}
+                >
+                  Буџетски корисник
+                </button>
+              </div>
+              {reasonCode === "budget_user" && (
+                <p className="text-xs text-muted-foreground mt-1">
+                  Залихе се неће мењати - роба је заиста продата, рачун се рефундира само ради еФактуре.
+                </p>
+              )}
             </div>
 
             <button
@@ -357,6 +383,11 @@ const RefundsPage = () => {
                       <span>•</span>
                       <span>{r.reason}</span>
                     </>
+                  )}
+                  {r.restock === 0 && (
+                    <span className="rounded bg-accent/20 text-accent px-1.5 py-0.5">
+                      без промене залиха
+                    </span>
                   )}
                 </div>
               </motion.div>

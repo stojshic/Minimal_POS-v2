@@ -3,7 +3,15 @@ import * as React from "react";
 import type { ToastActionElement, ToastProps } from "@/components/ui/toast";
 
 const TOAST_LIMIT = 1;
-const TOAST_REMOVE_DELAY = 1000000;
+// How long a toast stays visible before auto-dismissing, unless the call site
+// passes its own `duration`. Driven by our own timer rather than Radix's
+// built-in per-toast timer, which it pauses on pointer-enter and never
+// resumes on a touch screen (no mouseleave event) - leaving a toast that was
+// ever tapped stuck on screen forever, which is the bug this works around.
+const DEFAULT_TOAST_DURATION = 4000;
+// How long a dismissed toast stays mounted (for its exit animation) before
+// being removed from state entirely.
+const TOAST_REMOVE_DELAY = 1000;
 
 type ToasterToast = ToastProps & {
   id: string;
@@ -155,6 +163,11 @@ function toast({ ...props }: Toast) {
       },
     },
   });
+
+  const duration = props.duration ?? DEFAULT_TOAST_DURATION;
+  if (duration !== Infinity) {
+    setTimeout(dismiss, duration);
+  }
 
   return {
     id: id,

@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
 import { Plus, Edit2, Trash2, X, Check, Tag } from "lucide-react";
 import { inventoryApi, Category, MenuGroup } from "@/api/inventory";
+import { settingsApi } from "@/api/settings";
 import { useToast } from "@/hooks/use-toast";
 
 interface CategoryForm {
@@ -14,13 +15,36 @@ interface CategoryForm {
 
 const emptyForm: CategoryForm = { name: "", icon: "", display_order: "0", menu_group: null };
 
+// Restaurant mode deals in menu items (food/drink) - kitchen & bar emoji.
+const RESTAURANT_ICON_CHOICES = [
+  "🥗", "🍲", "🍛", "🍜", "🍝", "🍳", "🥘", "🍗", "🥩", "🍖",
+  "🥓", "🧆", "🥙", "🌮", "🌯", "🫓", "🥪", "🌭", "🍔", "🍕",
+  "🥟", "🍣", "🍱", "🍤", "🦐", "🐟", "🍟", "🥬",
+  "🍰", "🧁", "🍩", "🍪", "🍮", "🍦", "🍨", "🥧", "🍫",
+  "☕", "🍵", "🧋", "🥤", "🧃", "🥛", "💧",
+  "🍺", "🍻", "🍷", "🥂", "🍸", "🍹", "🥃", "🧉", "🍾",
+];
+
+// Shop/retail mode deals in product categories, not menu items.
+const SHOP_ICON_CHOICES = [
+  "📦", "🛒", "🏷️", "🎁",
+  "🍔", "🍕", "🥤", "🍷", "🍺", "🍫", "🍬", "🚬",
+  "💡", "🔌", "🔋", "🧰", "🛠️", "🔧", "🪛", "🪚", "🧲",
+  "👕", "👖", "👗", "👟", "👜", "🧢", "🧣", "🧤", "🕶️", "👛", "💍",
+  "💄", "🧴", "🧼", "🧻", "🧹", "🧺", "🪣", "🧽", "🚿",
+  "💊", "🩹", "🌡️", "🩺",
+  "📱", "💻", "⌚", "🎧", "📷", "🖨️",
+  "🐾", "🪵", "🔩",
+];
+
 function CategoryDialog({
-  open, onClose, onSave, initial,
+  open, onClose, onSave, initial, isRestaurant,
 }: {
   open: boolean;
   onClose: () => void;
   onSave: (data: Partial<Category>) => Promise<void>;
   initial?: Category | null;
+  isRestaurant: boolean;
 }) {
   const [form, setForm] = useState<CategoryForm>(
     initial
@@ -28,6 +52,7 @@ function CategoryDialog({
       : emptyForm
   );
   const [loading, setLoading] = useState(false);
+  const iconChoices = isRestaurant ? RESTAURANT_ICON_CHOICES : SHOP_ICON_CHOICES;
 
   function set<K extends keyof CategoryForm>(field: K, value: CategoryForm[K]) {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -85,6 +110,22 @@ function CategoryDialog({
                 <input value={form.icon} onChange={(e) => set("icon", e.target.value)} placeholder="🛒"
                   className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors" />
               </div>
+              <div className="col-span-2 -mt-1">
+                <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto rounded-lg border border-border bg-secondary/50 p-2">
+                  {iconChoices.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => set("icon", emoji)}
+                      className={`rounded-md h-8 w-8 flex items-center justify-center text-lg transition-colors ${
+                        form.icon === emoji ? "bg-primary/20 ring-1 ring-primary" : "hover:bg-muted"
+                      }`}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div>
                 <label className="text-xs text-muted-foreground mb-1 block">Редослед</label>
                 <input type="number" value={form.display_order} onChange={(e) => set("display_order", e.target.value)}
@@ -92,27 +133,29 @@ function CategoryDialog({
               </div>
             </div>
 
-            <div>
-              <label className="text-xs text-muted-foreground mb-1 block">Група менија (ресторан режим)</label>
-              <div className="flex items-center gap-2 p-1 rounded-lg bg-secondary/50">
-                {([
-                  { value: null, label: "—" },
-                  { value: "food" as const, label: "Храна" },
-                  { value: "drink" as const, label: "Пиће" },
-                ]).map((opt) => (
-                  <button
-                    key={opt.label}
-                    type="button"
-                    onClick={() => set("menu_group", opt.value)}
-                    className={`flex-1 rounded-md py-2 text-sm font-medium transition-all ${
-                      form.menu_group === opt.value ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+            {isRestaurant && (
+              <div>
+                <label className="text-xs text-muted-foreground mb-1 block">Група менија</label>
+                <div className="flex items-center gap-2 p-1 rounded-lg bg-secondary/50">
+                  {([
+                    { value: null, label: "—" },
+                    { value: "food" as const, label: "Храна" },
+                    { value: "drink" as const, label: "Пиће" },
+                  ]).map((opt) => (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => set("menu_group", opt.value)}
+                      className={`flex-1 rounded-md py-2 text-sm font-medium transition-all ${
+                        form.menu_group === opt.value ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="flex gap-3 pt-2">
               <button type="button" onClick={onClose}
@@ -140,6 +183,13 @@ const CategoriesPage = () => {
     queryKey: ["categories-mgmt"],
     queryFn: () => inventoryApi.listCategories(),
   });
+
+  const { data: settings } = useQuery({
+    queryKey: ["store-settings"],
+    queryFn: () => settingsApi.get(),
+    staleTime: 5 * 60_000,
+  });
+  const isRestaurant = settings?.store_type === "restaurant";
 
   const createMutation = useMutation({
     mutationFn: (d: Partial<Category>) => inventoryApi.createCategory(d),
@@ -254,6 +304,7 @@ const CategoriesPage = () => {
         onClose={() => setEditCat(undefined)}
         onSave={handleSave}
         initial={editCat ?? null}
+        isRestaurant={isRestaurant}
       />
     </div>
   );

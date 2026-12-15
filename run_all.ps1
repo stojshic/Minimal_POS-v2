@@ -1,6 +1,9 @@
 #Requires -Version 5.1
-# Sets up (if needed) and launches the retail API, waiter API, and React GUI dev server.
-# Each service opens in its own PowerShell window; close a window to stop that service.
+# One-time setup (Python venv, pip/npm dependencies, a current frontend
+# build), then launches MinimalPOS the same way "Start MinimalPOS.vbs" does:
+# a system tray icon, no visible console windows left behind. For active
+# frontend development with hot reload instead, run `npm run dev` inside
+# pos_gui\ directly - this script is the "set it up and run it" entry point.
 
 $ErrorActionPreference = "Stop"
 
@@ -28,6 +31,7 @@ try {
     }
 
     $venvPython = Join-Path $ScriptDir ".venv\Scripts\python.exe"
+    $venvPythonw = Join-Path $ScriptDir ".venv\Scripts\pythonw.exe"
 
     if (-not (Test-Path ".venv")) {
         Write-Host "Creating Python virtual environment (.venv)..."
@@ -43,8 +47,21 @@ try {
         $needsInstall = (Get-Item "requirements.txt").LastWriteTime -gt (Get-Item $marker).LastWriteTime
     }
     if ($needsInstall) {
-        Write-Host "Installing Python dependencies (this can take a minute)..."
-        & $venvPython -m pip install -q -r requirements.txt
+        $vendorWheels = Join-Path $ScriptDir "vendor_wheels"
+        if ((Test-Path $vendorWheels) -and (Get-ChildItem $vendorWheels -Filter "*.whl" -ErrorAction SilentlyContinue)) {
+            # Pre-downloaded wheels (see vendor_wheels\README.txt) - installs
+            # straight from disk instead of fetching everything from PyPI,
+            # which is what actually takes most of the time on a fresh setup.
+            Write-Host "Installing Python dependencies (from bundled wheels, no download)..."
+            & $venvPython -m pip install -q --no-index --find-links $vendorWheels -r requirements.txt
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "Bundled wheels didn't cover everything (maybe a different Python version) - falling back to a normal download." -ForegroundColor Yellow
+                & $venvPython -m pip install -q -r requirements.txt
+            }
+        } else {
+            Write-Host "Installing Python dependencies (this can take a minute)..."
+            & $venvPython -m pip install -q -r requirements.txt
+        }
         New-Item -ItemType File -Path $marker -Force | Out-Null
     }
 
@@ -55,20 +72,22 @@ try {
         Pop-Location
     }
 
-    Write-Host "Starting services..."
-    Start-Process powershell -ArgumentList "-NoExit", "-Command", "& '$venvPython' pos_api.py" -WorkingDirectory $ScriptDir
-    Start-Process powershell -ArgumentList "-NoExit", "-Command", "& '$venvPython' api_server.py" -WorkingDirectory $ScriptDir
-    Start-Process powershell -ArgumentList "-NoExit", "-Command", "npm run dev" -WorkingDirectory (Join-Path $ScriptDir "pos_gui")
+    if (-not (Test-Path "pos_gui\dist\index.html")) {
+        Write-Host "Building the frontend (npm run build)..."
+        Push-Location pos_gui
+        npm run build
+        Pop-Location
+    }
+
+    Write-Host "Starting MinimalPOS (system tray icon, no console windows)..."
+    Start-Process $venvPythonw -ArgumentList "run_tray.py" -WorkingDirectory $ScriptDir
 
     Start-Sleep -Seconds 2
     Write-Host ""
-    Write-Host "Retail GUI:  http://localhost:8080"
-    Write-Host "Waiter app:  http://localhost:8000"
-    Write-Host "API docs:    http://localhost:8001/docs"
+    Write-Host "MinimalPOS is running - look for its icon in the system tray (near the clock)."
+    Write-Host "Click it to open the app, or right-click it to quit."
     Write-Host ""
-    Write-Host "Each service runs in its own window - close a window to stop that service."
-    Write-Host ""
-    Read-Host "Setup done. Press Enter to close this window (the 3 service windows will stay open)"
+    Read-Host "Setup done. Press Enter to close this window"
 }
 catch {
     Fail $_.Exception.Message

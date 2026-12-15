@@ -46,6 +46,7 @@ class InvoiceItem:
     quantity: float
     barcode: Optional[str] = None
     vat_rate: float = 0.20
+    purchase_price: float = 0
 
 
 class LicenseService:
@@ -344,6 +345,7 @@ class POSService:
                 sponsor_buyer_id=payment_info.sponsor_buyer_id,
                 paid=payment_info.payment_type != 'wire_transfer',
                 cashier_id=payment_info.cashier_id,
+                buyer_pib=payment_info.buyer_pib,
             )
 
             for item_data in all_items_data:
@@ -445,10 +447,15 @@ class POSService:
         self,
         invoice_number: str,
         items: List[InvoiceItem],
-        supplier: str = ""
+        supplier: str = "",
+        date: Optional[str] = None,
+        due_date: str = "",
     ) -> Tuple[bool, str, Optional[int]]:
         """
         Create invoice and add items to inventory
+
+        `date` overrides the receiving date (defaults to today); `due_date`
+        is the "Valuta placanja" - when the invoice is due to the supplier.
 
         Returns: (success, message, invoice_id)
         """
@@ -457,30 +464,35 @@ class POSService:
 
         # Create invoice header
         now = datetime.now()
-        date_str = now.strftime("%d.%m.%Y")
+        date_str = date or now.strftime("%d.%m.%Y")
         time_str = now.strftime("%H:%M")
 
         try:
-            invoice_id = self.invoices.create_invoice(invoice_number, date_str, time_str, supplier)
+            invoice_id = self.invoices.create_invoice(invoice_number, date_str, time_str, supplier, due_date)
             
             # Process each item
             for item in items:
+                # Update inventory first, so the resolved item_id (new or
+                # matched) can be snapshotted onto the invoice line below.
+                matches = self.inventory.search(item.item_name)
+                if matches and matches[0]['item'].lower() == item.item_name.lower():
+                    # Exact match - update
+                    resolved_item_id = matches[0]['id']
+                    self.inventory.update(resolved_item_id, item.price, item.quantity, vat_rate=item.vat_rate)
+                else:
+                    # Add new
+                    resolved_item_id = self.inventory.add(item.item_name, item.price, item.quantity, item.barcode, vat_rate=item.vat_rate)
+
                 # Add to invoice
                 self.invoices.add_invoice_item(
                     invoice_id=invoice_id,
                     item=item.item_name,
                     price=item.price,
-                    quantity=item.quantity
+                    quantity=item.quantity,
+                    item_id=resolved_item_id,
+                    purchase_price=item.purchase_price,
+                    vat_rate=item.vat_rate,
                 )
-                
-                # Update inventory
-                matches = self.inventory.search(item.item_name)
-                if matches and matches[0]['item'].lower() == item.item_name.lower():
-                    # Exact match - update
-                    self.inventory.update(matches[0]['id'], item.price, item.quantity, vat_rate=item.vat_rate)
-                else:
-                    # Add new
-                    self.inventory.add(item.item_name, item.price, item.quantity, item.barcode, vat_rate=item.vat_rate)
             
             return True, f"Invoice {invoice_number} created successfully", invoice_id
             
@@ -605,7 +617,10 @@ class DailyReportService:
 
         sales_data = self.unified_sales.get_sales_with_items_by_date(date)
         payment_summary = self.unified_sales.get_payment_summary_by_date(date)
-        refunds = RefundRepository(self.unified_sales.db).get_refunds_by_date(date)
+        # "Budzetski korisnik" refunds (restock=0) are a paper-only fiscal
+        # formality for a cashless sale - no money actually left the
+        # business, so they must not show up in financial reports at all.
+        refunds = [r for r in RefundRepository(self.unified_sales.db).get_refunds_by_date(date) if r.get('restock', 1)]
 
         if not sales_data and not refunds:
             return {
@@ -711,7 +726,10 @@ class DailyReportService:
         payment_summary = self.payments.get_payment_summary_by_date(date)
 
         from pos_db_layer import RefundRepository
-        refunds = RefundRepository(self.sales.db).get_refunds_by_date(date)
+        # "Budzetski korisnik" refunds (restock=0) are a paper-only fiscal
+        # formality for a cashless sale - no money actually left the
+        # business, so they must not show up in financial reports at all.
+        refunds = [r for r in RefundRepository(self.sales.db).get_refunds_by_date(date) if r.get('restock', 1)]
 
         if not sales and not refunds:
             return {
@@ -960,6 +978,11 @@ class DailyReportService:
                 current += timedelta(days=1)
         except Exception:
             pass
+
+        # "Budzetski korisnik" refunds (restock=0) are a paper-only fiscal
+        # formality for a cashless sale - no money actually left the
+        # business, so they must not show up in financial reports at all.
+        refunds = [r for r in refunds if r.get('restock', 1)]
 
         if not sales_data and not refunds:
             return {
@@ -1260,14 +1283,24 @@ class RefundService:
                 (quantity, inv_items[0]['id'])
             )
 
+    # Razlog "Budzetski korisnik" is the fiscal-receipt-then-refund-then-
+    # eFaktura workflow Serbian law requires for cashless (bezgotovinsko)
+    # sales to a budzetski korisnik (JBKJS) - the goods were genuinely sold,
+    # the refund exists only on paper, so stock must NOT go back. Any other
+    # reason ("Greska") is a real return and restocks as before.
+    REASON_CODES = {
+        'error': 'Greška',
+        'budget_user': 'Budžetski korisnik',
+    }
+
     def _record_refund_in_tx(self, cursor, original_sale_id: int, item: str, quantity: float,
                               refund_amount: float, refund_method: str, reason: str,
-                              processed_by: Optional[int]) -> int:
+                              processed_by: Optional[int], restock: bool) -> int:
         cursor.execute(
             """INSERT INTO refunds
-               (original_sale_id, item, quantity, refund_amount, reason, refund_method, processed_by)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            (original_sale_id, item, quantity, refund_amount, reason, refund_method, processed_by)
+               (original_sale_id, item, quantity, refund_amount, reason, refund_method, processed_by, restock)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (original_sale_id, item, quantity, refund_amount, reason, refund_method, processed_by, int(restock))
         )
         return cursor.lastrowid
 
@@ -1277,7 +1310,7 @@ class RefundService:
         item_name: Optional[str],
         quantity: float,
         refund_method: str,
-        reason: str = "",
+        reason_code: str = "error",
         user_id: Optional[int] = None,
         whole_receipt: bool = False,
     ) -> Tuple[bool, str]:
@@ -1288,6 +1321,9 @@ class RefundService:
         remaining (not yet refunded) items on the sale are refunded.
         Quantity validation ensures we never refund more than was sold minus
         what has already been refunded.
+
+        reason_code="budget_user" records the refund but skips restocking
+        (see REASON_CODES above); any other reason restocks as usual.
 
         The refund record(s) and the inventory restore run in one DB
         transaction, so a failure partway through never leaves refunded
@@ -1302,6 +1338,9 @@ class RefundService:
 
         if sale_data['sale'].get('sale_type', 'fiscal') != 'fiscal':
             return False, "Nefiskalna prodaja se ne može refundirati"
+
+        reason = self.REASON_CODES.get(reason_code, self.REASON_CODES['error'])
+        restock = reason_code != 'budget_user'
 
         sold_items = sale_data['items']
         already_refunded = self.refunds.get_refunded_quantities_for_sale(sale_id)
@@ -1321,9 +1360,10 @@ class RefundService:
                     price = sold_item['item_price']
                     amount = price * remaining
                     self._record_refund_in_tx(
-                        cursor, sale_id, iname, remaining, amount, refund_method, reason, user_id
+                        cursor, sale_id, iname, remaining, amount, refund_method, reason, user_id, restock
                     )
-                    self._restore_inventory_in_tx(cursor, sold_item.get('item_id'), iname, remaining)
+                    if restock:
+                        self._restore_inventory_in_tx(cursor, sold_item.get('item_id'), iname, remaining)
                     total_refund += amount
                     refunded_lines.append(f"{remaining}x {iname}")
 
@@ -1354,9 +1394,10 @@ class RefundService:
         with self.inventory.db.get_connection() as conn:
             cursor = conn.cursor()
             self._record_refund_in_tx(
-                cursor, sale_id, item_name, quantity, refund_amount, refund_method, reason, user_id
+                cursor, sale_id, item_name, quantity, refund_amount, refund_method, reason, user_id, restock
             )
-            self._restore_inventory_in_tx(cursor, sold_item.get('item_id'), item_name, quantity)
+            if restock:
+                self._restore_inventory_in_tx(cursor, sold_item.get('item_id'), item_name, quantity)
         return True, f"Povraćaj: {quantity}x {item_name} = {refund_amount:.2f} RSD"
 
 
@@ -1706,13 +1747,16 @@ class TableService:
             return False
         return self.settings.get('restaurant_allow_reopened_order_edit', 'disallowed') == 'allowed'
 
-    def remove_order(self, order_id: int) -> Tuple[bool, str]:
-        """Remove an order from a table"""
+    def remove_order(self, order_id: int, is_admin: bool = False) -> Tuple[bool, str]:
+        """Remove an order from a table. An admin always bypasses the
+        previous-visit lock - this mirrors the frontend's own
+        canEditLockedOrders check (isAdmin always unlocks the buttons there),
+        which otherwise this server-side check would silently override."""
         order = self.orders.get_by_id(order_id)
         if not order:
             return False, "Porudžbina nije pronađena"
 
-        if self._is_order_locked(order, 0) and not self._reopened_order_edit_allowed():
+        if self._is_order_locked(order, 0) and not is_admin and not self._reopened_order_edit_allowed():
             return False, "Stavka je naručena u prethodnoj poseti stolu - samo administrator to može dozvoliti"
 
         session_id = order['session_id']
@@ -1726,23 +1770,27 @@ class TableService:
             return True, f"Uklonjeno: {item_name}"
         return False, "Greška pri uklanjanju"
 
-    def update_order_quantity(self, order_id: int, new_quantity: float) -> Tuple[bool, str]:
-        """Update quantity of an existing order"""
+    def update_order_quantity(self, order_id: int, new_quantity: float, is_admin: bool = False) -> Tuple[bool, str]:
+        """Update quantity of an existing order. See remove_order for why
+        is_admin bypasses the previous-visit lock here too."""
         order = self.orders.get_by_id(order_id)
         if not order:
             return False, "Porudžbina nije pronađena"
 
-        if self._is_order_locked(order, new_quantity) and not self._reopened_order_edit_allowed():
+        if self._is_order_locked(order, new_quantity) and not is_admin and not self._reopened_order_edit_allowed():
             return False, "Stavka je naručena u prethodnoj poseti stolu - samo administrator to može dozvoliti"
 
         if new_quantity <= 0:
-            return self.remove_order(order_id)
+            return self.remove_order(order_id, is_admin=is_admin)
 
         if order['status'] != 'ordered' and new_quantity > order['quantity']:
-            # Already sent to the kitchen - the increase becomes a new,
-            # unprinted row rather than silently growing a row the kitchen
-            # was already told about (a decrease on an already-printed row
-            # still just shrinks it in place, as before).
+            # Already sent to the kitchen - route the increase through
+            # add_order so it goes through the same merge-and-reopen path as
+            # re-adding the item from the menu (flips the row back to
+            # 'ordered' without touching sent_quantity, so only the new
+            # delta gets reprinted - see add_order/find_order_by_item). A
+            # decrease on an already-printed row still just shrinks it in
+            # place, below.
             delta = new_quantity - order['quantity']
             return self.add_order(order['session_id'], order['item_id'], delta, order.get('notes', ''))
 
@@ -1764,11 +1812,20 @@ class TableService:
         return self.orders.get_session_orders_for_print(session_id)
 
     def get_unsent_food_orders(self, session_id: int) -> List[dict]:
-        """Food orders not yet sent to the kitchen printer."""
-        return [
-            o for o in self.get_orders_for_print(session_id)
-            if o['status'] == 'ordered' and o['item_type'] == 'food'
-        ]
+        """Food orders not yet sent to the kitchen printer. A row that was
+        already partially sent (more of the same item added after the first
+        batch went to the kitchen - see TableService.add_order) reports only
+        the still-unsent amount (quantity - sent_quantity) as its quantity,
+        so the kitchen ticket doesn't reprint what it's already preparing."""
+        result = []
+        for o in self.get_orders_for_print(session_id):
+            if o['status'] != 'ordered' or o['item_type'] != 'food':
+                continue
+            pending = o['quantity'] - o.get('sent_quantity', 0)
+            if pending <= 0:
+                continue
+            result.append({**o, 'quantity': pending})
+        return result
 
     def get_table_total(self, session_id: int) -> float:
         """Get total for a session"""
@@ -1858,6 +1915,7 @@ class TablePrintService:
             # The claim stays in place - these items are considered sent, so
             # they're never shown again on the next print - only an actual
             # send failure below rolls the claim back.
+            self.orders.mark_sent(claimed_ids)
             self.table_service.save_last_ticket(session_id, ticket_text)
             return {"printed": False, "count": len(claimed), "message": "Kuhinjski štampač nije podešen (prikaz)", "ticket_text": ticket_text}
 
@@ -1866,6 +1924,7 @@ class TablePrintService:
             self.orders.release_claim(claimed_ids)
             return {"printed": False, "count": len(claimed), "message": msg, "ticket_text": ticket_text}
 
+        self.orders.mark_sent(claimed_ids)
         self.table_service.save_last_ticket(session_id, ticket_text)
         return {"printed": True, "count": len(claimed), "message": f"Poslato u kuhinju: {len(claimed)} stavki", "ticket_text": ticket_text}
 

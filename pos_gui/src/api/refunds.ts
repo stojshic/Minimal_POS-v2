@@ -6,7 +6,10 @@ export const refundsApi = {
     item_name?: string;
     quantity?: number;
     refund_method: "cash" | "card";
-    reason?: string;
+    // 'error' (standard - restocks) or 'budget_user' (Budžetski korisnik -
+    // fiscal refund required by law for a cashless sale to a budget user,
+    // the goods were genuinely sold so stock is NOT restored)
+    reason_code?: "error" | "budget_user";
     whole_receipt?: boolean;
   }) => api.post("/refunds", data).then((r) => r.data),
 

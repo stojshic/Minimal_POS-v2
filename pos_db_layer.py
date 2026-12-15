@@ -251,6 +251,7 @@ class Database:
                     cashier_id INTEGER,
                     sale_type TEXT NOT NULL DEFAULT 'fiscal' CHECK(sale_type IN ('fiscal','non_fiscal','sponsor')),
                     sponsor_buyer_id INTEGER,
+                    buyer_pib TEXT,
                     paid INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT DEFAULT CURRENT_TIMESTAMP,
                     FOREIGN KEY (customer_id) REFERENCES customers(id),
@@ -281,6 +282,21 @@ class Database:
                 # whether that transfer has been confirmed. Every pre-existing
                 # row (and every other payment type) is immediately paid.
                 cursor.execute("ALTER TABLE sales ADD COLUMN paid INTEGER NOT NULL DEFAULT 1")
+            if 'buyer_pib' not in sales_columns:
+                # One-time buyer's PIB (no saved customer record) - lets
+                # Istorija show/search a buyer even when they were never
+                # saved as a customer. See get_recent_sales's buyer_name
+                # COALESCE and buyer_q filter.
+                cursor.execute("ALTER TABLE sales ADD COLUMN buyer_pib TEXT")
+            if 'paid_at' not in sales_columns:
+                # When mark_paid (History's manual "this exact bill was paid"
+                # button) confirmed it - NULL if still unpaid, or if it was
+                # instead settled through Kartica kupca's payment ledger
+                # (CustomerPaymentRepository's FIFO settlement never sets
+                # this). Kartica kupca's ledger view uses it to place a
+                # matching Potrazuje entry for a bill settled this way, since
+                # that money never went through a logged payment.
+                cursor.execute("ALTER TABLE sales ADD COLUMN paid_at TEXT")
             cursor.execute("CREATE INDEX IF NOT EXISTS idx_sales_type_date ON sales(sale_type, created_at)")
 
             # Cleanup: an earlier iteration of the "Lojaliti"/sponsor-buyer
@@ -305,6 +321,16 @@ class Database:
                     FOREIGN KEY (processed_by) REFERENCES users(id)
                 )
             """)
+
+            # Migration: refunds.restock - a "Budzetski korisnik" refund (the
+            # fiscal-receipt-then-refund-then-eFaktura workflow Serbian law
+            # requires for cashless budget-user sales) must NOT put the stock
+            # back, since the goods really were sold - unlike a normal
+            # "Greska" refund, which does. See RefundService.process_refund.
+            cursor.execute("PRAGMA table_info(refunds)")
+            columns = [col[1] for col in cursor.fetchall()]
+            if 'restock' not in columns:
+                cursor.execute("ALTER TABLE refunds ADD COLUMN restock INTEGER DEFAULT 1")
 
             # Invoice table
             cursor.execute("""
@@ -337,7 +363,9 @@ class Database:
                     name TEXT NOT NULL,
                     company_name TEXT,
                     pib TEXT,
+                    mb TEXT,
                     jmbg TEXT,
+                    jbkjs TEXT,
                     address TEXT,
                     city TEXT,
                     postal_code TEXT,
@@ -360,6 +388,38 @@ class Database:
                 cursor.execute("ALTER TABLE customers ADD COLUMN is_budget_user INTEGER DEFAULT 0")
             if 'is_loyalty_buyer' not in columns:
                 cursor.execute("ALTER TABLE customers ADD COLUMN is_loyalty_buyer INTEGER DEFAULT 0")
+            if 'mb' not in columns:
+                # Maticni broj (company registration number) - required
+                # alongside PIB for a "Pravno lice" customer.
+                cursor.execute("ALTER TABLE customers ADD COLUMN mb TEXT")
+            if 'jbkjs' not in columns:
+                # Jedinstveni broj korisnika javnih sredstava - required for
+                # customers flagged is_budget_user (public-budget institutions).
+                cursor.execute("ALTER TABLE customers ADD COLUMN jbkjs TEXT")
+            if 'credit_balance' not in columns:
+                # Unapplied money from Kartica kupca payments - see
+                # CustomerPaymentRepository.create's FIFO settlement. A payment
+                # that overshoots the customer's oldest unpaid bills (or is
+                # made with none outstanding) parks the leftover here until
+                # the next bill(s) draw it down.
+                cursor.execute("ALTER TABLE customers ADD COLUMN credit_balance REAL DEFAULT 0")
+
+            # Customer payments (Kartica kupca) - append-only ledger of lump-sum
+            # payments logged against a customer, separate from (and in addition
+            # to) the per-bill sales.paid flag. See CustomerPaymentRepository.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS customer_payments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    customer_id INTEGER NOT NULL,
+                    amount REAL NOT NULL,
+                    payment_date TEXT NOT NULL,
+                    notes TEXT DEFAULT '',
+                    created_by INTEGER,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (customer_id) REFERENCES customers(id),
+                    FOREIGN KEY (created_by) REFERENCES users(id)
+                )
+            """)
 
             # Suppliers table (TODO Phase 0) - a simple name/contact list for
             # autocomplete on "Prijem robe"; invoices.supplier stays a plain
@@ -368,11 +428,26 @@ class Database:
                 CREATE TABLE IF NOT EXISTS suppliers (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     name TEXT NOT NULL UNIQUE,
+                    company_name TEXT DEFAULT '',
+                    pib TEXT DEFAULT '',
+                    mb TEXT DEFAULT '',
+                    address TEXT DEFAULT '',
+                    city TEXT DEFAULT '',
+                    postal_code TEXT DEFAULT '',
                     phone TEXT DEFAULT '',
+                    email TEXT DEFAULT '',
                     notes TEXT DEFAULT '',
                     created_at TEXT DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+
+            # Migration: suppliers gained the same company fields as customers
+            # (minus JBKJS, which doesn't apply to a supplier).
+            cursor.execute("PRAGMA table_info(suppliers)")
+            supplier_columns = [col[1] for col in cursor.fetchall()]
+            for col in ("company_name", "pib", "mb", "address", "city", "postal_code", "email"):
+                if col not in supplier_columns:
+                    cursor.execute(f"ALTER TABLE suppliers ADD COLUMN {col} TEXT DEFAULT ''")
 
             # Customer invoices table (different from supplier invoices)
             cursor.execute("""
@@ -551,6 +626,21 @@ class Database:
             columns = [col[1] for col in cursor.fetchall()]
             if 'supplier' not in columns:
                 cursor.execute("ALTER TABLE invoice ADD COLUMN supplier TEXT DEFAULT ''")
+            if 'due_date' not in columns:
+                cursor.execute("ALTER TABLE invoice ADD COLUMN due_date TEXT DEFAULT ''")
+
+            # Migration: invoice_data gains the purchase side of the "Kalkulacija
+            # cena" calculation (item_id to resolve the inventory row for Oznaka,
+            # purchase_price and the VAT rate snapshot at receiving time) - see
+            # InvoiceRepository.add_invoice_item / pdf_kalkulacija.py.
+            cursor.execute("PRAGMA table_info(invoice_data)")
+            columns = [col[1] for col in cursor.fetchall()]
+            if 'item_id' not in columns:
+                cursor.execute("ALTER TABLE invoice_data ADD COLUMN item_id INTEGER")
+            if 'purchase_price' not in columns:
+                cursor.execute("ALTER TABLE invoice_data ADD COLUMN purchase_price REAL DEFAULT 0")
+            if 'vat_rate' not in columns:
+                cursor.execute("ALTER TABLE invoice_data ADD COLUMN vat_rate REAL DEFAULT 0.20")
 
             # Table orders (individual items ordered at a table)
             cursor.execute("""
@@ -582,6 +672,17 @@ class Database:
                 # to this floor, but not below it, without the admin override
                 # (see TableService._is_order_locked). 0 = not locked at all.
                 cursor.execute("ALTER TABLE table_orders ADD COLUMN locked_quantity REAL NOT NULL DEFAULT 0")
+            if 'sent_quantity' not in columns:
+                # How much of this row's quantity has actually been sent to
+                # the kitchen printer. Lets re-adding an item that was
+                # already sent grow the same row (instead of appearing as a
+                # second line) while only the new, still-unsent amount
+                # (quantity - sent_quantity) gets printed - see
+                # find_order_by_item/increment_quantity/mark_sent.
+                cursor.execute("ALTER TABLE table_orders ADD COLUMN sent_quantity REAL NOT NULL DEFAULT 0")
+                # Backfill: under the old one-row-per-send-batch model, any
+                # row not still in 'ordered' had its entire quantity sent.
+                cursor.execute("UPDATE table_orders SET sent_quantity = quantity WHERE status != 'ordered'")
 
             # Initialize default restaurant tables if none exist
             cursor.execute("SELECT COUNT(*) FROM restaurant_tables")
@@ -1275,12 +1376,12 @@ class UnifiedSalesRepository:
                 where.append("(s.customer_id = ? OR s.sponsor_buyer_id = ?)")
                 params.extend([buyer_id, buyer_id])
             if buyer_q:
-                where.append("(c1.name LIKE ? OR c1.company_name LIKE ? OR c1.pib LIKE ? OR c2.name LIKE ?)")
+                where.append("(c1.name LIKE ? OR c1.company_name LIKE ? OR c1.pib LIKE ? OR c2.name LIKE ? OR s.buyer_pib LIKE ?)")
                 like = f"%{buyer_q}%"
-                params.extend([like, like, like, like])
+                params.extend([like, like, like, like, like])
             where_sql = ("WHERE " + " AND ".join(where)) if where else ""
             cursor.execute(
-                f"""SELECT s.*, COALESCE(NULLIF(c1.company_name, ''), c1.name, c2.name) AS buyer_name
+                f"""SELECT s.*, COALESCE(NULLIF(c1.company_name, ''), c1.name, c2.name, s.buyer_pib) AS buyer_name
                     FROM sales s
                     LEFT JOIN customers c1 ON s.customer_id = c1.id
                     LEFT JOIN customers c2 ON s.sponsor_buyer_id = c2.id
@@ -1301,17 +1402,28 @@ class UnifiedSalesRepository:
             return cursor.rowcount > 0
 
     def mark_paid(self, sale_id: int) -> bool:
-        """Confirm a wire-transfer sale's bank transfer has arrived."""
+        """Confirm a wire-transfer sale's bank transfer has arrived. Stamps
+        paid_at (unlike the FIFO ledger settlement in
+        CustomerPaymentRepository.create, which never does) since this money
+        never went through a logged Kartica kupca payment - the ledger needs
+        the timestamp to place a matching entry for it."""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("UPDATE sales SET paid = 1 WHERE id = ?", (sale_id,))
+            # Local time, like create_sale_with_items's created_at - SQLite's
+            # own CURRENT_TIMESTAMP is UTC, which would make paid_at sort
+            # before created_at around local midnight in most timezones.
+            local_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            cursor.execute(
+                "UPDATE sales SET paid = 1, paid_at = ? WHERE id = ?",
+                (local_time, sale_id)
+            )
             return cursor.rowcount > 0
 
     def mark_unpaid(self, sale_id: int) -> bool:
         """Admin-only correction: undo an accidental "mark paid"."""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("UPDATE sales SET paid = 0 WHERE id = ?", (sale_id,))
+            cursor.execute("UPDATE sales SET paid = 0, paid_at = NULL WHERE id = ?", (sale_id,))
             return cursor.rowcount > 0
 
     def update_payment_type(self, sale_id: int, payment_type: str) -> bool:
@@ -1356,7 +1468,7 @@ class UnifiedSalesRepository:
             # get_recent_sales (fiscal customer on customer_id, or the
             # loyalty buyer on sponsor_buyer_id - never both).
             cursor.execute(
-                """SELECT s.*, COALESCE(NULLIF(c1.company_name, ''), c1.name, c2.name) AS buyer_name
+                """SELECT s.*, COALESCE(NULLIF(c1.company_name, ''), c1.name, c2.name, s.buyer_pib) AS buyer_name
                    FROM sales s
                    LEFT JOIN customers c1 ON s.customer_id = c1.id
                    LEFT JOIN customers c2 ON s.sponsor_buyer_id = c2.id
@@ -1420,6 +1532,38 @@ class UnifiedSalesRepository:
 
             return results
 
+    def get_sales_with_items_by_customer(
+        self, customer_id: int, start: Optional[str] = None, end: Optional[str] = None
+    ) -> List[Dict[str, Any]]:
+        """Kartica kupca's purchase history - every sale for this customer
+        (any payment type/status, unlike get_unpaid_wire_transfers which is
+        debt-only), optionally bounded by date (both 'YYYY-MM-DD',
+        inclusive), newest first."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            where = ["customer_id = ?"]
+            params: List[Any] = [customer_id]
+            if start:
+                where.append("DATE(created_at) >= ?")
+                params.append(start)
+            if end:
+                where.append("DATE(created_at) <= ?")
+                params.append(end)
+            cursor.execute(
+                f"SELECT * FROM sales WHERE {' AND '.join(where)} ORDER BY created_at DESC",
+                params
+            )
+            sales = [dict(row) for row in cursor.fetchall()]
+
+            results = []
+            for sale in sales:
+                cursor.execute(
+                    "SELECT * FROM sold_items WHERE sale_id = ? ORDER BY id",
+                    (sale['id'],)
+                )
+                results.append({'sale': sale, 'items': [dict(row) for row in cursor.fetchall()]})
+            return results
+
     def create_sale_with_items(
         self,
         receipt_number: int,
@@ -1438,7 +1582,8 @@ class UnifiedSalesRepository:
         notes: Optional[str] = None,
         sale_type: str = 'fiscal',
         sponsor_buyer_id: Optional[int] = None,
-        paid: bool = True
+        paid: bool = True,
+        buyer_pib: Optional[str] = None
     ) -> int:
         """
         Create a sale with all its items in a single transaction
@@ -1466,12 +1611,12 @@ class UnifiedSalesRepository:
                    (receipt_number, customer_id, invoice_number, payment_type,
                     cash_amount, card_amount, amount_tendered, change_given,
                     total_amount, vat_amount, receipt_text, cashier_id, notes,
-                    sale_type, sponsor_buyer_id, paid, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    sale_type, sponsor_buyer_id, buyer_pib, paid, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (receipt_number, customer_id, invoice_number, payment_type,
                  cash_amount, card_amount, amount_tendered, change_given,
                  total_amount, vat_amount, receipt_text, cashier_id, notes,
-                 sale_type, sponsor_buyer_id, 1 if paid else 0, local_time)
+                 sale_type, sponsor_buyer_id, buyer_pib, 1 if paid else 0, local_time)
             )
             sale_id = cursor.lastrowid
 
@@ -1523,11 +1668,14 @@ class UnifiedSalesRepository:
                 'refunds_card': 0.0
             }
 
-            # Get refunds and subtract from totals
+            # Get refunds and subtract from totals. Budzetski korisnik
+            # refunds (restock=0) are a paper-only fiscal formality for a
+            # cashless sale - no money actually left the drawer/account, so
+            # they're excluded here.
             cursor.execute(
                 """SELECT refund_method, SUM(refund_amount) as refund_total
                    FROM refunds
-                   WHERE DATE(created_at) = ?
+                   WHERE DATE(created_at) = ? AND restock = 1
                    GROUP BY refund_method""",
                 (date,)
             )
@@ -1620,11 +1768,14 @@ class UnifiedSalesRepository:
                 'refunds_card': 0.0
             }
 
-            # Get refunds and subtract from totals
+            # Get refunds and subtract from totals. Budzetski korisnik
+            # refunds (restock=0) are a paper-only fiscal formality for a
+            # cashless sale - no money actually left the drawer/account, so
+            # they're excluded here.
             cursor.execute(
                 """SELECT refund_method, SUM(refund_amount) as refund_total
                    FROM refunds
-                   WHERE DATE(created_at) BETWEEN ? AND ?
+                   WHERE DATE(created_at) BETWEEN ? AND ? AND restock = 1
                    GROUP BY refund_method""",
                 (start_date, end_date)
             )
@@ -1813,26 +1964,40 @@ class InvoiceRepository:
     def __init__(self, db: Database):
         self.db = db
     
-    def create_invoice(self, invoice_number: str, date: str, time: str, supplier: str = "") -> int:
-        """Create new invoice header"""
+    def create_invoice(self, invoice_number: str, date: str, time: str, supplier: str = "", due_date: str = "") -> int:
+        """Create new invoice header. `due_date` is the "Valuta placanja" -
+        when this invoice must be paid to the supplier - unrelated to the
+        printed Kalkulacija cena document."""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                """INSERT INTO invoice (invoice, date, time, supplier)
-                   VALUES (?, ?, ?, ?)""",
-                (invoice_number, date, time, supplier)
+                """INSERT INTO invoice (invoice, date, time, supplier, due_date)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (invoice_number, date, time, supplier, due_date)
             )
             return cursor.lastrowid
     
-    def add_invoice_item(self, invoice_id: int, item: str, price: float, quantity: float):
-        """Add item to invoice"""
+    def add_invoice_item(
+        self,
+        invoice_id: int,
+        item: str,
+        price: float,
+        quantity: float,
+        item_id: Optional[int] = None,
+        purchase_price: float = 0,
+        vat_rate: float = 0.20,
+    ):
+        """Add item to invoice. `price`/`quantity`/`total` are the selling
+        (Prodajna vrednost) side; `purchase_price` + `vat_rate` are the
+        Kalkulacija cena purchase-side snapshot - see pdf_kalkulacija.py."""
         total = price * quantity
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                """INSERT INTO invoice_data (invoice_id, item, price, quantity, total)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (invoice_id, item, price, quantity, total)
+                """INSERT INTO invoice_data
+                   (invoice_id, item, price, quantity, total, item_id, purchase_price, vat_rate)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (invoice_id, item, price, quantity, total, item_id, purchase_price, vat_rate)
             )
     
     def get_all_invoices(self) -> List[Dict[str, Any]]:
@@ -1858,11 +2023,14 @@ class InvoiceRepository:
             if not header:
                 return None
             
-            # Get invoice items
+            # Get invoice items - barcode isn't stored on invoice_data itself,
+            # so it's pulled from the resolved inventory row for display.
             cursor.execute(
-                """SELECT * FROM invoice_data 
-                   WHERE invoice_id = ?
-                   ORDER BY id""",
+                """SELECT invoice_data.*, inventory.barcode AS barcode
+                   FROM invoice_data
+                   LEFT JOIN inventory ON inventory.id = invoice_data.item_id
+                   WHERE invoice_data.invoice_id = ?
+                   ORDER BY invoice_data.id""",
                 (invoice_id,)
             )
             items = [dict(row) for row in cursor.fetchall()]
@@ -2318,7 +2486,9 @@ class CustomerRepository:
         name: str,
         company_name: str = "",
         pib: str = "",
+        mb: str = "",
         jmbg: str = "",
+        jbkjs: str = "",
         address: str = "",
         city: str = "",
         postal_code: str = "",
@@ -2335,9 +2505,9 @@ class CustomerRepository:
             cursor = conn.cursor()
             cursor.execute(
                 """INSERT INTO customers
-                   (name, company_name, pib, jmbg, address, city, postal_code, phone, email, is_company, notes, is_budget_user, is_loyalty_buyer)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (name, company_name, pib, jmbg, address, city, postal_code, phone, email,
+                   (name, company_name, pib, mb, jmbg, jbkjs, address, city, postal_code, phone, email, is_company, notes, is_budget_user, is_loyalty_buyer)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (name, company_name, pib, mb, jmbg, jbkjs, address, city, postal_code, phone, email,
                  1 if is_company else 0, notes, budget_user, 1 if is_loyalty_buyer else 0)
             )
             return cursor.lastrowid
@@ -2348,7 +2518,9 @@ class CustomerRepository:
         name: str,
         company_name: str = "",
         pib: str = "",
+        mb: str = "",
         jmbg: str = "",
+        jbkjs: str = "",
         address: str = "",
         city: str = "",
         postal_code: str = "",
@@ -2365,10 +2537,10 @@ class CustomerRepository:
             cursor = conn.cursor()
             cursor.execute(
                 """UPDATE customers
-                   SET name=?, company_name=?, pib=?, jmbg=?, address=?, city=?,
+                   SET name=?, company_name=?, pib=?, mb=?, jmbg=?, jbkjs=?, address=?, city=?,
                        postal_code=?, phone=?, email=?, is_company=?, notes=?, is_budget_user=?, is_loyalty_buyer=?
                    WHERE id=?""",
-                (name, company_name, pib, jmbg, address, city, postal_code, phone, email,
+                (name, company_name, pib, mb, jmbg, jbkjs, address, city, postal_code, phone, email,
                  1 if is_company else 0, notes, budget_user, 1 if is_loyalty_buyer else 0, customer_id)
             )
             return cursor.rowcount > 0
@@ -2379,6 +2551,84 @@ class CustomerRepository:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM customers WHERE id = ?", (customer_id,))
             return cursor.rowcount > 0
+
+
+class CustomerPaymentRepository:
+    """Kartica kupca's payment ledger - lump-sum payments logged against a
+    customer, independent of (and in addition to) the per-bill sales.paid
+    flag History's "mark paid" button uses."""
+
+    def __init__(self, db: Database):
+        self.db = db
+
+    def create(
+        self,
+        customer_id: int,
+        amount: float,
+        payment_date: str,
+        notes: str = "",
+        created_by: Optional[int] = None,
+    ) -> int:
+        """Records the payment, then settles it against this customer's
+        oldest unpaid wire-transfer bills first (FIFO), in the same
+        transaction. A bill only fully covered by the running total flips to
+        paid=1 (same flag/meaning as mark_paid); any leftover (a partial next
+        bill, or a plain overpayment) is parked in customers.credit_balance
+        for next time."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO customer_payments (customer_id, amount, payment_date, notes, created_by)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (customer_id, amount, payment_date, notes, created_by)
+            )
+            payment_id = cursor.lastrowid
+
+            cursor.execute("SELECT credit_balance FROM customers WHERE id = ?", (customer_id,))
+            row = cursor.fetchone()
+            credit = (row['credit_balance'] or 0) + amount
+
+            cursor.execute(
+                """SELECT id, total_amount FROM sales
+                   WHERE customer_id = ? AND payment_type = 'wire_transfer' AND paid = 0
+                   ORDER BY created_at ASC""",
+                (customer_id,)
+            )
+            for bill in cursor.fetchall():
+                if credit < bill['total_amount']:
+                    break
+                cursor.execute("UPDATE sales SET paid = 1 WHERE id = ?", (bill['id'],))
+                credit -= bill['total_amount']
+
+            cursor.execute("UPDATE customers SET credit_balance = ? WHERE id = ?", (credit, customer_id))
+            return payment_id
+
+    def get_all(self, customer_id: int, start: Optional[str] = None, end: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            where = ["customer_id = ?"]
+            params: List[Any] = [customer_id]
+            if start:
+                where.append("DATE(payment_date) >= ?")
+                params.append(start)
+            if end:
+                where.append("DATE(payment_date) <= ?")
+                params.append(end)
+            cursor.execute(
+                f"SELECT * FROM customer_payments WHERE {' AND '.join(where)} ORDER BY payment_date DESC, id DESC",
+                params
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_total(self, customer_id: int) -> float:
+        """Lifetime total paid - unaffected by any view-level date filter."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT COALESCE(SUM(amount), 0) AS total FROM customer_payments WHERE customer_id = ?",
+                (customer_id,)
+            )
+            return cursor.fetchone()['total']
 
 
 class SupplierRepository:
@@ -2409,21 +2659,51 @@ class SupplierRepository:
             row = cursor.fetchone()
             return dict(row) if row else None
 
-    def create(self, name: str, phone: str = "", notes: str = "") -> int:
+    def create(
+        self,
+        name: str,
+        company_name: str = "",
+        pib: str = "",
+        mb: str = "",
+        address: str = "",
+        city: str = "",
+        postal_code: str = "",
+        phone: str = "",
+        email: str = "",
+        notes: str = "",
+    ) -> int:
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "INSERT INTO suppliers (name, phone, notes) VALUES (?, ?, ?)",
-                (name, phone, notes)
+                """INSERT INTO suppliers
+                   (name, company_name, pib, mb, address, city, postal_code, phone, email, notes)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (name, company_name, pib, mb, address, city, postal_code, phone, email, notes)
             )
             return cursor.lastrowid
 
-    def update(self, supplier_id: int, name: str, phone: str = "", notes: str = "") -> bool:
+    def update(
+        self,
+        supplier_id: int,
+        name: str,
+        company_name: str = "",
+        pib: str = "",
+        mb: str = "",
+        address: str = "",
+        city: str = "",
+        postal_code: str = "",
+        phone: str = "",
+        email: str = "",
+        notes: str = "",
+    ) -> bool:
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "UPDATE suppliers SET name=?, phone=?, notes=? WHERE id=?",
-                (name, phone, notes, supplier_id)
+                """UPDATE suppliers
+                   SET name=?, company_name=?, pib=?, mb=?, address=?, city=?,
+                       postal_code=?, phone=?, email=?, notes=?
+                   WHERE id=?""",
+                (name, company_name, pib, mb, address, city, postal_code, phone, email, notes, supplier_id)
             )
             return cursor.rowcount > 0
 
@@ -2866,33 +3146,54 @@ class TableOrderRepository:
             return cursor.fetchone()[0]
 
     def find_order_by_item(self, session_id: int, item_id: int) -> Optional[Dict[str, Any]]:
-        """Find an existing *not-yet-printed* order for an item in a session
-        (for aggregation). Only matches status='ordered' rows, so re-ordering
-        an item after it was already sent to the kitchen (status='preparing'
-        or 'served') creates a new row instead of silently growing a row the
-        kitchen has already been told about."""
+        """Find an existing order for an item in a session (for
+        aggregation), regardless of whether it was already sent to the
+        kitchen - increment_quantity flips a since-sent row back to
+        'ordered' and leaves sent_quantity as-is, so the row grows in place
+        and only the newly added, still-unsent amount gets reprinted."""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
                 SELECT * FROM table_orders
-                WHERE session_id = ? AND item_id = ? AND status = 'ordered'
+                WHERE session_id = ? AND item_id = ?
                 LIMIT 1
             """, (session_id, item_id))
             row = cursor.fetchone()
             return dict(row) if row else None
 
     def increment_quantity(self, order_id: int, additional_qty: float) -> bool:
-        """Increment order quantity by additional amount"""
+        """Increment order quantity by additional amount. Also flips the row
+        back to 'ordered' (a no-op if it already was) so a reorder of an
+        item already sent to the kitchen shows up as unsent again -
+        sent_quantity is left untouched, so only (quantity - sent_quantity)
+        is what still needs to be printed."""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """UPDATE table_orders
                    SET quantity = quantity + ?,
-                       total_price = (quantity + ?) * unit_price
+                       total_price = (quantity + ?) * unit_price,
+                       status = 'ordered'
                    WHERE id = ?""",
                 (additional_qty, additional_qty, order_id)
             )
             return cursor.rowcount > 0
+
+    def mark_sent(self, order_ids: List[int]) -> None:
+        """Record that these rows' full current quantity has now actually
+        gone out to the kitchen (printed, or shown in the no-printer-
+        configured display-only path) - never call this for a claim that
+        gets rolled back by release_claim, since nothing was actually sent
+        in that case."""
+        if not order_ids:
+            return
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            placeholders = ",".join("?" for _ in order_ids)
+            cursor.execute(
+                f"UPDATE table_orders SET sent_quantity = quantity WHERE id IN ({placeholders})",
+                order_ids
+            )
 
     def get_pending_orders(self) -> List[Dict[str, Any]]:
         """Get all pending orders across all open sessions (for kitchen display)"""
@@ -2974,7 +3275,7 @@ class TableOrderRepository:
             cursor.execute("""
                 SELECT o.id, o.session_id, o.item_id, o.item_name, o.quantity,
                        o.unit_price, o.total_price, o.status, o.notes, o.created_at,
-                       o.locked_quantity,
+                       o.locked_quantity, o.sent_quantity,
                        CASE
                            WHEN c.menu_group IN ('food', 'drink') THEN c.menu_group
                            WHEN i.item_type IN ('food', 'drink') THEN i.item_type

@@ -3,7 +3,14 @@ import api from "./api";
 export interface Supplier {
   id: number;
   name: string;
+  company_name?: string;
+  pib?: string;
+  mb?: string;
+  address?: string;
+  city?: string;
+  postal_code?: string;
   phone?: string;
+  email?: string;
   notes?: string;
   created_at?: string;
 }

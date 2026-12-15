@@ -1,19 +1,35 @@
 import { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Plus, Trash2, FileText, Search, History, X } from "lucide-react";
+import { Plus, Trash2, FileText, Search, History, X, Printer } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { invoicesApi, InvoiceHeader } from "@/api/invoices";
 import { inventoryApi, InventoryItem as InventoryApiItem } from "@/api/inventory";
 import { suppliersApi, Supplier } from "@/api/suppliers";
 import { useToast } from "@/hooks/use-toast";
 import { DatePicker } from "@/components/ui/date-picker";
+import { openPdfBlob } from "@/lib/openPdfBlob";
+
+// Opens the printable A4 "Kalkulacija cena" for a saved receiving.
+function viewKalkulacijaPdf(invoiceId: number): Promise<void> {
+  return openPdfBlob(() => invoicesApi.getPdfBlob(invoiceId));
+}
 
 function InvoiceDetailsDialog({ invoiceId, onClose }: { invoiceId: number | null; onClose: () => void }) {
+  const { toast } = useToast();
   const { data, isLoading } = useQuery({
     queryKey: ["invoice-details", invoiceId],
     queryFn: () => invoicesApi.get(invoiceId!),
     enabled: invoiceId !== null,
   });
+
+  async function handleViewPdf() {
+    if (invoiceId === null) return;
+    try {
+      await viewKalkulacijaPdf(invoiceId);
+    } catch {
+      toast({ variant: "destructive", description: "Грешка при отварању PDF-а" });
+    }
+  }
 
   if (invoiceId === null) return null;
 
@@ -28,15 +44,21 @@ function InvoiceDetailsDialog({ invoiceId, onClose }: { invoiceId: number | null
           initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }}
           transition={{ type: "spring", bounce: 0.2 }}
           onClick={(e) => e.stopPropagation()}
-          className="w-full max-w-lg rounded-2xl border border-border bg-card shadow-card overflow-hidden"
+          className="w-full max-w-5xl rounded-2xl border border-border bg-card shadow-card overflow-hidden"
         >
           <div className="flex items-center justify-between border-b border-border px-6 py-4">
             <h2 className="text-lg font-bold text-foreground font-display">
               Фактура {data?.header.invoice ?? ""}
             </h2>
-            <button onClick={onClose} className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
-              <X className="h-5 w-5" />
-            </button>
+            <div className="flex items-center gap-1">
+              <button onClick={handleViewPdf} title="Прикажи калкулацију (PDF)"
+                className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
+                <Printer className="h-5 w-5" />
+              </button>
+              <button onClick={onClose} className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
           </div>
           <div className="p-6">
             {isLoading && <p className="text-sm text-muted-foreground text-center py-8">Учитавање...</p>}
@@ -45,33 +67,59 @@ function InvoiceDetailsDialog({ invoiceId, onClose }: { invoiceId: number | null
                 <p className="text-xs text-muted-foreground mb-4">
                   {data.header.date} {data.header.time}
                   {data.header.supplier && <> &middot; Добављач: {data.header.supplier}</>}
+                  {data.header.due_date && <> &middot; Валута: {data.header.due_date}</>}
                 </p>
-                <div className="rounded-lg border border-border overflow-hidden">
+                <div className="rounded-lg border border-border overflow-auto">
                   <table className="w-full text-sm">
                     <thead className="bg-secondary/50">
                       <tr>
+                        <th className="text-left px-3 py-2 text-xs font-medium text-muted-foreground">Баркод</th>
                         <th className="text-left px-3 py-2 text-xs font-medium text-muted-foreground">Назив</th>
                         <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Кол.</th>
-                        <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Цена</th>
-                        <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Укупно</th>
+                        <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Набавна цена</th>
+                        <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Набавна вредност</th>
+                        <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Маржа</th>
+                        <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">ПДВ</th>
+                        <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Продајна цена</th>
+                        <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Продајна вредност</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {data.items.map((it) => (
-                        <tr key={it.id} className="border-t border-border">
-                          <td className="px-3 py-2">{it.item}</td>
-                          <td className="px-3 py-2 text-right font-mono">{it.quantity}</td>
-                          <td className="px-3 py-2 text-right font-mono">{it.price.toLocaleString("sr-RS")}</td>
-                          <td className="px-3 py-2 text-right font-mono font-medium text-primary">{it.total.toLocaleString("sr-RS")}</td>
-                        </tr>
-                      ))}
+                      {data.items.map((it) => {
+                        const nabavnaCena = it.purchase_price ?? 0;
+                        const nabavnaVrednost = nabavnaCena * it.quantity;
+                        const vatRatePercent = (it.vat_rate ?? 0.2) * 100;
+                        const marza = marzaFromProdajnaVrednost(it.total, nabavnaVrednost, vatRatePercent);
+                        return (
+                          <tr key={it.id} className="border-t border-border">
+                            <td className="px-3 py-2 font-mono text-xs text-muted-foreground">{it.barcode || "—"}</td>
+                            <td className="px-3 py-2">{it.item}</td>
+                            <td className="px-3 py-2 text-right font-mono">{it.quantity}</td>
+                            <td className="px-3 py-2 text-right font-mono">{round2(nabavnaCena).toLocaleString("sr-RS")}</td>
+                            <td className="px-3 py-2 text-right font-mono">{round2(nabavnaVrednost).toLocaleString("sr-RS")}</td>
+                            <td className="px-3 py-2 text-right font-mono">{round2(marza).toLocaleString("sr-RS")}</td>
+                            <td className="px-3 py-2 text-right font-mono">{vatRatePercent.toLocaleString("sr-RS")}%</td>
+                            <td className="px-3 py-2 text-right font-mono">{it.price.toLocaleString("sr-RS")}</td>
+                            <td className="px-3 py-2 text-right font-mono font-medium text-primary">{it.total.toLocaleString("sr-RS")}</td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
-                <div className="flex justify-end mt-4">
-                  <p className="font-mono text-lg font-bold text-foreground">
-                    {data.total.toLocaleString("sr-RS")} <span className="text-sm text-muted-foreground">РСД</span>
-                  </p>
+                <div className="flex justify-end gap-8 mt-4">
+                  <div className="text-right">
+                    <p className="text-xs text-muted-foreground">Укупна набавна вредност</p>
+                    <p className="font-mono text-lg font-bold text-foreground">
+                      {data.items.reduce((sum, it) => sum + (it.purchase_price ?? 0) * it.quantity, 0).toLocaleString("sr-RS")} <span className="text-sm text-muted-foreground">РСД</span>
+                    </p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-xs text-muted-foreground">Укупна продајна вредност</p>
+                    <p className="font-mono text-lg font-bold text-foreground">
+                      {data.total.toLocaleString("sr-RS")} <span className="text-sm text-muted-foreground">РСД</span>
+                    </p>
+                  </div>
                 </div>
               </>
             )}
@@ -100,15 +148,16 @@ function InvoiceHistoryTab() {
             <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground">Добављач</th>
             <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground">Датум</th>
             <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground">Време</th>
+            <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground">Валута</th>
           </tr>
         </thead>
         <tbody>
           {isLoading && (
-            <tr><td colSpan={4} className="text-center py-8 text-muted-foreground text-sm">Учитавање...</td></tr>
+            <tr><td colSpan={5} className="text-center py-8 text-muted-foreground text-sm">Учитавање...</td></tr>
           )}
           {!isLoading && sorted.length === 0 && (
             <tr>
-              <td colSpan={4}>
+              <td colSpan={5}>
                 <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
                   <History className="h-12 w-12 mb-3 opacity-30" />
                   <p className="text-sm">Нема сачуваних фактура</p>
@@ -129,6 +178,7 @@ function InvoiceHistoryTab() {
               <td className="px-4 py-3 text-muted-foreground">{inv.supplier || "—"}</td>
               <td className="px-4 py-3 text-muted-foreground">{inv.date}</td>
               <td className="px-4 py-3 text-muted-foreground">{inv.time}</td>
+              <td className="px-4 py-3 text-muted-foreground">{inv.due_date || "—"}</td>
             </motion.tr>
           ))}
         </tbody>
@@ -143,25 +193,78 @@ interface InvoiceItem {
   barcode: string;
   name: string;
   quantity: number;
-  purchasePrice: number;
-  vatRate: number;
-  rabat: number;
-  sellingPrice: number;
+  vatRate: number; // percent (20/10/0) - click-to-edit only, used at print time
+  nabavnaVrednost: number; // Nabavna vrednost (total purchase value) - tab stop 2
+  marza: number; // Marza (our trade margin, excl. VAT, on the total) - tab stop 3, drives prodajna*
+  prodajnaVrednost: number; // Prodajna vrednost (total selling value) - click-to-override
+  nabavnaCena: number; // derived = nabavnaVrednost / quantity, click-to-override
+  prodajnaCena: number; // derived = prodajnaVrednost / quantity - tab stop 4, usually hand-rounded
 }
 
-function computeSellingPrice(purchasePrice: number, rabat: number, vatRate: number): number {
-  return purchasePrice * (1 + rabat / 100) * (1 + vatRate / 100);
+function cenaFromVrednost(vrednost: number, quantity: number): number {
+  return quantity ? vrednost / quantity : 0;
 }
 
-function computeRabatFromSellingPrice(sellingPrice: number, purchasePrice: number, vatRate: number): number {
-  if (!purchasePrice) return 0;
-  return (sellingPrice / (1 + vatRate / 100) / purchasePrice - 1) * 100;
+// Cena fields are derived by division (vrednost/quantity) and can carry long
+// float tails (e.g. 25.418846153846154) - round only for display, the
+// underlying state keeps full precision so recomputation stays accurate.
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+// Marza is our trade margin excl. VAT, on the total purchase value - entering
+// it derives the selling side (same relationship the printed Kalkulacija's
+// "Razlika u ceni" column computes the other way around).
+function prodajnaFromMarza(
+  nabavnaVrednost: number,
+  marza: number,
+  vatRate: number,
+  quantity: number
+): { prodajnaVrednost: number; prodajnaCena: number } {
+  const netoProdajna = nabavnaVrednost + marza;
+  const prodajnaVrednost = netoProdajna * (1 + vatRate / 100);
+  return { prodajnaVrednost, prodajnaCena: cenaFromVrednost(prodajnaVrednost, quantity) };
+}
+
+// Inverse of prodajnaFromMarza - keeps Marza showing the actual margin after
+// a manual click-to-override on the selling side (cena or vrednost).
+function marzaFromProdajnaVrednost(prodajnaVrednost: number, nabavnaVrednost: number, vatRate: number): number {
+  const netoProdajna = prodajnaVrednost / (1 + vatRate / 100);
+  return netoProdajna - nabavnaVrednost;
+}
+
+// "Valuta placanja" (due date) auto-populates one week after the receiving
+// date - plain ISO (YYYY-MM-DD) arithmetic, matching DatePicker's format.
+// Reads back the LOCAL date fields (not toISOString, which converts to UTC
+// and rolls midnight-local back a day in timezones ahead of UTC).
+function addDays(isoDate: string, days: number): string {
+  const d = new Date(`${isoDate}T00:00:00`);
+  d.setDate(d.getDate() + days);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+// invoice.date/due_date are stored dd.mm.yyyy (matching every other date on
+// this invoice), while the DatePicker works in ISO - convert at the boundary.
+function isoToSerbianDate(isoDate: string): string {
+  const [y, m, d] = isoDate.split("-");
+  return `${d}.${m}.${y}`;
 }
 
 // Plain number field with no spinner arrows (ПДВ keeps its normal <select>).
 const NUMBER_INPUT_CLASS =
   "w-full bg-transparent text-right text-foreground focus:outline-none font-mono " +
   "[appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none";
+
+interface NewSupplierForm {
+  name: string;
+  pib: string;
+  mb: string;
+  phone: string;
+  notes: string;
+}
 
 const InvoicePage = () => {
   const { toast } = useToast();
@@ -170,21 +273,30 @@ const InvoicePage = () => {
   const [items, setItems] = useState<InvoiceItem[]>([]);
   const [supplier, setSupplier] = useState("");
   const [supplierResults, setSupplierResults] = useState<Supplier[] | null>(null);
-  const [newSupplierForm, setNewSupplierForm] = useState<{ name: string; phone: string; notes: string } | null>(null);
+  const [newSupplierForm, setNewSupplierForm] = useState<NewSupplierForm | null>(null);
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(new Date().toISOString().split("T")[0]);
+  const [dueDate, setDueDate] = useState(() => addDays(new Date().toISOString().split("T")[0], 7));
   const [searchTerm, setSearchTerm] = useState("");
   const [searching, setSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<InventoryApiItem[] | null>(null);
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const [pendingFocusItemId, setPendingFocusItemId] = useState<string | null>(null);
+  const [lastSavedInvoiceId, setLastSavedInvoiceId] = useState<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  type RowField = "qty" | "purchase" | "vat" | "rabat" | "sell";
-  const ROW_FIELD_ORDER: RowField[] = ["qty", "purchase", "vat", "rabat", "sell"];
-  const fieldRefs = useRef<Record<string, HTMLInputElement | HTMLSelectElement | null>>({});
+  type RowField = "qty" | "nabavnaVrednost" | "marza" | "prodajnaCena";
+  const ROW_FIELD_ORDER: RowField[] = ["qty", "nabavnaVrednost", "marza", "prodajnaCena"];
+  const fieldRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  // Datum drives Valuta's default (one week later); still manually
+  // adjustable afterward via its own picker.
+  function handleInvoiceDateChange(value: string) {
+    setInvoiceDate(value);
+    setDueDate(addDays(value, 7));
+  }
 
   function setFieldRef(itemId: string, field: RowField) {
-    return (el: HTMLInputElement | HTMLSelectElement | null) => {
+    return (el: HTMLInputElement | null) => {
       fieldRefs.current[`${itemId}:${field}`] = el;
     };
   }
@@ -192,19 +304,22 @@ const InvoicePage = () => {
   function focusField(itemId: string, field: RowField) {
     const el = fieldRefs.current[`${itemId}:${field}`];
     el?.focus();
-    if (el instanceof HTMLInputElement) el.select();
+    el?.select();
   }
 
   // Keyboard-only row flow: after adding an item, focus its Количина field;
-  // Enter there walks Набавна -> ПДВ -> Рабат -> Продајна, then back to
-  // search so the next item can be added without ever touching the mouse.
+  // Enter there walks Количина -> Набавна вредност -> Маржа -> Продајна цена,
+  // then back to search so the next item can be added without ever touching
+  // the mouse. Everything else (Набавна цена, ПДВ, Продајна вредност) is
+  // mouse-click-only, per the real paper "Kalkulacija cena" workflow this
+  // mirrors.
   useEffect(() => {
     if (!pendingFocusItemId) return;
     focusField(pendingFocusItemId, "qty");
     setPendingFocusItemId(null);
   }, [pendingFocusItemId]);
 
-  function handleRowFieldEnter(e: React.KeyboardEvent<HTMLInputElement | HTMLSelectElement>, itemId: string, field: RowField) {
+  function handleRowFieldEnter(e: React.KeyboardEvent<HTMLInputElement>, itemId: string, field: RowField) {
     if (e.key !== "Enter") return;
     e.preventDefault();
     const next = ROW_FIELD_ORDER[ROW_FIELD_ORDER.indexOf(field) + 1];
@@ -215,29 +330,43 @@ const InvoicePage = () => {
   const saveMutation = useMutation({
     mutationFn: () =>
       invoicesApi.create({
-        invoice_number: invoiceNumber || `FAK-${Date.now()}`,
-        supplier: supplier || undefined,
+        invoice_number: invoiceNumber.trim(),
+        supplier: supplier.trim(),
+        date: isoToSerbianDate(invoiceDate),
+        due_date: isoToSerbianDate(dueDate),
         items: items.map((i) => ({
           item_name: i.name,
-          price: i.sellingPrice || i.purchasePrice,
+          price: i.prodajnaCena,
           quantity: i.quantity,
           barcode: i.barcode || undefined,
           vat_rate: i.vatRate / 100,
+          purchase_price: i.nabavnaCena,
         })),
       }),
-    onSuccess: () => {
+    onSuccess: (data: { invoice_id: number }) => {
       toast({ description: "Фактура сачувана и залихе ажуриране" });
       setItems([]); setSupplier(""); setSupplierResults(null); setInvoiceNumber("");
+      setLastSavedInvoiceId(data.invoice_id);
       qc.invalidateQueries({ queryKey: ["invoices"] });
     },
     onError: (e: any) =>
       toast({ variant: "destructive", description: e?.response?.data?.detail || "Грешка при чувању" }),
   });
 
+  async function handleViewLastSavedPdf() {
+    if (lastSavedInvoiceId === null) return;
+    try {
+      await viewKalkulacijaPdf(lastSavedInvoiceId);
+    } catch {
+      toast({ variant: "destructive", description: "Грешка при отварању PDF-а" });
+    }
+  }
+
   const createSupplierMutation = useMutation({
-    mutationFn: (d: { name: string; phone: string; notes: string }) => suppliersApi.create(d),
+    mutationFn: (d: NewSupplierForm) => suppliersApi.create(d),
     onSuccess: (created) => {
       qc.invalidateQueries({ queryKey: ["suppliers"] });
+      skipNextSupplierSearch.current = true;
       setSupplier(created.name);
       setSupplierResults(null);
       setNewSupplierForm(null);
@@ -249,7 +378,16 @@ const InvoicePage = () => {
 
   // Live search-as-you-type for the supplier field, same pattern as article
   // search below - shows matches, and offers "add new" when nothing matches.
+  // Picking a result (or creating a new supplier) also writes into `supplier`
+  // to hold the chosen name, which would otherwise re-trigger this same
+  // effect and silently reopen the dropdown right after it was closed - this
+  // ref lets those two call sites skip the next search instead.
+  const skipNextSupplierSearch = useRef(false);
   useEffect(() => {
+    if (skipNextSupplierSearch.current) {
+      skipNextSupplierSearch.current = false;
+      return;
+    }
     const term = supplier.trim();
     if (!term) {
       setSupplierResults(null);
@@ -275,38 +413,90 @@ const InvoicePage = () => {
   );
 
   const addItem = () => {
+    setLastSavedInvoiceId(null);
     setItems((prev) => [
       ...prev,
-      { id: Date.now().toString(), barcode: "", name: "", quantity: 1, purchasePrice: 0, vatRate: 20, rabat: 0, sellingPrice: 0 },
+      { id: Date.now().toString(), barcode: "", name: "", quantity: 1, vatRate: 20, nabavnaVrednost: 0, marza: 0, prodajnaVrednost: 0, nabavnaCena: 0, prodajnaCena: 0 },
     ]);
   };
 
-  const updateItem = (id: string, field: keyof InvoiceItem, value: string | number) => {
+  const updateItem = (id: string, field: "barcode" | "name", value: string) => {
     setItems((prev) => prev.map((item) => (item.id === id ? { ...item, [field]: value } : item)));
   };
 
-  const setPurchasePrice = (id: string, value: number) => {
+  // Changing Количина keeps the typed vrednosti fixed (that's what the
+  // invoice actually says was paid/charged) and recomputes the cene.
+  const setQuantity = (id: string, quantity: number) => {
     setItems((prev) => prev.map((item) =>
-      item.id === id ? { ...item, purchasePrice: value, sellingPrice: computeSellingPrice(value, item.rabat, item.vatRate) } : item
+      item.id === id
+        ? {
+            ...item,
+            quantity,
+            nabavnaCena: cenaFromVrednost(item.nabavnaVrednost, quantity),
+            prodajnaCena: cenaFromVrednost(item.prodajnaVrednost, quantity),
+          }
+        : item
     ));
   };
 
-  const setRabat = (id: string, value: number) => {
-    setItems((prev) => prev.map((item) =>
-      item.id === id ? { ...item, rabat: value, sellingPrice: computeSellingPrice(item.purchasePrice, value, item.vatRate) } : item
-    ));
+  // Набавна вредност feeds Marza's formula - recompute the selling side from
+  // the (possibly still-zero) Marza already entered, so editing this
+  // afterward doesn't silently change the margin the user set.
+  const setNabavnaVrednost = (id: string, value: number) => {
+    setItems((prev) => prev.map((item) => {
+      if (item.id !== id) return item;
+      const { prodajnaVrednost, prodajnaCena } = prodajnaFromMarza(value, item.marza, item.vatRate, item.quantity);
+      return { ...item, nabavnaVrednost: value, nabavnaCena: cenaFromVrednost(value, item.quantity), prodajnaVrednost, prodajnaCena };
+    }));
+  };
+
+  // Primary keyboard-flow input: Marza (our income on this item) derives
+  // Продајна цена/вредност. Usually hand-rounded afterward via Продајна цена.
+  const setMarza = (id: string, value: number) => {
+    setItems((prev) => prev.map((item) => {
+      if (item.id !== id) return item;
+      const { prodajnaVrednost, prodajnaCena } = prodajnaFromMarza(item.nabavnaVrednost, value, item.vatRate, item.quantity);
+      return { ...item, marza: value, prodajnaVrednost, prodajnaCena };
+    }));
+  };
+
+  // Mouse-click-only overrides: editing a cena directly recomputes its
+  // vrednost, and Marza is kept in sync so it still reflects the real margin.
+  const setNabavnaCena = (id: string, value: number) => {
+    setItems((prev) => prev.map((item) => {
+      if (item.id !== id) return item;
+      const nabavnaVrednost = value * item.quantity;
+      const { prodajnaVrednost, prodajnaCena } = prodajnaFromMarza(nabavnaVrednost, item.marza, item.vatRate, item.quantity);
+      return { ...item, nabavnaCena: value, nabavnaVrednost, prodajnaVrednost, prodajnaCena };
+    }));
+  };
+
+  const setProdajnaVrednost = (id: string, value: number) => {
+    setItems((prev) => prev.map((item) => {
+      if (item.id !== id) return item;
+      const prodajnaCena = cenaFromVrednost(value, item.quantity);
+      const marza = marzaFromProdajnaVrednost(value, item.nabavnaVrednost, item.vatRate);
+      return { ...item, prodajnaVrednost: value, prodajnaCena, marza };
+    }));
+  };
+
+  // Final keyboard-flow stop - usually a manual rounding tweak on top of the
+  // Marza-derived price. Recomputes Продајна вредност and keeps Marza in sync.
+  const setProdajnaCena = (id: string, value: number) => {
+    setItems((prev) => prev.map((item) => {
+      if (item.id !== id) return item;
+      const prodajnaVrednost = value * item.quantity;
+      const marza = marzaFromProdajnaVrednost(prodajnaVrednost, item.nabavnaVrednost, item.vatRate);
+      return { ...item, prodajnaCena: value, prodajnaVrednost, marza };
+    }));
   };
 
   const setVatRate = (id: string, value: number) => {
-    setItems((prev) => prev.map((item) =>
-      item.id === id ? { ...item, vatRate: value, sellingPrice: computeSellingPrice(item.purchasePrice, item.rabat, value) } : item
-    ));
-  };
-
-  const setSellingPrice = (id: string, value: number) => {
-    setItems((prev) => prev.map((item) =>
-      item.id === id ? { ...item, sellingPrice: value, rabat: computeRabatFromSellingPrice(value, item.purchasePrice, item.vatRate) } : item
-    ));
+    setItems((prev) => prev.map((item) => {
+      if (item.id !== id) return item;
+      const marza = marzaFromProdajnaVrednost(item.prodajnaVrednost, item.nabavnaVrednost, value);
+      return { ...item, vatRate: value, marza };
+    }));
   };
 
   const removeItem = (id: string) => {
@@ -316,6 +506,7 @@ const InvoicePage = () => {
   function addFromSearchResult(found: InventoryApiItem) {
     const vatRate = found.vat_rate != null ? found.vat_rate * 100 : 20;
     const newId = Date.now().toString();
+    setLastSavedInvoiceId(null);
     setItems((prev) => [
       ...prev,
       {
@@ -323,10 +514,12 @@ const InvoicePage = () => {
         barcode: found.barcode || "",
         name: found.item,
         quantity: 1,
-        purchasePrice: 0,
         vatRate,
-        rabat: 0,
-        sellingPrice: found.price,
+        nabavnaVrednost: 0,
+        marza: marzaFromProdajnaVrednost(found.price, 0, vatRate),
+        prodajnaVrednost: found.price,
+        nabavnaCena: 0,
+        prodajnaCena: found.price,
       },
     ]);
     setSearchTerm("");
@@ -414,7 +607,11 @@ const InvoicePage = () => {
     }
   }
 
-  const total = items.reduce((sum, i) => sum + i.purchasePrice * i.quantity, 0);
+  const total = items.reduce((sum, i) => sum + i.nabavnaVrednost, 0);
+
+  // Broj fakture and Dobavljac are both required to receive goods - without
+  // either one, Sacuvaj stays disabled (re-checked server-side too).
+  const canSave = invoiceNumber.trim() !== "" && supplier.trim() !== "" && items.length > 0;
 
   return (
     <div className="flex flex-col h-[calc(100vh-var(--topbar-h,48px))] overflow-hidden p-4 lg:p-6">
@@ -443,10 +640,20 @@ const InvoicePage = () => {
             <History className="h-4 w-4" />
             Историја
           </button>
+          {tab === "new" && lastSavedInvoiceId !== null && (
+            <button
+              onClick={handleViewLastSavedPdf}
+              className="flex items-center gap-2 rounded-lg border border-border px-4 py-2.5 text-sm font-medium text-foreground hover:bg-muted transition-colors touch-target"
+            >
+              <Printer className="h-4 w-4" />
+              Калкулација (PDF)
+            </button>
+          )}
           {tab === "new" && (
             <button
               onClick={() => saveMutation.mutate()}
-              disabled={saveMutation.isPending || items.length === 0}
+              disabled={saveMutation.isPending || !canSave}
+              title={canSave ? undefined : "Унесите број фактуре и добављача"}
               className="flex items-center gap-2 rounded-lg gradient-primary px-4 py-2.5 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all touch-target glow-primary disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <FileText className="h-4 w-4" />
@@ -461,9 +668,9 @@ const InvoicePage = () => {
       ) : (
       <>
       {/* Invoice details */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-4">
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 mb-4">
         <div>
-          <label className="text-xs text-muted-foreground mb-1 block">Број фактуре</label>
+          <label className="text-xs text-muted-foreground mb-1 block">Број фактуре *</label>
           <input
             type="text"
             value={invoiceNumber}
@@ -473,7 +680,7 @@ const InvoicePage = () => {
           />
         </div>
         <div className="relative">
-          <label className="text-xs text-muted-foreground mb-1 block">Добављач</label>
+          <label className="text-xs text-muted-foreground mb-1 block">Добављач *</label>
           <input
             type="text"
             value={supplier}
@@ -487,7 +694,7 @@ const InvoicePage = () => {
                 <button
                   key={s.id}
                   type="button"
-                  onClick={() => { setSupplier(s.name); setSupplierResults(null); }}
+                  onClick={() => { skipNextSupplierSearch.current = true; setSupplier(s.name); setSupplierResults(null); }}
                   className="w-full flex items-center justify-between gap-3 px-3 py-2 text-sm text-left text-foreground hover:bg-secondary/50 transition-colors"
                 >
                   <span className="flex-1 min-w-0 truncate">{s.name}</span>
@@ -497,7 +704,7 @@ const InvoicePage = () => {
               {!supplierExactMatch && supplier.trim() && (
                 <button
                   type="button"
-                  onClick={() => setNewSupplierForm({ name: supplier.trim(), phone: "", notes: "" })}
+                  onClick={() => setNewSupplierForm({ name: supplier.trim(), pib: "", mb: "", phone: "", notes: "" })}
                   className="w-full flex items-center gap-2 px-3 py-2 text-sm text-left text-primary hover:bg-secondary/50 transition-colors"
                 >
                   <Plus className="h-3.5 w-3.5" />
@@ -509,7 +716,11 @@ const InvoicePage = () => {
         </div>
         <div>
           <label className="text-xs text-muted-foreground mb-1 block">Датум</label>
-          <DatePicker value={invoiceDate} onChange={setInvoiceDate} className="w-full" />
+          <DatePicker value={invoiceDate} onChange={handleInvoiceDateChange} className="w-full" />
+        </div>
+        <div>
+          <label className="text-xs text-muted-foreground mb-1 block">Валута плаћања</label>
+          <DatePicker value={dueDate} onChange={setDueDate} className="w-full" />
         </div>
       </div>
 
@@ -551,7 +762,10 @@ const InvoicePage = () => {
         </div>
       </div>
 
-      {/* Items table */}
+      {/* Items table. Only Кол./Набавна вредност/Маржа/Продајна цена advance
+          on Enter/Tab (tabIndex=-1 on the rest) - Набавна цена/ПДВ/Продајна
+          вредност are auto-computed but still reachable by a mouse click to
+          manually override, matching the paper Kalkulacija workflow. */}
       <div className="flex-1 overflow-auto rounded-xl border border-border bg-card">
         <table className="w-full text-sm">
           <thead className="bg-secondary/50 sticky top-0">
@@ -559,11 +773,12 @@ const InvoicePage = () => {
               <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground">Баркод</th>
               <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground">Назив</th>
               <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Кол.</th>
-              <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Набавна</th>
+              <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Набавна цена</th>
+              <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Набавна вредност</th>
+              <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Маржа</th>
               <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">ПДВ</th>
-              <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Рабат %</th>
-              <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Продајна</th>
-              <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Укупно</th>
+              <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Продајна цена</th>
+              <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Продајна вредност</th>
               <th className="px-4 py-3 w-10"></th>
             </tr>
           </thead>
@@ -591,23 +806,37 @@ const InvoicePage = () => {
                 <td className="px-4 py-2 text-right">
                   <input type="number" value={item.quantity}
                     ref={setFieldRef(item.id, "qty")}
-                    onChange={(e) => updateItem(item.id, "quantity", parseInt(e.target.value) || 0)}
+                    onChange={(e) => setQuantity(item.id, parseFloat(e.target.value) || 0)}
                     onKeyDown={(e) => handleRowFieldEnter(e, item.id, "qty")}
                     className={NUMBER_INPUT_CLASS} />
                 </td>
                 <td className="px-4 py-2 text-right">
-                  <input type="number" value={item.purchasePrice || ""}
-                    ref={setFieldRef(item.id, "purchase")}
-                    onChange={(e) => setPurchasePrice(item.id, parseFloat(e.target.value) || 0)}
-                    onKeyDown={(e) => handleRowFieldEnter(e, item.id, "purchase")}
+                  <input type="number" value={item.nabavnaCena ? round2(item.nabavnaCena) : ""}
+                    tabIndex={-1}
+                    onChange={(e) => setNabavnaCena(item.id, parseFloat(e.target.value) || 0)}
+                    placeholder="0"
+                    className={NUMBER_INPUT_CLASS} />
+                </td>
+                <td className="px-4 py-2 text-right">
+                  <input type="number" value={item.nabavnaVrednost || ""}
+                    ref={setFieldRef(item.id, "nabavnaVrednost")}
+                    onChange={(e) => setNabavnaVrednost(item.id, parseFloat(e.target.value) || 0)}
+                    onKeyDown={(e) => handleRowFieldEnter(e, item.id, "nabavnaVrednost")}
+                    placeholder="0"
+                    className={NUMBER_INPUT_CLASS} />
+                </td>
+                <td className="px-4 py-2 text-right">
+                  <input type="number" value={item.marza ? round2(item.marza) : ""}
+                    ref={setFieldRef(item.id, "marza")}
+                    onChange={(e) => setMarza(item.id, parseFloat(e.target.value) || 0)}
+                    onKeyDown={(e) => handleRowFieldEnter(e, item.id, "marza")}
                     placeholder="0"
                     className={NUMBER_INPUT_CLASS} />
                 </td>
                 <td className="px-4 py-2 text-right">
                   <select value={item.vatRate}
-                    ref={setFieldRef(item.id, "vat")}
+                    tabIndex={-1}
                     onChange={(e) => setVatRate(item.id, parseFloat(e.target.value))}
-                    onKeyDown={(e) => handleRowFieldEnter(e, item.id, "vat")}
                     className="w-full bg-transparent text-right text-foreground focus:outline-none font-mono">
                     <option value={20}>20%</option>
                     <option value={10}>10%</option>
@@ -615,23 +844,19 @@ const InvoicePage = () => {
                   </select>
                 </td>
                 <td className="px-4 py-2 text-right">
-                  <input type="number" value={item.rabat || ""}
-                    ref={setFieldRef(item.id, "rabat")}
-                    onChange={(e) => setRabat(item.id, parseFloat(e.target.value) || 0)}
-                    onKeyDown={(e) => handleRowFieldEnter(e, item.id, "rabat")}
+                  <input type="number" value={item.prodajnaCena ? round2(item.prodajnaCena) : ""}
+                    ref={setFieldRef(item.id, "prodajnaCena")}
+                    onChange={(e) => setProdajnaCena(item.id, parseFloat(e.target.value) || 0)}
+                    onKeyDown={(e) => handleRowFieldEnter(e, item.id, "prodajnaCena")}
                     placeholder="0"
                     className={NUMBER_INPUT_CLASS} />
                 </td>
                 <td className="px-4 py-2 text-right">
-                  <input type="number" value={item.sellingPrice || ""}
-                    ref={setFieldRef(item.id, "sell")}
-                    onChange={(e) => setSellingPrice(item.id, parseFloat(e.target.value) || 0)}
-                    onKeyDown={(e) => handleRowFieldEnter(e, item.id, "sell")}
+                  <input type="number" value={item.prodajnaVrednost || ""}
+                    tabIndex={-1}
+                    onChange={(e) => setProdajnaVrednost(item.id, parseFloat(e.target.value) || 0)}
                     placeholder="0"
                     className={NUMBER_INPUT_CLASS} />
-                </td>
-                <td className="px-4 py-2 text-right font-mono font-medium text-primary">
-                  {(item.purchasePrice * item.quantity).toLocaleString("sr-RS")}
                 </td>
                 <td className="px-4 py-2">
                   <button onClick={() => removeItem(item.id)}
@@ -701,6 +926,26 @@ const InvoicePage = () => {
                     required autoFocus
                     className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors"
                   />
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs text-muted-foreground mb-1 block">ПИБ *</label>
+                    <input
+                      value={newSupplierForm.pib}
+                      onChange={(e) => setNewSupplierForm({ ...newSupplierForm, pib: e.target.value })}
+                      required
+                      className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs text-muted-foreground mb-1 block">МБ *</label>
+                    <input
+                      value={newSupplierForm.mb}
+                      onChange={(e) => setNewSupplierForm({ ...newSupplierForm, mb: e.target.value })}
+                      required
+                      className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono"
+                    />
+                  </div>
                 </div>
                 <div>
                   <label className="text-xs text-muted-foreground mb-1 block">Телефон</label>

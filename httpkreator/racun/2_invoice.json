@@ -1,0 +1,31 @@
+{
+   "invoiceType":0,
+   "transactionType":0,
+   "payment":[
+      {
+         "Amount":209.00,
+         "paymentType":1
+      }
+   ],
+   "cashier":"Jovan",
+   "items":[
+      {
+         "name":"Pepsi 2 l /kom",
+         "quantity":1,
+         "unitPrice":110.00,
+         "labels":[
+            "A"
+         ],
+         "totalAmount":110.00
+      },
+      {
+         "name":"FANTA 1.5L /kom",
+         "quantity":1,
+         "unitPrice":99.00,
+         "labels":[
+            "F"
+         ],
+         "totalAmount":99.00
+      }
+   ]
+}

@@ -144,7 +144,8 @@ const TableOrderPage = () => {
   // Restaurant mode: category is mandatory on every item, so there's no "Све"
   // catch-all tab. There's also no tab for the top-sellers/pinned view below -
   // it's just what you see on opening the table, before picking a category;
-  // once a real category is selected there's no way back to it (by design).
+  // re-pressing the active category tab, or clicking empty grid space,
+  // deselects it and returns here (see handleCategorySelect/handleGridBackgroundClick).
   const apiCategories = categoriesRaw
     .filter((c: Category) => c.icon && (c.is_active === undefined || !!c.is_active))
     .map((c: Category) => ({
@@ -250,7 +251,18 @@ const TableOrderPage = () => {
   }, [id]);
 
   function handleCategorySelect(catId: string) {
-    setCategoryId(Number(catId));
+    const id = Number(catId);
+    // Pressing the already-selected category again deselects it, back to
+    // the favorites/top-sellers home view - same as clicking empty grid space.
+    setCategoryId((prev) => (prev === id ? null : id));
+  }
+
+  // Clicking empty space in the item grid (not on a product card/button)
+  // also deselects the category, back to favorites/top-sellers.
+  function handleGridBackgroundClick(e: React.MouseEvent<HTMLDivElement>) {
+    if (!(e.target as HTMLElement).closest("button")) {
+      setCategoryId(null);
+    }
   }
 
   function handleSearchKey(e: React.KeyboardEvent<HTMLInputElement>) {
@@ -291,7 +303,7 @@ const TableOrderPage = () => {
         <SearchBar value={search} onChange={setSearch} inputRef={searchRef} onKeyDown={handleSearchKey} />
         <CategoryTabs active={categoryId === null ? "" : String(categoryId)} onSelect={handleCategorySelect} categories={apiCategories} layout="menu-groups" />
 
-        <div ref={gridRef} className="flex-1 overflow-auto">
+        <div ref={gridRef} className="flex-1 overflow-auto" onClick={handleGridBackgroundClick}>
           <ProductGrid
             products={products}
             onAddToCart={(p) => addMutation.mutate(p)}
@@ -365,8 +377,11 @@ const TableOrderPage = () => {
                 <div className="flex items-start justify-between gap-2">
                   <span className="text-sm font-medium text-foreground leading-tight">
                     {it.item_name}
-                    {it.status !== "ordered" && it.item_type === "food" && (
+                    {it.item_type === "food" && it.status !== "ordered" && (
                       <span className="ml-1.5 text-[10px] text-success align-middle">✓ послато</span>
+                    )}
+                    {it.item_type === "food" && it.status === "ordered" && it.sent_quantity > 0 && (
+                      <span className="ml-1.5 text-[10px] text-success align-middle">✓ {it.sent_quantity} послато</span>
                     )}
                   </span>
                   <button

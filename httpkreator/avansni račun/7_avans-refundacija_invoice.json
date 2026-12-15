@@ -1,0 +1,24 @@
+{
+   "invoiceType":4,
+   "transactionType":1,
+   "payment":[
+      {
+         "amount":15000.00,
+         "paymentType":1
+      }
+   ],
+   "buyerID":"10:107148294",
+   "referentDocumentNumber":"Z6Q9XVN4-Z6Q9XVN4-47",
+   "referentDocumentDT":"2022-05-24T02:41:42.000+02:00",
+   "items":[
+      {
+         "name":"10:Примљени аванс",
+         "quantity":1,
+         "unitPrice":15000.00,
+         "labels":[
+            "A"
+         ],
+         "totalAmount":15000.00
+      }
+   ]
+}
