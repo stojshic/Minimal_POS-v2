@@ -185,6 +185,46 @@ class FiscalDeviceService:
         invoice_type = InvoiceType.NORMAL if fiscal_mode else InvoiceType.TRAINING
         return self.create_invoice(sale_data, invoice_type=invoice_type, transaction_type=TransactionType.SALE)
 
+    def create_refund_invoice(
+        self,
+        sale_data: dict,
+        original_invoice_number: str,
+        original_sdc_date_time: Optional[str] = None,
+        invoice_type: InvoiceType = InvoiceType.NORMAL,
+    ) -> dict:
+        """Creates a real fiscal Refund invoice referencing the original
+        sale's invoiceNumber/sdcDateTime - the legally required way to
+        fiscally document a refund (a DB-only refund record isn't one).
+        invoice_type should match whatever the original sale's invoiceType
+        was (Normal/Training/Advance)."""
+        return self.create_invoice(
+            sale_data,
+            invoice_type=invoice_type,
+            transaction_type=TransactionType.REFUND,
+            referent_document_number=original_invoice_number,
+            referent_document_dt=original_sdc_date_time,
+        )
+
+    def create_copy_invoice(
+        self,
+        sale_data: dict,
+        original_invoice_number: str,
+        original_sdc_date_time: Optional[str] = None,
+        transaction_type: TransactionType = TransactionType.SALE,
+    ) -> dict:
+        """Creates a real fiscal Copy invoice referencing the original - the
+        legally correct way to "reprint" a fiscal receipt. A thermal reprint
+        of already-printed paper isn't itself a fiscal act; this is a new,
+        separately signed document explicitly marked as a copy of the
+        original."""
+        return self.create_invoice(
+            sale_data,
+            invoice_type=InvoiceType.COPY,
+            transaction_type=transaction_type,
+            referent_document_number=original_invoice_number,
+            referent_document_dt=original_sdc_date_time,
+        )
+
 
 def create_fiscal_device_service(config: dict) -> Optional[FiscalDeviceService]:
     """Builds a FiscalDeviceService from FISCAL_DEVICE_CONFIG (config.py), or

@@ -197,7 +197,8 @@ class POSService:
     def __init__(self, inventory_repo, sales_repo, invoice_repo,
                  customer_repo=None, unified_sales_repo=None,
                  payment_repo=None, receipt_repo=None, settings_repo=None,
-                 license_service=None, fiscal_device_service=None):
+                 license_service=None, fiscal_device_service=None,
+                 fiscal_invoice_repo=None):
         self.inventory = inventory_repo
         self.sales = sales_repo  # Old SalesRepository (for backward compat)
         self.invoices = invoice_repo
@@ -209,6 +210,7 @@ class POSService:
         self.license_service = license_service
         self.fiscal_printer = FiscalReceipt(STORE_CONFIG, settings_repo)
         self.fiscal_device = fiscal_device_service  # Real device - see fiscal_device_service.py
+        self.fiscal_invoices = fiscal_invoice_repo  # Saves the device's raw response - see FiscalInvoiceRepository
 
     def _is_fiscal_mode(self) -> bool:
         return self.license_service.is_fiscal_mode() if self.license_service else True
@@ -236,6 +238,15 @@ class POSService:
                     "Fiskalni uređaj nije uspeo da odštampa račun, prelazim na simulaciju: %s", exc
                 )
         return self.fiscal_printer.generate_receipt(sale_data, fiscal_mode=fiscal_mode)
+
+    def _save_fiscal_result(self, sale_id: int, sale_data: dict, kind: str = 'sale') -> None:
+        """Persists the real device's raw response (if any) for this sale,
+        so Istorija can show it later and refunds/reprints can reference
+        it. A no-op when no device was configured or the call failed -
+        there's nothing real to save in that case."""
+        result = sale_data.get('fiscal_result')
+        if result and self.fiscal_invoices:
+            self.fiscal_invoices.create(sale_id, kind, result)
 
     def sell_items(self, items: List[dict], payment_info: PaymentInfo,
                    allow_oversell: bool = False, fiscal: bool = True) -> SaleResult:
@@ -369,6 +380,7 @@ class POSService:
                 amount_tendered=payment_info.amount_tendered,
                 change_given=payment_info.change_given,
                 customer_id=payment_info.customer_id,
+                invoice_number=sale_data.get('fiscal_result', {}).get('invoiceNumber') if sale_type == 'fiscal' else None,
                 receipt_text=receipt_text,
                 sale_type=sale_type,
                 sponsor_buyer_id=payment_info.sponsor_buyer_id,
@@ -376,6 +388,8 @@ class POSService:
                 cashier_id=payment_info.cashier_id,
                 buyer_pib=payment_info.buyer_pib,
             )
+            if sale_type == 'fiscal':
+                self._save_fiscal_result(sale_id, sale_data)
 
             for item_data in all_items_data:
                 self.inventory.update_quantity(item_data['id'], -item_data['quantity'])
@@ -1283,11 +1297,14 @@ class UserService:
 class RefundService:
     """Service for handling refunds and returns"""
 
-    def __init__(self, sales_repo, inventory_repo, refund_repo, unified_sales_repo=None):
+    def __init__(self, sales_repo, inventory_repo, refund_repo, unified_sales_repo=None,
+                 fiscal_device_service=None, fiscal_invoice_repo=None):
         self.sales = sales_repo
         self.inventory = inventory_repo
         self.refunds = refund_repo
         self.unified_sales = unified_sales_repo
+        self.fiscal_device = fiscal_device_service  # Real device - see fiscal_device_service.py
+        self.fiscal_invoices = fiscal_invoice_repo  # See FiscalInvoiceRepository
 
     def _restore_inventory_in_tx(self, cursor, item_id: Optional[int], item_name: str, quantity: float) -> None:
         """
@@ -1333,6 +1350,40 @@ class RefundService:
         )
         return cursor.lastrowid
 
+    def _try_fiscal_refund(self, sale_id: int, refund_items: List[dict], refund_method: str) -> str:
+        """
+        Best-effort: fiscally documents a refund on a configured device,
+        referencing the original sale's saved fiscal invoice (the legally
+        correct way to document a refund - a DB-only refund record isn't
+        one). Returns a short suffix to append to the user-facing message
+        (empty if there's nothing to report).
+
+        Never raises and never undoes the refund already committed to the
+        DB - a device failure here only means the legally-required fiscal
+        document wasn't produced, which is surfaced in the message instead.
+        """
+        if not self.fiscal_device or not self.fiscal_invoices:
+            return ""
+        original = self.fiscal_invoices.get_for_sale(sale_id, kind='sale')
+        if not original or not original.get('invoice_number'):
+            return (" (Napomena: originalna prodaja nema fiskalni račun sa uređaja - "
+                    "povraćaj NIJE fiskalno odštampan)")
+        sale_data = {
+            'items': refund_items,
+            'payment_info': {'payment_type': refund_method},
+        }
+        try:
+            result = self.fiscal_device.create_refund_invoice(
+                sale_data,
+                original_invoice_number=original['invoice_number'],
+                original_sdc_date_time=original.get('sdc_date_time'),
+            )
+            self.fiscal_invoices.create(sale_id, 'refund', result)
+            return f" Fiskalni povraćaj: {result.get('invoiceNumber', '')}"
+        except FiscalDeviceError as exc:
+            logger.error("Fiskalni uređaj nije uspeo da odštampa povraćaj za prodaju #%s: %s", sale_id, exc)
+            return " (Napomena: fiskalni uređaj nije uspeo da odštampa povraćaj)"
+
     def process_refund(
         self,
         sale_id: int,
@@ -1377,6 +1428,7 @@ class RefundService:
         if whole_receipt:
             total_refund = 0.0
             refunded_lines: List[str] = []
+            refund_items: List[dict] = []
             with self.inventory.db.get_connection() as conn:
                 cursor = conn.cursor()
                 for sold_item in sold_items:
@@ -1395,10 +1447,15 @@ class RefundService:
                         self._restore_inventory_in_tx(cursor, sold_item.get('item_id'), iname, remaining)
                     total_refund += amount
                     refunded_lines.append(f"{remaining}x {iname}")
+                    refund_items.append({
+                        'item': iname, 'price': price, 'quantity': remaining,
+                        'total': amount, 'vat_rate': sold_item.get('vat_rate', 0.20),
+                    })
 
             if not refunded_lines:
                 return False, "Sve stavke su već refundirane"
-            return True, f"Povraćaj celog računa: {', '.join(refunded_lines)} = {total_refund:.2f} RSD"
+            note = self._try_fiscal_refund(sale_id, refund_items, refund_method)
+            return True, f"Povraćaj celog računa: {', '.join(refunded_lines)} = {total_refund:.2f} RSD{note}"
 
         # --- Single-item refund ---
         if not item_name:
@@ -1427,7 +1484,12 @@ class RefundService:
             )
             if restock:
                 self._restore_inventory_in_tx(cursor, sold_item.get('item_id'), item_name, quantity)
-        return True, f"Povraćaj: {quantity}x {item_name} = {refund_amount:.2f} RSD"
+        refund_items = [{
+            'item': item_name, 'price': price, 'quantity': quantity,
+            'total': refund_amount, 'vat_rate': sold_item.get('vat_rate', 0.20),
+        }]
+        note = self._try_fiscal_refund(sale_id, refund_items, refund_method)
+        return True, f"Povraćaj: {quantity}x {item_name} = {refund_amount:.2f} RSD{note}"
 
 
 class StockAdjustmentService:

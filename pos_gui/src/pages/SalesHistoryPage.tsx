@@ -2,8 +2,8 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { motion, AnimatePresence } from "framer-motion";
-import { ShoppingBag, X, CreditCard, Banknote, ChevronRight, RefreshCw, Search, Crown, Landmark } from "lucide-react";
-import { salesApi } from "@/api/sales";
+import { ShoppingBag, X, CreditCard, Banknote, ChevronRight, RefreshCw, Search, Crown, Landmark, FileText, Printer, ExternalLink } from "lucide-react";
+import { salesApi, type FiscalDocument } from "@/api/sales";
 import { customersApi } from "@/api/customers";
 import { settingsApi } from "@/api/settings";
 import { isLoyaltyBuyer } from "@/lib/customer";
@@ -16,15 +16,78 @@ function fmt(n: number) {
   return (n || 0).toLocaleString("sr-RS", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
+// A real fiscal invoiceNumber looks like "WHKV8WJH-WHKV8WJH-231" - the last
+// segment (the device's own running counter) is what a cashier actually
+// reads off a printed receipt, so that's what Istorija's "#" column shows.
+function fiscalTail(invoiceNumber?: string | null): string | null {
+  if (!invoiceNumber) return null;
+  const parts = invoiceNumber.split("-");
+  return parts[parts.length - 1] || invoiceNumber;
+}
+
+const FISCAL_KIND_LABEL: Record<FiscalDocument["kind"], string> = {
+  sale: "Оригинал",
+  copy: "Копија",
+  refund: "Повраћај",
+};
+
+function FiscalDocCard({ doc }: { doc: FiscalDocument }) {
+  return (
+    <div className="rounded-lg border border-border bg-secondary/30 p-3 space-y-2">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-semibold text-foreground">{FISCAL_KIND_LABEL[doc.kind]}</span>
+        <span className="text-xs text-muted-foreground font-mono">{fmtDate(doc.created_at)}</span>
+      </div>
+      {doc.invoice_number && (
+        <p className="text-xs font-mono text-muted-foreground break-all">{doc.invoice_number}</p>
+      )}
+      {doc.journal && (
+        <pre className="text-[11px] leading-snug font-mono whitespace-pre-wrap text-foreground/90 bg-background rounded-md p-2 max-h-56 overflow-auto">
+          {doc.journal}
+        </pre>
+      )}
+      {doc.verification_url && (
+        <a
+          href={doc.verification_url}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 text-xs text-primary hover:underline"
+        >
+          <ExternalLink className="h-3 w-3" /> Провера рачуна
+        </a>
+      )}
+    </div>
+  );
+}
+
 function SaleDetailDrawer({ saleId, onClose }: { saleId: number; onClose: () => void }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { toast } = useToast();
   const { isAdmin } = useAuth();
+  const [showJournal, setShowJournal] = useState(false);
+
   const { data, isLoading } = useQuery({
     queryKey: ["sale-detail", saleId],
     queryFn: () => salesApi.get(saleId),
     enabled: !!saleId,
+  });
+
+  const { data: fiscalDocs } = useQuery({
+    queryKey: ["sale-fiscal", saleId],
+    queryFn: () => salesApi.getFiscal(saleId),
+    enabled: !!saleId,
+  });
+  const saleDoc = fiscalDocs?.find((d) => d.kind === "sale");
+
+  const reprintMutation = useMutation({
+    mutationFn: () => salesApi.reprint(saleId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["sale-fiscal", saleId] });
+      setShowJournal(true);
+      toast({ description: "Копија фискалног рачуна одштампана" });
+    },
+    onError: (e: any) => toast({ variant: "destructive", description: e?.response?.data?.detail || "Грешка" }),
   });
 
   // Admins can always edit the payment type; non-admins only if this
@@ -183,11 +246,40 @@ function SaleDetailDrawer({ saleId, onClose }: { saleId: number; onClose: () => 
                     </tbody>
                   </table>
                 </div>
+
+                {fiscalDocs && fiscalDocs.length > 0 && (
+                  <div className="space-y-2">
+                    <button
+                      onClick={() => setShowJournal((s) => !s)}
+                      className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors"
+                    >
+                      <FileText className="h-3.5 w-3.5" />
+                      {showJournal ? "Сакриј журнал" : `Прикажи журнал (${fiscalDocs.length})`}
+                    </button>
+                    {showJournal && (
+                      <div className="space-y-2">
+                        {fiscalDocs.map((doc) => (
+                          <FiscalDocCard key={doc.id} doc={doc} />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </>
             )}
           </div>
 
-          <div className="shrink-0 border-t border-border px-6 py-4">
+          <div className="shrink-0 border-t border-border px-6 py-4 space-y-2">
+            {saleDoc && (
+              <button
+                onClick={() => reprintMutation.mutate()}
+                disabled={reprintMutation.isPending}
+                className="w-full flex items-center justify-center gap-2 rounded-lg border border-border bg-secondary px-4 py-2.5 text-sm font-medium text-foreground hover:bg-primary/10 hover:text-primary hover:border-primary/40 transition-colors disabled:opacity-50"
+              >
+                <Printer className="h-4 w-4" />
+                {reprintMutation.isPending ? "Штампање..." : "Копија рачуна (фискални штампач)"}
+              </button>
+            )}
             <button
               onClick={() => { onClose(); navigate(`/refunds?sale_id=${saleId}`); }}
               className="w-full flex items-center justify-center gap-2 rounded-lg border border-border bg-secondary px-4 py-2.5 text-sm font-medium text-foreground hover:bg-destructive/10 hover:text-destructive hover:border-destructive/40 transition-colors"
@@ -343,7 +435,13 @@ const SalesHistoryPage = () => {
                   isUnpaidWireTransfer ? "bg-destructive/10 hover:bg-destructive/15" : "hover:bg-secondary/30"
                 }`}
               >
-                <td className="px-4 py-3 font-mono text-muted-foreground text-xs">{sale.id}</td>
+                <td className="px-4 py-3 font-mono text-xs" title={sale.invoice_number ? `Фискални рачун: ${sale.invoice_number}` : `Интерни број продаје: ${sale.id}`}>
+                  {sale.invoice_number ? (
+                    <span className="text-foreground font-semibold">{fiscalTail(sale.invoice_number)}</span>
+                  ) : (
+                    <span className="text-muted-foreground">{sale.id}</span>
+                  )}
+                </td>
                 <td className="px-4 py-3 text-foreground">{fmtDate(sale.created_at)}</td>
                 <td className="px-4 py-3 hidden sm:table-cell">
                   <div className="flex items-center gap-1.5 flex-wrap">

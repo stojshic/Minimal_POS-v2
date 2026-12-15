@@ -30,6 +30,31 @@ export interface RefundableItem {
   item_price: number;
 }
 
+export interface FiscalTaxItem {
+  label?: string;
+  taxRate?: number;
+  taxBaseAmount?: number;
+  taxAmount?: number;
+  [key: string]: unknown;
+}
+
+export interface FiscalDocument {
+  id: number;
+  sale_id: number;
+  kind: "sale" | "refund" | "copy";
+  invoice_number: string | null;
+  invoice_counter: string | null;
+  sdc_date_time: string | null;
+  verification_url: string | null;
+  verification_qr_code: string | null;
+  journal: string | null;
+  tax_items: FiscalTaxItem[];
+  total_amount: number | null;
+  mrc: string | null;
+  raw_response: Record<string, unknown>;
+  created_at: string;
+}
+
 export interface RecentSalesOptions {
   /** Also include non-fiscal/loyalty sales - admin-only reveal. */
   includeNonFiscal?: boolean;
@@ -69,4 +94,10 @@ export const salesApi = {
 
   updatePaymentType: (id: number, payment_type: "cash" | "card"): Promise<{ success: boolean }> =>
     api.put(`/sales/${id}/payment-type`, { payment_type }).then((r) => r.data),
+
+  getFiscal: (id: number): Promise<FiscalDocument[]> =>
+    api.get(`/sales/${id}/fiscal`).then((r) => r.data),
+
+  reprint: (id: number): Promise<FiscalDocument> =>
+    api.post(`/sales/${id}/reprint`).then((r) => r.data),
 };

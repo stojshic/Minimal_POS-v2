@@ -14,7 +14,8 @@ from pos_db_layer import (
     InvoiceRepository, UserRepository, RefundRepository,
     CustomerRepository, UnifiedSalesRepository,
     TableRepository, TableSessionRepository, TableOrderRepository,
-    CategoryRepository, SettingsRepository, StockAdjustmentRepository
+    CategoryRepository, SettingsRepository, StockAdjustmentRepository,
+    FiscalInvoiceRepository,
 )
 from pos_business_logic import (
         POSService, ReportService, PaymentInfo, DailyReportService,
@@ -6481,6 +6482,7 @@ class POSApp(App):
             settings_repo=settings_repo,
             license_service=self.license_service,
             fiscal_device_service=create_fiscal_device_service(FISCAL_DEVICE_CONFIG),
+            fiscal_invoice_repo=FiscalInvoiceRepository(db),
         )
         self.settings = settings_repo  # Store for direct access
 
