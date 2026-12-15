@@ -2,6 +2,7 @@
 Database layer for POS system
 Handles all database operations with clean interfaces
 """
+import json
 import sqlite3
 import shutil
 import os
@@ -331,6 +332,33 @@ class Database:
             columns = [col[1] for col in cursor.fetchall()]
             if 'restock' not in columns:
                 cursor.execute("ALTER TABLE refunds ADD COLUMN restock INTEGER DEFAULT 1")
+
+            # Fiscal invoices table - the full raw response from a real
+            # fiscal device (fiscal_device.py / fiscal_device_service.py) for
+            # a sale, a refund, or a reprinted copy. Always linked to the
+            # original sale's id, even for a refund/copy row, so every
+            # fiscally-relevant document for a sale is one query away - see
+            # FiscalInvoiceRepository.list_for_sale.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS fiscal_invoices (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sale_id INTEGER NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'sale' CHECK(kind IN ('sale', 'refund', 'copy')),
+                    invoice_number TEXT,
+                    invoice_counter TEXT,
+                    sdc_date_time TEXT,
+                    verification_url TEXT,
+                    verification_qr_code TEXT,
+                    journal TEXT,
+                    tax_items TEXT,
+                    total_amount REAL,
+                    mrc TEXT,
+                    raw_response TEXT NOT NULL,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (sale_id) REFERENCES sales(id) ON DELETE CASCADE
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_fiscal_invoices_sale ON fiscal_invoices(sale_id)")
 
             # Invoice table
             cursor.execute("""
@@ -1956,6 +1984,79 @@ class UnifiedSalesRepository:
                 (sale_id,)
             )
             return [dict(row) for row in cursor.fetchall()]
+
+
+class FiscalInvoiceRepository:
+    """
+    Stores the full raw response from a real fiscal device (see
+    fiscal_device.py / fiscal_device_service.py) for a sale, a refund, or a
+    reprinted copy - whatever POSService/RefundService actually got back
+    from POST /api/v3/invoices. Always keyed by the original sale's id, so
+    every fiscally-relevant document for a sale (the sale itself, any
+    refund, any copy) is one query away via list_for_sale.
+    """
+
+    def __init__(self, db: Database):
+        self.db = db
+
+    def create(self, sale_id: int, kind: str, response: dict) -> int:
+        """Persists one device response. `response` is the raw InvoiceResult
+        dict from fiscal_device.FiscalDeviceClient.create_invoice."""
+        tax_items = response.get('taxItems')
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO fiscal_invoices
+                   (sale_id, kind, invoice_number, invoice_counter, sdc_date_time,
+                    verification_url, verification_qr_code, journal, tax_items,
+                    total_amount, mrc, raw_response)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    sale_id, kind,
+                    response.get('invoiceNumber'),
+                    response.get('invoiceCounter'),
+                    response.get('sdcDateTime'),
+                    response.get('verificationUrl'),
+                    response.get('verificationQRCode'),
+                    response.get('journal'),
+                    json.dumps(tax_items) if tax_items is not None else None,
+                    response.get('totalAmount'),
+                    response.get('mrc'),
+                    json.dumps(response),
+                )
+            )
+            return cursor.lastrowid
+
+    @staticmethod
+    def _deserialize(row: dict) -> dict:
+        row = dict(row)
+        row['tax_items'] = json.loads(row['tax_items']) if row.get('tax_items') else []
+        row['raw_response'] = json.loads(row['raw_response']) if row.get('raw_response') else {}
+        return row
+
+    def get_for_sale(self, sale_id: int, kind: str = 'sale') -> Optional[Dict[str, Any]]:
+        """The most recent record of the given kind for this sale (there's
+        normally exactly one 'sale' row; 'refund'/'copy' can repeat)."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT * FROM fiscal_invoices WHERE sale_id = ? AND kind = ?
+                   ORDER BY id DESC LIMIT 1""",
+                (sale_id, kind)
+            )
+            row = cursor.fetchone()
+            return self._deserialize(row) if row else None
+
+    def list_for_sale(self, sale_id: int) -> List[Dict[str, Any]]:
+        """Every fiscal document (sale/refund/copy) tied to this sale,
+        oldest first - for the "Journal" view in the sale detail drawer."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM fiscal_invoices WHERE sale_id = ? ORDER BY id",
+                (sale_id,)
+            )
+            return [self._deserialize(row) for row in cursor.fetchall()]
 
 
 class InvoiceRepository:

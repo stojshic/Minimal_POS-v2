@@ -106,3 +106,32 @@ def test_training_invoice_type_when_not_fiscal_mode(mock_device):
     service.print_sale_receipt(_sale_data(), fiscal_mode=False)
 
     assert state.invoices_received[0]["invoiceType"] == int(InvoiceType.TRAINING)
+
+
+def test_create_refund_invoice_references_original(mock_device):
+    state, base_url = mock_device
+    service = FiscalDeviceService(base_url, pin="1111")
+
+    service.create_refund_invoice(
+        _sale_data(),
+        original_invoice_number="MOCK0001-MOCK0001-1",
+        original_sdc_date_time="2026-01-01T00:00:01+01:00",
+    )
+
+    sent = state.invoices_received[0]
+    assert sent["invoiceType"] == int(InvoiceType.NORMAL)
+    assert sent["transactionType"] == int(TransactionType.REFUND)
+    assert sent["referentDocumentNumber"] == "MOCK0001-MOCK0001-1"
+    assert sent["referentDocumentDT"] == "2026-01-01T00:00:01+01:00"
+
+
+def test_create_copy_invoice_references_original(mock_device):
+    state, base_url = mock_device
+    service = FiscalDeviceService(base_url, pin="1111")
+
+    service.create_copy_invoice(_sale_data(), original_invoice_number="MOCK0001-MOCK0001-1")
+
+    sent = state.invoices_received[0]
+    assert sent["invoiceType"] == int(InvoiceType.COPY)
+    assert sent["transactionType"] == int(TransactionType.SALE)
+    assert sent["referentDocumentNumber"] == "MOCK0001-MOCK0001-1"

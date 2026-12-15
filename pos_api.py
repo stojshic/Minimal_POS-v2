@@ -22,6 +22,7 @@ from pydantic import BaseModel
 from jose import JWTError, jwt
 
 from config import API_CONFIG, POS_API_CONFIG, STORE_CONFIG, CONFIG, LICENSE_CONFIG, PRINTER_CONFIG, FISCAL_DEVICE_CONFIG
+from fiscal_device import FiscalDeviceError
 from fiscal_device_service import create_fiscal_device_service
 from pdf_kalkulacija import generate_kalkulacija
 from pdf_customer_card import generate_customer_card
@@ -42,6 +43,7 @@ from pos_db_layer import (
     TableRepository,
     TableSessionRepository,
     TableOrderRepository,
+    FiscalInvoiceRepository,
 )
 from pos_business_logic import (
     POSService,
@@ -113,6 +115,7 @@ def get_services() -> dict:
         table_repo    = TableRepository(db)
         session_repo  = TableSessionRepository(db)
         order_repo    = TableOrderRepository(db)
+        fiscal_invoice_repo = FiscalInvoiceRepository(db)
         printer       = KitchenBarPrinter(PRINTER_CONFIG)
 
         license_service = LicenseService(
@@ -123,6 +126,11 @@ def get_services() -> dict:
             warning_days=LICENSE_CONFIG["warning_days"],
         )
 
+        # One shared FiscalDeviceService instance (not a new one per call) -
+        # it caches PIN-verified state and tax-label lookups, so sales and
+        # refunds/reprints must agree on that state.
+        fiscal_device = create_fiscal_device_service(FISCAL_DEVICE_CONFIG)
+
         pos_service = POSService(
             inventory_repo=inv_repo,
             sales_repo=sales_repo,
@@ -131,7 +139,8 @@ def get_services() -> dict:
             unified_sales_repo=unified_repo,
             settings_repo=settings_repo,
             license_service=license_service,
-            fiscal_device_service=create_fiscal_device_service(FISCAL_DEVICE_CONFIG),
+            fiscal_device_service=fiscal_device,
+            fiscal_invoice_repo=fiscal_invoice_repo,
         )
         table_service = TableService(table_repo, session_repo, order_repo, inv_repo, settings_repo)
 
@@ -153,11 +162,17 @@ def get_services() -> dict:
             "table":         table_service,
             "table_sessions": session_repo,
             "table_print":   TablePrintService(table_repo, session_repo, order_repo, table_service, printer, pos_service),
-            "refund":        RefundService(sales_repo, inv_repo, refund_repo, unified_repo),
+            "refund":        RefundService(
+                sales_repo, inv_repo, refund_repo, unified_repo,
+                fiscal_device_service=fiscal_device,
+                fiscal_invoice_repo=fiscal_invoice_repo,
+            ),
             "inventory":     inv_repo,
             "unified_sales": unified_repo,
             "invoice":       invoice_repo,
             "refund_repo":   refund_repo,
+            "fiscal_device": fiscal_device,
+            "fiscal_invoice": fiscal_invoice_repo,
             "user_repo":     user_repo,
             "settings":      settings_repo,
             "customer":      customer_repo,
@@ -1027,6 +1042,78 @@ def get_sale(sale_id: int, token_data: dict = Depends(verify_token)):
     if not sale:
         raise HTTPException(status_code=404, detail="Sale not found")
     return sale
+
+
+@app.get("/api/sales/{sale_id}/fiscal")
+def get_sale_fiscal_documents(sale_id: int, token_data: dict = Depends(verify_token)):
+    """
+    Every real fiscal document saved for this sale - the original sale
+    invoice, plus any refund or reprinted-copy invoices - each the raw
+    response actually returned by the fiscal device. Powers the "Journal"
+    view in Istorija. Empty list (not 404) when the sale exists but was
+    never fiscalized on a real device (simulated/no device configured).
+    """
+    svc = get_services()
+    if not svc["unified_sales"].get_sale_with_items(sale_id):
+        raise HTTPException(status_code=404, detail="Sale not found")
+    return svc["fiscal_invoice"].list_for_sale(sale_id)
+
+
+@app.post("/api/sales/{sale_id}/reprint")
+def reprint_sale(sale_id: int, token_data: dict = Depends(verify_token)):
+    """
+    Legally re-prints a sale's fiscal receipt: creates a new, separately
+    signed Copy invoice on the real device, referencing the original sale.
+    A thermal reprint of old paper isn't itself a fiscal act - this is.
+
+    Requires a configured device and that the original sale actually has a
+    saved fiscal invoice - there's nothing real to copy otherwise.
+    """
+    svc = get_services()
+    fiscal_device = svc.get("fiscal_device")
+    if not fiscal_device:
+        raise HTTPException(status_code=400, detail="Fiskalni uređaj nije podešen")
+
+    sale = svc["unified_sales"].get_sale_with_items(sale_id)
+    if not sale:
+        raise HTTPException(status_code=404, detail="Sale not found")
+
+    original = svc["fiscal_invoice"].get_for_sale(sale_id, kind="sale")
+    if not original or not original.get("invoice_number"):
+        raise HTTPException(
+            status_code=400,
+            detail="Ova prodaja nema sačuvan fiskalni račun sa uređaja - kopija nije moguća",
+        )
+
+    sale_row = sale["sale"]
+    sale_data = {
+        "items": [
+            {
+                "item": item["item"],
+                "price": item["item_price"],
+                "quantity": item["quantity"],
+                "total": item["total"],
+                "vat_rate": item.get("vat_rate", 0.20),
+            }
+            for item in sale["items"]
+        ],
+        "payment_info": {
+            "payment_type": sale_row["payment_type"],
+            "cash_amount": sale_row.get("cash_amount", 0),
+            "card_amount": sale_row.get("card_amount", 0),
+        },
+    }
+    try:
+        result = fiscal_device.create_copy_invoice(
+            sale_data,
+            original_invoice_number=original["invoice_number"],
+            original_sdc_date_time=original.get("sdc_date_time"),
+        )
+    except FiscalDeviceError as exc:
+        raise HTTPException(status_code=502, detail=f"Fiskalni uređaj: {exc}")
+
+    svc["fiscal_invoice"].create(sale_id, "copy", result)
+    return svc["fiscal_invoice"].get_for_sale(sale_id, kind="copy")
 
 
 @app.post("/api/sales/{sale_id}/mark-paid")
