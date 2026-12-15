@@ -21,7 +21,8 @@ from pos_business_logic import (
         UserService, RefundService, TableService, CategoryService,
         StockAdjustmentService, LicenseService
 )
-from config import STORE_CONFIG, CONFIG, LICENSE_CONFIG
+from config import STORE_CONFIG, CONFIG, LICENSE_CONFIG, FISCAL_DEVICE_CONFIG
+from fiscal_device_service import create_fiscal_device_service
 from receipt_printer import OrderTicketPrinter
 import csv
 import os
@@ -6478,7 +6479,8 @@ class POSApp(App):
             customer_repo,
             unified_sales_repo,
             settings_repo=settings_repo,
-            license_service=self.license_service
+            license_service=self.license_service,
+            fiscal_device_service=create_fiscal_device_service(FISCAL_DEVICE_CONFIG),
         )
         self.settings = settings_repo  # Store for direct access
 

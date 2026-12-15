@@ -88,6 +88,18 @@ LICENSE_CONFIG = {
     "warning_days": 10,  # start showing "license expires in N days" at this threshold
 }
 
+# Intraster/Union E-SDC fiscal device (see httpkreator/ for the vendor's own
+# docs, and fiscal_device.py / fiscal_device_service.py for the integration).
+# When disabled or unreachable, receipt_printer.FiscalReceipt's text-only
+# simulation is used instead - the sale itself is never blocked either way.
+# The device's smart-card PIN is NOT stored here: set it via the
+# FISCAL_DEVICE_PIN environment variable instead.
+FISCAL_DEVICE_CONFIG = {
+    "enabled": False,
+    "base_url": "http://192.168.0.237:8086",  # device's own LAN IP:port - see its screen, mode 5-LPFR
+    "request_timeout": 5,
+}
+
 # Thermal printer configuration (used by api_server.py / waiter app, and by
 # pos_api.py's table-order kitchen/bill printing). "width" is the characters
 # per line the physical printer fits: 32 for 58mm/"56mm" printers, 48 for 80mm

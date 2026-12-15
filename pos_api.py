@@ -21,7 +21,8 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from jose import JWTError, jwt
 
-from config import API_CONFIG, POS_API_CONFIG, STORE_CONFIG, CONFIG, LICENSE_CONFIG, PRINTER_CONFIG
+from config import API_CONFIG, POS_API_CONFIG, STORE_CONFIG, CONFIG, LICENSE_CONFIG, PRINTER_CONFIG, FISCAL_DEVICE_CONFIG
+from fiscal_device_service import create_fiscal_device_service
 from pdf_kalkulacija import generate_kalkulacija
 from pdf_customer_card import generate_customer_card
 from pos_db_layer import (
@@ -130,6 +131,7 @@ def get_services() -> dict:
             unified_sales_repo=unified_repo,
             settings_repo=settings_repo,
             license_service=license_service,
+            fiscal_device_service=create_fiscal_device_service(FISCAL_DEVICE_CONFIG),
         )
         table_service = TableService(table_repo, session_repo, order_repo, inv_repo, settings_repo)
 

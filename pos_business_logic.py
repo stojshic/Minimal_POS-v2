@@ -3,11 +3,15 @@ Business logic layer for POS system
 Pure business rules - no UI dependencies
 """
 import json
+import logging
 from dataclasses import dataclass
 from typing import List, Optional, Tuple, Dict, Any
 from datetime import datetime, date
 from receipt_printer import FiscalReceipt, OrderTicketPrinter
+from fiscal_device import FiscalDeviceError
 from config import STORE_CONFIG
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -193,7 +197,7 @@ class POSService:
     def __init__(self, inventory_repo, sales_repo, invoice_repo,
                  customer_repo=None, unified_sales_repo=None,
                  payment_repo=None, receipt_repo=None, settings_repo=None,
-                 license_service=None):
+                 license_service=None, fiscal_device_service=None):
         self.inventory = inventory_repo
         self.sales = sales_repo  # Old SalesRepository (for backward compat)
         self.invoices = invoice_repo
@@ -204,10 +208,35 @@ class POSService:
         self.settings = settings_repo
         self.license_service = license_service
         self.fiscal_printer = FiscalReceipt(STORE_CONFIG, settings_repo)
+        self.fiscal_device = fiscal_device_service  # Real device - see fiscal_device_service.py
 
     def _is_fiscal_mode(self) -> bool:
         return self.license_service.is_fiscal_mode() if self.license_service else True
-    
+
+    def _print_fiscal_receipt(self, sale_data: dict) -> str:
+        """
+        Creates a real fiscal invoice on a configured device (see
+        FISCAL_DEVICE_CONFIG) when available; falls back to
+        FiscalReceipt's text-only simulation otherwise, or if the device
+        call fails for any reason. The sale itself is never blocked by a
+        device failure either way.
+        """
+        fiscal_mode = self._is_fiscal_mode()
+        if self.fiscal_device:
+            try:
+                result = self.fiscal_device.print_sale_receipt(sale_data, fiscal_mode=fiscal_mode)
+                sale_data['fiscal_result'] = result
+                text = result.get('journal') or ''
+                if result.get('verificationUrl'):
+                    text = f"{text}\n{result['verificationUrl']}\n"
+                if text:
+                    return text
+            except FiscalDeviceError as exc:
+                logger.error(
+                    "Fiskalni uređaj nije uspeo da odštampa račun, prelazim na simulaciju: %s", exc
+                )
+        return self.fiscal_printer.generate_receipt(sale_data, fiscal_mode=fiscal_mode)
+
     def sell_items(self, items: List[dict], payment_info: PaymentInfo,
                    allow_oversell: bool = False, fiscal: bool = True) -> SaleResult:
         """
@@ -322,7 +351,7 @@ class POSService:
                     },
                     'customer_info': customer_info
                 }
-                receipt_text = self.fiscal_printer.generate_receipt(sale_data, fiscal_mode=self._is_fiscal_mode())
+                receipt_text = self._print_fiscal_receipt(sale_data)
             else:
                 # Non-fiscal settlement or sponsor consumption: no fiscal
                 # receipt, no fiscal receipt-number consumed.
@@ -389,7 +418,7 @@ class POSService:
                 'customer_info': customer_info
             }
 
-            receipt_text = self.fiscal_printer.generate_receipt(sale_data, fiscal_mode=self._is_fiscal_mode())
+            receipt_text = self._print_fiscal_receipt(sale_data)
             self.receipts.save_receipt(
                 sale_id=sale_id,
                 receipt_number=self.fiscal_printer.receipt_counter - 1,
