@@ -83,17 +83,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // A truly single-user install (no multi_cashier license, no second
   // account) skips the login screen entirely - try a silent admin token
-  // once on load; the real login/PIN screen takes over as normal whenever
-  // this isn't offered (multi-user license, or a cashier account exists).
+  // whenever there's no session; the real login/PIN screen takes over as
+  // normal whenever this isn't offered (multi-user license, or a cashier
+  // account exists). Keyed on `token`, not just run once on mount - a
+  // session that already had a real login (from before this install
+  // became single-user, or any other logout) must retry immediately
+  // rather than wait for the next full page load.
   useEffect(() => {
     if (token) return;
     authApi.kioskLogin()
       .then((data) => { if (data.success) applyAuthResult(data, true); })
       .catch(() => {})
       .finally(() => setReady(true));
-    // Only ever tried once, right after mount with no existing session.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [token]);
 
   return (
     <AuthContext.Provider value={{ user, token, isAdmin: user?.role === "admin", isKiosk, login, loginWithPin, logout }}>
