@@ -825,6 +825,7 @@ function renderLicenseRows(list) {
             <button class="btn btn-sm btn-ghost" title="Produži" onclick="openRenew('${safePib}','${l.expires_at||''}')">🔄</button>
             <button class="btn btn-sm ${l.active ? 'btn-danger' : 'btn-ghost'}" title="${l.active ? 'Deaktiviraj' : 'Aktiviraj'}"
               onclick="toggleActive('${l.id}',${l.active})">${l.active ? '🔒' : '🔓'}</button>
+            <button class="btn btn-sm btn-danger" title="Obriši" onclick="deleteLicense('${l.id}','${safePib}')">🗑️</button>
           </div>
         </td>
       </tr>`;
@@ -863,7 +864,7 @@ function editLicense(id) {
   if (!l) return;
   document.getElementById('lic-id').value       = l.id;
   document.getElementById('lic-pib').value      = l.pib;
-  document.getElementById('lic-pib').readOnly   = true; // pib is identity — don't allow editing
+  document.getElementById('lic-pib').readOnly   = false;
   document.getElementById('lic-customer').value = l.customer_id || '';
   document.getElementById('lic-type').value     = l.type;
   document.getElementById('lic-active').value   = String(l.active);
@@ -891,8 +892,7 @@ async function saveLicense() {
 
   let error;
   if (id) {
-    const { pib: _pib, ...updateRow } = row; // pib is identity — don't update it
-    ({ error } = await sb.from('licenses').update(updateRow).eq('id', id));
+    ({ error } = await sb.from('licenses').update(row).eq('id', id));
   } else {
     ({ error } = await sb.from('licenses').insert(row));
   }
@@ -900,6 +900,15 @@ async function saveLicense() {
   toast(id ? '✅ Licenca izmenjena' : '✅ Licenca dodata');
   closeModal('modal-license');
   await loadLicenses();
+}
+
+async function deleteLicense(id, pib) {
+  if (!confirm('Obrisati licencu za PFR ' + pib + '? Ova akcija se ne može poništiti.')) return;
+  const { error } = await sb.from('licenses').delete().eq('id', id);
+  if (error) { toast('❌ Greška: ' + error.message); return; }
+  toast('🗑️ Licenca obrisana');
+  await loadLicenses();
+  refreshDashboard();
 }
 
 async function toggleActive(id, current) {
