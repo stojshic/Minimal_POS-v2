@@ -2138,6 +2138,15 @@ class FiscalInvoiceRepository:
             )
             return [self._deserialize(row) for row in cursor.fetchall()]
 
+    def delete(self, invoice_id: int) -> None:
+        """Removes one fiscal_invoices row - used only to discard a
+        synthetic DEMO-mode record once a real device response for the
+        same sale has replaced it (see pos_api.py's fiscalize-as-training).
+        Never used for a genuine device response."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM fiscal_invoices WHERE id = ?", (invoice_id,))
+
 
 class InvoiceRepository:
     """Repository for invoice operations"""

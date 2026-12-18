@@ -1348,6 +1348,11 @@ def fiscalize_sale_as_training(sale_id: int, token_data: dict = Depends(require_
         raise HTTPException(status_code=502, detail=f"Fiskalni uređaj: {exc}")
 
     svc["fiscal_invoice"].create(sale_id, "sale", result)
+    # Only ever a synthetic DEMO record (see the check above) - now
+    # superseded by the real one just created, so there's no reason to keep
+    # both in the sale's journal view.
+    if existing and (existing.get("invoice_number") or "").startswith(f"{POSService.DEMO_DEVICE_SERIAL}-"):
+        svc["fiscal_invoice"].delete(existing["id"])
     if result.get("invoiceNumber"):
         svc["unified_sales"].set_invoice_number(sale_id, result["invoiceNumber"])
     return svc["fiscal_invoice"].get_for_sale(sale_id, kind="sale")

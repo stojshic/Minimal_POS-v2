@@ -66,3 +66,17 @@ def test_get_for_sale_and_list_empty_when_missing(tmp_path):
     repo = FiscalInvoiceRepository(db)
     assert repo.get_for_sale(999, kind="sale") is None
     assert repo.list_for_sale(999) == []
+
+
+def test_delete_removes_only_the_given_row(tmp_path):
+    db = Database(str(tmp_path / "test.db"))
+    _make_sale(db)
+    repo = FiscalInvoiceRepository(db)
+    demo_id = repo.create(1, "sale", _response("DEMODEMO-DEMODEMO-1"))
+    repo.create(1, "sale", _response("MOCK0001-MOCK0001-1"))
+
+    repo.delete(demo_id)
+
+    docs = repo.list_for_sale(1)
+    assert len(docs) == 1
+    assert docs[0]["invoice_number"] == "MOCK0001-MOCK0001-1"
