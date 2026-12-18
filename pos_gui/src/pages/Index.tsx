@@ -434,11 +434,12 @@ const Index = () => {
   }, [search, activeTab, categoryId]);
 
   // Global, mode-wide shortcuts (checkout / toggle A-B basket / clear cart) -
-  // fire regardless of where focus is, since the search box stays focused
-  // throughout and these keys don't otherwise mean anything typed there.
+  // fire regardless of where focus is or touch_screen_mode, since a bound
+  // key combo (the default NumpadAdd aside) is deliberately configured and
+  // doesn't otherwise mean anything typed there, keyboard mode or not.
   // Suspended while the payment dialog is open so it owns the keyboard.
   useEffect(() => {
-    if (!keyboardMode || paymentOpen) return;
+    if (paymentOpen) return;
     function handler(e: KeyboardEvent) {
       if (matches(e, "checkout")) {
         if (cart.items.length === 0) return;
@@ -454,7 +455,7 @@ const Index = () => {
     }
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [keyboardMode, paymentOpen, matches, cart]);
+  }, [paymentOpen, matches, cart]);
 
   const addDirectly = useCallback(
     (product: Product, quantity: number = 1) => {

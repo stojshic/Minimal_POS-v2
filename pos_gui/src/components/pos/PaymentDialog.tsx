@@ -68,23 +68,16 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
     queryFn: () => settingsApi.getPosPreferences(),
   });
   const quickAmounts = posPrefs?.quick_amounts ?? DEFAULT_POS_PREFERENCES.quick_amounts;
-  const { data: storeSettings } = useQuery({
-    queryKey: ["settings"],
-    queryFn: () => settingsApi.get(),
-    staleTime: 5 * 60_000,
-  });
-  const keyboardMode = storeSettings?.touch_screen_mode === false;
 
   useEffect(() => {
     if (method === "wire_transfer" && !canWireTransfer) setMethod("cash");
   }, [canWireTransfer, method]);
 
-  // Buyer/payment-type shortcuts - keyboard-mode only, so an unrelated
-  // F-key press (e.g. from an attached barcode scanner) can't surprise a
-  // touch-mode cashier. Enter/confirm-payment above stays unconditional -
-  // that's a universal, harmless form affordance in either mode.
+  // Buyer/payment-type shortcuts - fire regardless of touch_screen_mode,
+  // same as the global shortcuts in Index.tsx: these are deliberately
+  // configured bindings, not something a stray keystroke produces.
   useEffect(() => {
-    if (!open || !keyboardMode) return;
+    if (!open) return;
     function handler(e: KeyboardEvent) {
       if (matches(e, "select_buyer")) {
         e.preventDefault();
@@ -105,7 +98,7 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
     }
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [open, keyboardMode, matches, isLoyalty, canWireTransfer]);
+  }, [open, matches, isLoyalty, canWireTransfer]);
 
   async function handleConfirm() {
     let payment: Payment;
