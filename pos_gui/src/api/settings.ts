@@ -23,6 +23,9 @@ export interface StoreSettings {
   touch_screen_mode: boolean;
   /** Whether category tabs/filters are shown at all, or everything is one flat list. */
   use_categories: boolean;
+  /** Shows a tap keyboard (letters, numbers, backspace, enter) under
+   * Pretraga, for terminals with no physical keyboard attached. */
+  on_screen_keyboard: boolean;
 }
 
 export const settingsApi = {
@@ -41,6 +44,7 @@ export const settingsApi = {
     printer_bar_ip: string;
     touch_screen_mode: boolean;
     use_categories: boolean;
+    on_screen_keyboard: boolean;
   }>) =>
     api.put("/settings", data).then((r) => r.data),
   getTheme: (): Promise<{ theme_id: string }> =>

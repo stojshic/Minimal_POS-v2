@@ -13,6 +13,7 @@ STORE_CONFIG = {
     "cashier": "Kasir 1",
     "touch_screen_mode": False,  # UI tuned for tapping (shop+restaurant); off = keyboard/mouse-oriented
     "use_categories": False,  # show category tabs/filters; off = one flat item list
+    "on_screen_keyboard": False,  # show a tap keyboard under Pretraga, for terminals with no physical one
 }
 
 # Serbian VAT rates

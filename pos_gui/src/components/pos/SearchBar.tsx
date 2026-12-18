@@ -7,9 +7,12 @@ interface SearchBarProps {
   onChange: (value: string) => void;
   inputRef?: React.RefObject<HTMLInputElement>;
   onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => void;
+  /** Lets a parent show something (e.g. an on-screen keyboard) while this
+   * input has focus, without owning the focus-styling state itself. */
+  onFocusChange?: (focused: boolean) => void;
 }
 
-export function SearchBar({ value, onChange, inputRef, onKeyDown }: SearchBarProps) {
+export function SearchBar({ value, onChange, inputRef, onKeyDown, onFocusChange }: SearchBarProps) {
   const [focused, setFocused] = useState(false);
 
   return (
@@ -27,8 +30,14 @@ export function SearchBar({ value, onChange, inputRef, onKeyDown }: SearchBarPro
         placeholder="Претрага по имену или баркоду..."
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
+        onFocus={() => {
+          setFocused(true);
+          onFocusChange?.(true);
+        }}
+        onBlur={() => {
+          setFocused(false);
+          onFocusChange?.(false);
+        }}
         onKeyDown={onKeyDown}
         className="touch-target w-full bg-transparent px-3 py-3 text-foreground placeholder:text-muted-foreground focus:outline-none font-display text-base"
       />
@@ -38,6 +47,7 @@ export function SearchBar({ value, onChange, inputRef, onKeyDown }: SearchBarPro
             initial={{ opacity: 0, scale: 0.8 }}
             animate={{ opacity: 1, scale: 1 }}
             exit={{ opacity: 0, scale: 0.8 }}
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => onChange("")}
             className="mr-3 rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors"
           >

@@ -14,6 +14,32 @@ import app_paths
 from config import STORE_CONFIG, SHOP_DEFAULT_CATEGORIES, RESTAURANT_CATEGORIES
 
 
+# Folds Serbian Cyrillic and Latin-diacritic spellings of the same word onto
+# a common ASCII-ish form, so a search typed in plain Latin (e.g. from the
+# on-screen keyboard, which has no Cyrillic or diacritic keys) matches item
+# names stored in either script or spelling: ц/ћ/ч/č/ć all fold to "c", ж/ž
+# to "z", ђ/đ to "d", ш/š to "s", and so on for the rest of the alphabet.
+_CYRILLIC_FOLD = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "ђ": "d", "е": "e",
+    "ж": "z", "з": "z", "и": "i", "ј": "j", "к": "k", "л": "l", "љ": "l",
+    "м": "m", "н": "n", "њ": "n", "о": "o", "п": "p", "р": "r", "с": "s",
+    "т": "t", "ћ": "c", "у": "u", "ф": "f", "х": "h", "ц": "c", "ч": "c",
+    "џ": "d", "ш": "s",
+}
+_LATIN_DIACRITIC_FOLD = {"č": "c", "ć": "c", "đ": "d", "š": "s", "ž": "z"}
+_SR_FOLD = {**_CYRILLIC_FOLD, **_LATIN_DIACRITIC_FOLD}
+
+
+def fold_sr_text(text: Optional[str]) -> str:
+    """Normalizes a Serbian Cyrillic or Latin string for script/diacritic-
+    insensitive matching - see _SR_FOLD. Registered as a SQLite function
+    (see Database.get_connection) so item-name search can compare both the
+    column and the search term through it."""
+    if not text:
+        return ""
+    return "".join(_SR_FOLD.get(ch, ch) for ch in text.lower())
+
+
 def serbian_date_to_iso(date_str: str) -> str:
     """invoice.date is stored 'DD.MM.YYYY' (InvoicePage.tsx's isoToSerbianDate
     writes it that way for display) - never ISO. Anything that needs to
@@ -39,6 +65,7 @@ class Database:
         """Context manager for database connections"""
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row  # Returns dict-like rows
+        conn.create_function("fold_sr", 1, fold_sr_text)
         try:
             yield conn
             conn.commit()
@@ -1017,8 +1044,8 @@ def _item_name_match(search_term: str) -> Tuple[str, List[str]]:
     terms = search_term.split()
     if not terms:
         return "1=1", []
-    name_clause = " AND ".join(["i.item LIKE ?"] * len(terms))
-    name_params = [f"%{term}%" for term in terms]
+    name_clause = " AND ".join(["fold_sr(i.item) LIKE ?"] * len(terms))
+    name_params = [f"%{fold_sr_text(term)}%" for term in terms]
     if len(terms) == 1:
         return f"({name_clause} OR i.barcode LIKE ?)", name_params + [f"%{terms[0]}%"]
     return name_clause, name_params
@@ -1316,23 +1343,24 @@ class CategoryRepository:
         """Get inventory items filtered by category and optional search term"""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
+            folded_term = f"%{fold_sr_text(search_term)}%"
             if category_id is None:
                 cursor.execute(
                     """SELECT i.*, c.name as category_name, c.icon as category_icon
                        FROM inventory i
                        LEFT JOIN categories c ON i.category_id = c.id
-                       WHERE i.item LIKE ?
+                       WHERE fold_sr(i.item) LIKE ?
                        ORDER BY i.item""",
-                    (f"%{search_term}%",)
+                    (folded_term,)
                 )
             else:
                 cursor.execute(
                     """SELECT i.*, c.name as category_name, c.icon as category_icon
                        FROM inventory i
                        LEFT JOIN categories c ON i.category_id = c.id
-                       WHERE i.category_id = ? AND i.item LIKE ?
+                       WHERE i.category_id = ? AND fold_sr(i.item) LIKE ?
                        ORDER BY i.item""",
-                    (category_id, f"%{search_term}%")
+                    (category_id, folded_term)
                 )
             return [dict(row) for row in cursor.fetchall()]
 

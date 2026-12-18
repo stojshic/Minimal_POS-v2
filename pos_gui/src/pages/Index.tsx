@@ -8,6 +8,7 @@ import { ProductList } from "@/components/pos/ProductList";
 import { CartPanel } from "@/components/pos/CartPanel";
 import { PaymentDialog } from "@/components/pos/PaymentDialog";
 import { QuantityPromptDialog } from "@/components/pos/QuantityPromptDialog";
+import { OnScreenKeyboard } from "@/components/pos/OnScreenKeyboard";
 import { ShoppingCart, X, Receipt, Send, Crown } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { inventoryApi, InventoryItem, Category, TopSellerItem } from "@/api/inventory";
@@ -300,6 +301,7 @@ const Index = () => {
   const [lastReceipt, setLastReceipt] = useState<SaleReceipt | null>(null);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [pendingQuantityProduct, setPendingQuantityProduct] = useState<Product | null>(null);
+  const [searchFocused, setSearchFocused] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const cart = useCartContext();
   const { revealed, hide } = useHiddenMode();
@@ -598,7 +600,15 @@ const Index = () => {
           onChange={setSearch}
           inputRef={searchRef}
           onKeyDown={handleSearchKey}
+          onFocusChange={setSearchFocused}
         />
+        {settings?.on_screen_keyboard && searchFocused && (
+          <OnScreenKeyboard
+            value={search}
+            onChange={setSearch}
+            onEnter={() => handleSearchKey({ key: "Enter", preventDefault: () => {} } as React.KeyboardEvent<HTMLInputElement>)}
+          />
+        )}
         {categoriesEnabled && (
           <CategoryTabs
             active={activeTab}

@@ -344,6 +344,15 @@ const SettingsPage = () => {
     onError: () => toast({ variant: "destructive", description: "Грешка при чувању" }),
   });
 
+  const onScreenKeyboardMutation = useMutation({
+    mutationFn: (value: boolean) => settingsApi.update({ on_screen_keyboard: value }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["settings"] });
+      toast({ description: "Подешавање сачувано" });
+    },
+    onError: () => toast({ variant: "destructive", description: "Грешка при чувању" }),
+  });
+
   // Per-cashier, not admin-gated - each logged-in user picks their own
   // bindings, same as quick-amounts/receipt-timeout above.
   const { data: shortcuts } = useQuery({
@@ -931,6 +940,34 @@ const SettingsPage = () => {
                         >
                           {label}
                           {serverSettings.use_categories === value && (
+                            <span className="ml-auto text-xs text-primary font-normal">Активно</span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-xs text-muted-foreground mb-2 flex items-center gap-1.5">
+                      <Keyboard className="h-3.5 w-3.5" /> Екранска тастатура
+                    </label>
+                    <div className="grid grid-cols-1 gap-2">
+                      {([
+                        { value: true, label: "Укључено (приказује се испод Претраге)" },
+                        { value: false, label: "Искључено (користи се физичка тастатура)" },
+                      ]).map(({ value, label }) => (
+                        <button
+                          key={String(value)}
+                          onClick={() => onScreenKeyboardMutation.mutate(value)}
+                          disabled={onScreenKeyboardMutation.isPending}
+                          className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target disabled:opacity-50 ${
+                            serverSettings.on_screen_keyboard === value
+                              ? "border-primary bg-primary/10 text-primary"
+                              : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
+                          }`}
+                        >
+                          {label}
+                          {serverSettings.on_screen_keyboard === value && (
                             <span className="ml-auto text-xs text-primary font-normal">Активно</span>
                           )}
                         </button>

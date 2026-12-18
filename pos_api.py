@@ -422,6 +422,7 @@ class StoreSettingsUpdate(BaseModel):
     printer_bar_ip: Optional[str] = None
     touch_screen_mode: Optional[bool] = None
     use_categories: Optional[bool] = None
+    on_screen_keyboard: Optional[bool] = None
 
 
 class FiscalConnectionTestRequest(BaseModel):
@@ -2264,6 +2265,9 @@ def get_settings(token_data: dict = Depends(verify_token)):
     result["use_categories"] = bool(svc["settings"].get_int(
         "store_use_categories", int(STORE_CONFIG.get("use_categories", True))
     ))
+    result["on_screen_keyboard"] = bool(svc["settings"].get_int(
+        "store_on_screen_keyboard", int(STORE_CONFIG.get("on_screen_keyboard", False))
+    ))
     return result
 
 
@@ -2299,7 +2303,7 @@ def update_settings(
     # configured rather than the original placeholder values. Best-effort:
     # the settings DB write above is the real source of truth regardless.
     config_updates: dict = {}
-    for key in ("name", "address", "pib", "mb", "pfr_number", "touch_screen_mode", "use_categories"):
+    for key in ("name", "address", "pib", "mb", "pfr_number", "touch_screen_mode", "use_categories", "on_screen_keyboard"):
         if key in fields:
             config_updates[("STORE_CONFIG", (key,))] = fields[key]
     if "fiscal_device_ip" in fields:

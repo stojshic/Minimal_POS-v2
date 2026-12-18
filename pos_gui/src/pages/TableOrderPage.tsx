@@ -8,6 +8,7 @@ import { CategoryTabs } from "@/components/pos/CategoryTabs";
 import { ProductGrid } from "@/components/pos/ProductGrid";
 import { ProductList } from "@/components/pos/ProductList";
 import { QuantityPromptDialog } from "@/components/pos/QuantityPromptDialog";
+import { OnScreenKeyboard } from "@/components/pos/OnScreenKeyboard";
 import { PaymentDialog } from "@/components/pos/PaymentDialog";
 import { inventoryApi, Category, InventoryItem, TopSellerItem } from "@/api/inventory";
 import { tablesApi, TablePayment } from "@/api/tables";
@@ -62,6 +63,7 @@ const TableOrderPage = () => {
   const [internalConfirmOpen, setInternalConfirmOpen] = useState(false);
   const [loyaltyBuyerId, setLoyaltyBuyerId] = useState<number | null>(null);
   const [pendingQuantityProduct, setPendingQuantityProduct] = useState<Product | null>(null);
+  const [searchFocused, setSearchFocused] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const { revealed, hide } = useHiddenMode();
   const { isAdmin } = useAuth();
@@ -355,7 +357,20 @@ const TableOrderPage = () => {
           </div>
         )}
 
-        <SearchBar value={search} onChange={setSearch} inputRef={searchRef} onKeyDown={handleSearchKey} />
+        <SearchBar
+          value={search}
+          onChange={setSearch}
+          inputRef={searchRef}
+          onKeyDown={handleSearchKey}
+          onFocusChange={setSearchFocused}
+        />
+        {settings?.on_screen_keyboard && searchFocused && (
+          <OnScreenKeyboard
+            value={search}
+            onChange={setSearch}
+            onEnter={() => handleSearchKey({ key: "Enter", preventDefault: () => {} } as React.KeyboardEvent<HTMLInputElement>)}
+          />
+        )}
         {categoriesEnabled && (
           <CategoryTabs active={categoryId === null ? "" : String(categoryId)} onSelect={handleCategorySelect} categories={apiCategories} layout="menu-groups" />
         )}
