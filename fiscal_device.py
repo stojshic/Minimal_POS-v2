@@ -165,6 +165,13 @@ class FiscalDeviceClient:
             body = kwargs["json"] if "json" in kwargs else kwargs.get("data")
             _dry_run_log(method, url, kwargs.get("headers"), body)
             return _dry_run_response(path, body)
+        if "json" in kwargs:
+            # requests' own json= escapes non-ASCII as \uXXXX by default
+            # (ensure_ascii=True) - fine per the JSON spec, but this device's
+            # parser doesn't reliably decode those escapes (seen rejecting a
+            # Cyrillic tax label this way). Encode raw UTF-8 bytes instead,
+            # since Serbian item/company/buyer names are routinely Cyrillic.
+            kwargs["data"] = json.dumps(kwargs.pop("json"), ensure_ascii=False).encode("utf-8")
         try:
             response = requests.request(method, url, timeout=self.timeout, **kwargs)
         except requests.RequestException as exc:
