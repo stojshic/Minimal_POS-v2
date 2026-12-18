@@ -738,7 +738,10 @@ const Index = () => {
       />
 
       {settings?.on_screen_keyboard === "bottom" && searchFocused && (
-        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card/95 backdrop-blur-sm p-3">
+        // Matches the search/item column's own width, not the cart's - the
+        // cart panel (CartPanel, w-[380px] below) only exists at lg: and up,
+        // so there's nothing to leave clear of on narrower screens.
+        <div className="fixed left-0 right-0 lg:right-[380px] bottom-0 z-40 border-t border-border bg-card/95 backdrop-blur-sm p-3">
           <OnScreenKeyboard
             value={search}
             onChange={setSearch}

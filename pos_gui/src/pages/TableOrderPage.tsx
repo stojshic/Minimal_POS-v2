@@ -658,7 +658,10 @@ const TableOrderPage = () => {
       </AnimatePresence>
 
       {settings?.on_screen_keyboard === "bottom" && searchFocused && (
-        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card/95 backdrop-blur-sm p-3">
+        // Matches the search/item column's own width, not the order panel
+        // (w-80, always shown here - unlike Index.tsx's cart, this one has
+        // no responsive breakpoint where it disappears).
+        <div className="fixed left-0 right-80 bottom-0 z-40 border-t border-border bg-card/95 backdrop-blur-sm p-3">
           <OnScreenKeyboard
             value={search}
             onChange={setSearch}
