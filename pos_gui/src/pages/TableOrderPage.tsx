@@ -7,6 +7,7 @@ import { SearchBar } from "@/components/pos/SearchBar";
 import { CategoryTabs } from "@/components/pos/CategoryTabs";
 import { ProductGrid } from "@/components/pos/ProductGrid";
 import { ProductList } from "@/components/pos/ProductList";
+import { QuantityPromptDialog } from "@/components/pos/QuantityPromptDialog";
 import { PaymentDialog } from "@/components/pos/PaymentDialog";
 import { inventoryApi, Category, InventoryItem, TopSellerItem } from "@/api/inventory";
 import { tablesApi, TablePayment } from "@/api/tables";
@@ -60,6 +61,7 @@ const TableOrderPage = () => {
   const [receiptSaleId, setReceiptSaleId] = useState<number | null>(null);
   const [internalConfirmOpen, setInternalConfirmOpen] = useState(false);
   const [loyaltyBuyerId, setLoyaltyBuyerId] = useState<number | null>(null);
+  const [pendingQuantityProduct, setPendingQuantityProduct] = useState<Product | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const { revealed, hide } = useHiddenMode();
   const { isAdmin } = useAuth();
@@ -190,7 +192,8 @@ const TableOrderPage = () => {
     toast({ variant: "destructive", description: e?.response?.data?.detail || fallback });
 
   const addMutation = useMutation({
-    mutationFn: (item: Product) => tablesApi.addOrderItem(id, Number(item.id), 1),
+    mutationFn: ({ item, quantity = 1 }: { item: Product; quantity?: number }) =>
+      tablesApi.addOrderItem(id, Number(item.id), quantity),
     onSuccess: invalidateOrder,
     onError: (e: any) => onErr(e, "Грешка при додавању"),
   });
@@ -307,8 +310,22 @@ const TableOrderPage = () => {
     if (e.key !== "Enter" || !search.trim()) return;
     const first = products[0];
     if (!first) return;
-    addMutation.mutate(first);
+    // Keyboard mode asks "how many" instead of assuming 1 - same as shop
+    // mode's Index.tsx. Touch mode keeps adding 1 directly.
+    if (keyboardMode) {
+      setPendingQuantityProduct(first);
+      setSearch("");
+      return;
+    }
+    addMutation.mutate({ item: first });
     setSearch("");
+    searchRef.current?.focus();
+  }
+
+  function confirmQuantity(quantity: number) {
+    if (!pendingQuantityProduct) return;
+    addMutation.mutate({ item: pendingQuantityProduct, quantity });
+    setPendingQuantityProduct(null);
     searchRef.current?.focus();
   }
 
@@ -345,11 +362,11 @@ const TableOrderPage = () => {
 
         <div ref={gridRef} className="flex-1 overflow-auto" onClick={handleGridBackgroundClick}>
           {keyboardMode ? (
-            <ProductList products={products} onAddToCart={(p) => addMutation.mutate(p)} />
+            <ProductList products={products} onAddToCart={(p) => addMutation.mutate({ item: p })} />
           ) : (
             <ProductGrid
               products={products}
-              onAddToCart={(p) => addMutation.mutate(p)}
+              onAddToCart={(p) => addMutation.mutate({ item: p })}
               showPinButton={true}
               pinnedIds={pinnedIds}
               onTogglePin={handleTogglePin}
@@ -482,6 +499,12 @@ const TableOrderPage = () => {
           </div>
         </div>
       </div>
+
+      <QuantityPromptDialog
+        product={pendingQuantityProduct}
+        onConfirm={confirmQuantity}
+        onCancel={() => setPendingQuantityProduct(null)}
+      />
 
       <PaymentDialog open={paymentOpen} total={total} onClose={() => setPaymentOpen(false)} onConfirm={handlePay} />
 
