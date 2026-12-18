@@ -24,7 +24,7 @@ from jose import JWTError, jwt
 
 from config import API_CONFIG, POS_API_CONFIG, STORE_CONFIG, CONFIG, LICENSE_CONFIG, PRINTER_CONFIG, FISCAL_DEVICE_CONFIG
 from config_writer import set_config_values
-from fiscal_device import FiscalDeviceError
+from fiscal_device import FiscalDeviceClient, FiscalDeviceError, describe_status_code
 from fiscal_device_service import create_fiscal_device_service
 from pdf_kalkulacija import generate_kalkulacija
 from pdf_customer_card import generate_customer_card
@@ -421,6 +421,11 @@ class StoreSettingsUpdate(BaseModel):
     printer_bar_ip: Optional[str] = None
     touch_screen_mode: Optional[bool] = None
     use_categories: Optional[bool] = None
+
+
+class FiscalConnectionTestRequest(BaseModel):
+    ip: str
+    pin: Optional[str] = None  # blank/omitted -> use the already-saved PIN
 
 
 class ThemePreference(BaseModel):
@@ -2257,6 +2262,54 @@ def update_settings(
     # the next restart, even though the new values are already saved.
     _services = None
     return {"success": True}
+
+
+@app.post("/api/settings/fiscal-device/test-connection")
+def test_fiscal_device_connection(
+    req: FiscalConnectionTestRequest,
+    token_data: dict = Depends(require_admin),
+):
+    """Tests the typed-but-not-necessarily-saved IP/PIN directly against the
+    device, without touching the live FiscalDeviceService singleton (a
+    throwaway client, so a wrong IP/PIN here never affects real checkouts).
+    GET /status first (is the device even reachable at this IP), then only
+    if that succeeds, POST /pin (is this PIN actually correct for the
+    inserted card) - matches the manual's own sequence."""
+    ip = (req.ip or "").strip()
+    if not ip:
+        raise HTTPException(status_code=400, detail="Unesite IP adresu uređaja.")
+
+    pin = (req.pin or "").strip()
+    if not pin:
+        svc = get_services()
+        pin = svc["settings"].get("store_pin") or ""
+    if not re.fullmatch(r"\d{4}", pin):
+        raise HTTPException(
+            status_code=400,
+            detail="PIN mora sadržati tačno 4 cifre (0-9), ili ostavite prazno da se koristi već sačuvani PIN.",
+        )
+
+    client = FiscalDeviceClient(f"http://{ip}:8086", timeout=5.0)
+    try:
+        status = client.get_status()
+    except FiscalDeviceError as exc:
+        return {"reachable": False, "pin_ok": False, "message": str(exc)}
+
+    try:
+        pin_code = client.verify_pin(pin)
+    except FiscalDeviceError as exc:
+        return {"reachable": True, "pin_ok": False, "message": f"Greška pri proveri PIN-a: {exc}"}
+
+    return {
+        "reachable": True,
+        "pin_ok": pin_code == "0100",
+        "message": describe_status_code(pin_code),
+        "device": {
+            "make": status.get("make"),
+            "model": status.get("model"),
+            "deviceSerialNumber": status.get("deviceSerialNumber"),
+        },
+    }
 
 
 @app.get("/api/settings/theme")

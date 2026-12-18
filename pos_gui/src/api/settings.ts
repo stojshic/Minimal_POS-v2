@@ -75,7 +75,21 @@ export const settingsApi = {
     api.get("/settings/shortcuts").then((r) => r.data),
   setShortcuts: (data: ShortcutBindings) =>
     api.put("/settings/shortcuts", data).then((r) => r.data),
+
+  testFiscalDeviceConnection: (data: { ip: string; pin?: string }): Promise<FiscalConnectionTestResult> =>
+    api.post("/settings/fiscal-device/test-connection", data).then((r) => r.data),
 };
+
+export interface FiscalConnectionTestResult {
+  reachable: boolean;
+  pin_ok: boolean;
+  message: string;
+  device?: {
+    make: string | null;
+    model: string | null;
+    deviceSerialNumber: string | null;
+  };
+}
 
 export interface PosPreferences {
   receipt_close_ms: number;

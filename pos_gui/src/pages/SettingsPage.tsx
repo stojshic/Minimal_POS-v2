@@ -376,6 +376,23 @@ const SettingsPage = () => {
     onError: () => toast({ variant: "destructive", description: "Грешка при чувању" }),
   });
 
+  const testConnectionMutation = useMutation({
+    mutationFn: () => settingsApi.testFiscalDeviceConnection({ ip: form.fiscal_device_ip, pin: form.pin || undefined }),
+    onSuccess: (result) => {
+      if (!result.reachable) {
+        toast({ variant: "destructive", description: result.message });
+        return;
+      }
+      toast({
+        variant: result.pin_ok ? "default" : "destructive",
+        description: result.pin_ok
+          ? `Уређај је доступан (${result.device?.model ?? "фискални уређај"}) - ПИН исправан.`
+          : `Уређај је доступан, али: ${result.message}`,
+      });
+    },
+    onError: () => toast({ variant: "destructive", description: "Грешка при провери конекције" }),
+  });
+
   function set(field: string, value: string) {
     setForm((prev) => ({ ...prev, [field]: value }));
   }
@@ -502,9 +519,20 @@ const SettingsPage = () => {
                 </div>
               </div>
               <button
+                onClick={() => testConnectionMutation.mutate()}
+                disabled={testConnectionMutation.isPending || !form.fiscal_device_ip}
+                className="mt-5 w-full flex items-center justify-center gap-2 rounded-lg border border-border bg-secondary/30 py-3 text-sm font-bold text-foreground hover:bg-secondary transition-all disabled:opacity-50 touch-target"
+              >
+                <RefreshCw className={`h-4 w-4 ${testConnectionMutation.isPending ? "animate-spin" : ""}`} />
+                {testConnectionMutation.isPending ? "Проверавам..." : "Провери конекцију"}
+              </button>
+              <p className="text-xs text-muted-foreground/70 mt-1">
+                Шаље прави ПИН уређају - не понављајте ако је ПИН погрешан (превише погрешних покушаја трајно закључава картицу).
+              </p>
+              <button
                 onClick={() => saveMutation.mutate()}
                 disabled={saveMutation.isPending}
-                className="mt-5 w-full flex items-center justify-center gap-2 rounded-lg gradient-primary py-3 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all disabled:opacity-50 glow-primary touch-target"
+                className="mt-3 w-full flex items-center justify-center gap-2 rounded-lg gradient-primary py-3 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all disabled:opacity-50 glow-primary touch-target"
               >
                 <Save className="h-4 w-4" />
                 {saveMutation.isPending ? "Чување..." : "Сачувај подешавања"}
