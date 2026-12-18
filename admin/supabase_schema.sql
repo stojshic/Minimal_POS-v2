@@ -75,7 +75,13 @@ ALTER TABLE customers       ENABLE ROW LEVEL SECURITY;
 ALTER TABLE licenses        ENABLE ROW LEVEL SECURITY;
 ALTER TABLE license_checks  ENABLE ROW LEVEL SECURITY;
 
--- Admin (authenticated, via the admin/ panel) has full access to everything
+-- Admin (authenticated, via the admin/ panel) has full access to everything.
+-- CREATE POLICY has no IF NOT EXISTS - drop-then-create so re-running this
+-- file on a project that already ran it (e.g. for a later schema update)
+-- doesn't fail with "policy already exists".
+DROP POLICY IF EXISTS "admin_customers" ON customers;
+DROP POLICY IF EXISTS "admin_licenses"  ON licenses;
+DROP POLICY IF EXISTS "admin_checks"    ON license_checks;
 CREATE POLICY "admin_customers" ON customers      FOR ALL TO authenticated USING (true) WITH CHECK (true);
 CREATE POLICY "admin_licenses"  ON licenses       FOR ALL TO authenticated USING (true) WITH CHECK (true);
 CREATE POLICY "admin_checks"    ON license_checks FOR ALL TO authenticated USING (true) WITH CHECK (true);
