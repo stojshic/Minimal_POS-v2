@@ -197,7 +197,16 @@ class FiscalDeviceService:
         concurrent requests - the second one simply waits its turn."""
         with self._lock:
             self.ensure_pin_verified()
-            self.ensure_pfr_matches()
+            # A Training invoice is explicitly not a real fiscal act - just a
+            # test print to verify the device/SUF-sandbox round-trip (see
+            # pos_api.py's fiscalize-as-training) - so the PFR anti-
+            # counterfeiting match doesn't apply here: a placeholder Broj
+            # PFR of "DEMO" (how a store engages DEMO mode in the first
+            # place) must never block the one explicit way to test-print on
+            # a real connected device. Every other invoice type still goes
+            # through the full check below.
+            if invoice_type != InvoiceType.TRAINING:
+                self.ensure_pfr_matches()
             # A prior free-text kitchen/bill ticket (see print_free_text)
             # may have left auto-print off on the device - restore it
             # unconditionally so every real fiscal sale/refund still
@@ -237,7 +246,7 @@ class FiscalDeviceService:
                 else:
                     raise
 
-            if not self._pfr_verified and self.pfr_number:
+            if invoice_type != InvoiceType.TRAINING and not self._pfr_verified and self.pfr_number:
                 # ensure_pfr_matches() above had nothing to compare against
                 # (device had never issued an invoice) - it has now, so
                 # check its own invoiceNumber instead. This invoice has

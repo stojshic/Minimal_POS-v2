@@ -734,6 +734,12 @@ def _license_status_response(license_service: LicenseService) -> dict:
     return {
         "fiscal_mode": license_service.is_fiscal_mode(),
         "demo": status.get("demo", False),
+        # Broader than "demo" above - also true when an admin has manually
+        # forced DEMO mode on (Podešavanja > Podaci o fiskalnoj kasi) with an
+        # otherwise valid license, or the license is invalid/expired - see
+        # LicenseService.is_demo_mode. The GUI uses this (not "demo") to
+        # decide whether to offer sending a receipt as Obuka Prodaja.
+        "demo_mode": license_service.is_demo_mode(),
         "warning": license_service.get_expiry_warning(),
         "expires_at": status.get("expires_at"),
         "features": license_service.get_features(),

@@ -157,7 +157,7 @@ function SaleReceiptDialog({
             </div>
           )}
 
-          {isAdmin && licenseStatus?.demo && (
+          {isAdmin && licenseStatus?.demo_mode && (
             <div className="px-6 pb-4">
               <button
                 onClick={() => fiscalizeMutation.mutate(receipt.saleId)}

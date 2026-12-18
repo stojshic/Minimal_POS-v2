@@ -551,7 +551,7 @@ const TableOrderPage = () => {
                 </button>
               </div>
               <pre className="flex-1 overflow-auto p-4 text-xs font-mono text-foreground whitespace-pre-wrap">{receiptJournal}</pre>
-              {isAdmin && licenseStatus?.demo && receiptSaleId != null && (
+              {isAdmin && licenseStatus?.demo_mode && receiptSaleId != null && (
                 <div className="px-4 pb-4 shrink-0">
                   <button
                     onClick={() => fiscalizeMutation.mutate(receiptSaleId)}

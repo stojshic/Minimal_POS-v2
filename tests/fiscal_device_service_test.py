@@ -134,6 +134,21 @@ def test_pfr_match_confirms_and_stops_checking(mock_device):
     assert len(state.invoices_received) == 2
 
 
+def test_training_invoice_bypasses_pfr_mismatch(mock_device):
+    """A placeholder Broj PFR of "DEMO" (how a store engages DEMO mode) must
+    never block the one explicit way to test-print a real "Obuka Prodaja"
+    invoice on a real connected device (pos_api.py's fiscalize-as-training)."""
+    state, base_url = mock_device
+    state.last_invoice_number = "OTHER001-OTHER001-9"  # device already has history
+    service = FiscalDeviceService(base_url, pin="1111", pfr_number="DEMO")
+
+    result = service.create_invoice(_sale_data(), invoice_type=InvoiceType.TRAINING)
+
+    assert len(state.invoices_received) == 1
+    assert result["invoiceNumber"]
+    assert service._pfr_verified is False  # still unresolved for real invoices
+
+
 def test_missing_pin_raises_before_any_call(mock_device):
     _, base_url = mock_device
     service = FiscalDeviceService(base_url, pin=None)

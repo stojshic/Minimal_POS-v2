@@ -9,9 +9,16 @@ export interface LicenseFeatures {
 
 export interface LicenseStatus {
   fiscal_mode: boolean;
-  /** True when the license key is explicitly "DEMO", or the real license
-   * is invalid/expired (either way, sales run in synthetic DEMO mode). */
+  /** True only when the license key itself is literally "DEMO" - for the
+   * license-status badge. See demo_mode for whether the store is currently
+   * *behaving* as DEMO (which is broader). */
   demo: boolean;
+  /** True when the store should run in DEMO mode right now: the license
+   * key is "DEMO", the real license is invalid/expired, or an admin has
+   * manually forced it on (Podešavanja > Podaci o fiskalnoj kasi) with an
+   * otherwise valid license. Use this (not demo) to decide whether to offer
+   * sending a receipt as Obuka Prodaja. */
+  demo_mode: boolean;
   warning: string | null;
   expires_at: string | null;
   features: LicenseFeatures;
