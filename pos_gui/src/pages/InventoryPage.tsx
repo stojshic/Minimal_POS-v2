@@ -376,6 +376,7 @@ const InventoryPage = () => {
   const { features } = useFeatures();
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
+  const [categoryId, setCategoryId] = useState("");
   const [editItem, setEditItem] = useState<InventoryItem | null | undefined>(undefined); // undefined = closed, null = new
   const [adjustItem, setAdjustItem] = useState<InventoryItem | null>(null);
   const [invoicesItem, setInvoicesItem] = useState<InventoryItem | null>(null);
@@ -386,8 +387,8 @@ const InventoryPage = () => {
   });
 
   const { data, isLoading } = useQuery({
-    queryKey: ["inventory-mgmt", search],
-    queryFn: () => inventoryApi.list({ q: search, per_page: 200 }),
+    queryKey: ["inventory-mgmt", search, categoryId],
+    queryFn: () => inventoryApi.list({ q: search, category_id: categoryId ? parseInt(categoryId) : null, per_page: 200 }),
     placeholderData: (prev: any) => prev,
   });
 
@@ -440,15 +441,27 @@ const InventoryPage = () => {
         </button>
       </div>
 
-      <div className="relative">
-        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Претрага по имену или баркоду..."
-          className="w-full rounded-lg border border-border bg-card pl-10 pr-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary transition-colors touch-target"
-        />
+      <div className="flex flex-col sm:flex-row gap-3">
+        <div className="relative flex-1">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Претрага по имену или баркоду..."
+            className="w-full rounded-lg border border-border bg-card pl-10 pr-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary transition-colors touch-target"
+          />
+        </div>
+        <select
+          value={categoryId}
+          onChange={(e) => setCategoryId(e.target.value)}
+          className="rounded-lg border border-border bg-card px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors touch-target sm:w-56"
+        >
+          <option value="">Све категорије</option>
+          {categories.map((c: Category) => (
+            <option key={c.id} value={c.id}>{c.icon ? `${c.icon} ` : ""}{c.name}</option>
+          ))}
+        </select>
       </div>
 
       <div className="flex-1 overflow-auto rounded-xl border border-border bg-card">
