@@ -9,6 +9,7 @@ import { CartPanel } from "@/components/pos/CartPanel";
 import { PaymentDialog } from "@/components/pos/PaymentDialog";
 import { QuantityPromptDialog } from "@/components/pos/QuantityPromptDialog";
 import { OnScreenKeyboard } from "@/components/pos/OnScreenKeyboard";
+import { useEscapeToClose } from "@/hooks/useEscapeToClose";
 import { ShoppingCart, X, Receipt, Send, Crown } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { inventoryApi, InventoryItem, Category, TopSellerItem } from "@/api/inventory";
@@ -82,6 +83,8 @@ function SaleReceiptDialog({
     const t = setTimeout(onClose, ms);
     return () => clearTimeout(t);
   }, [receipt, onClose, posPrefs, fiscalizeMutation.isPending, fiscalizeMutation.isSuccess]);
+
+  useEscapeToClose(!!receipt, onClose);
 
   if (!receipt) return null;
   function fmt(n: number) {
@@ -215,6 +218,8 @@ function InternalSaleDialog({
   useEffect(() => {
     if (open) setLoyaltyBuyerId(null);
   }, [open]);
+
+  useEscapeToClose(open, onClose);
 
   if (!open) return null;
 
@@ -591,6 +596,8 @@ const Index = () => {
     onError: (err: any) =>
       toast({ variant: "destructive", description: err?.response?.data?.detail || "Грешка при продаји" }),
   });
+
+  useEscapeToClose(mobileCartOpen, () => setMobileCartOpen(false));
 
   return (
     <div className="flex h-[calc(100vh-var(--topbar-h,48px))] overflow-hidden">

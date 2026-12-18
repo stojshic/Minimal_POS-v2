@@ -9,6 +9,7 @@ import { ProductGrid } from "@/components/pos/ProductGrid";
 import { ProductList } from "@/components/pos/ProductList";
 import { QuantityPromptDialog } from "@/components/pos/QuantityPromptDialog";
 import { OnScreenKeyboard } from "@/components/pos/OnScreenKeyboard";
+import { useEscapeToClose } from "@/hooks/useEscapeToClose";
 import { PaymentDialog } from "@/components/pos/PaymentDialog";
 import { inventoryApi, Category, InventoryItem, TopSellerItem } from "@/api/inventory";
 import { tablesApi, TablePayment } from "@/api/tables";
@@ -340,6 +341,10 @@ const TableOrderPage = () => {
   }
 
   const unsentFoodCount = items.filter((it) => it.status === "ordered" && it.item_type === "food").length;
+
+  useEscapeToClose(!!previewText, () => setPreviewText(null));
+  useEscapeToClose(!!receiptJournal, () => { setReceiptJournal(null); setReceiptSaleId(null); navigate("/"); });
+  useEscapeToClose(internalConfirmOpen, () => setInternalConfirmOpen(false));
 
   return (
     <div className="flex h-[calc(100vh-var(--topbar-h,48px))] overflow-hidden">

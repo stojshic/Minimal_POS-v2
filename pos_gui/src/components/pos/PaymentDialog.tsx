@@ -76,10 +76,20 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
   // Buyer/payment-type shortcuts - fire regardless of touch_screen_mode,
   // same as the global shortcuts in Index.tsx: these are deliberately
   // configured bindings, not something a stray keystroke produces.
+  // Escape closes this dialog too - preventDefault (not just handling it)
+  // matters here, since Layout.tsx's own Escape listener checks
+  // e.defaultPrevented before jumping home/logging out, so one Escape
+  // only ever does one thing. Skipped while the buyer picker is open on
+  // top of this - that dialog's own Escape handler closes it first and
+  // stops the event from ever reaching here.
   useEffect(() => {
     if (!open) return;
     function handler(e: KeyboardEvent) {
-      if (matches(e, "select_buyer")) {
+      if (e.key === "Escape") {
+        if (pickerOpen) return;
+        e.preventDefault();
+        onClose();
+      } else if (matches(e, "select_buyer")) {
         e.preventDefault();
         setPickerOpen(true);
       } else if (!isLoyalty && matches(e, "payment_cash")) {
@@ -98,7 +108,7 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
     }
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [open, matches, isLoyalty, canWireTransfer]);
+  }, [open, matches, isLoyalty, canWireTransfer, pickerOpen, onClose]);
 
   async function handleConfirm() {
     let payment: Payment;
