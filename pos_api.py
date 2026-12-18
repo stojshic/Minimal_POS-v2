@@ -2220,6 +2220,12 @@ def update_settings(
             value = "1" if value else "0"
         svc["settings"].set(f"store_{key}", value)
     if pin:
+        pin = pin.strip()
+        if not re.fullmatch(r"\d{4}", pin):
+            raise HTTPException(
+                status_code=400,
+                detail="PIN fiskalnog uređaja mora sadržati tačno 4 cifre (0-9).",
+            )
         svc["settings"].set("store_pin", pin)
 
     # Mirror the change into config.py too, so a fresh install reading only
