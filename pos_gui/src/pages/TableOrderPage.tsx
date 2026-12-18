@@ -6,6 +6,7 @@ import { ArrowLeft, Minus, Plus, Trash2, Receipt, ShoppingCart, ChefHat, Printer
 import { SearchBar } from "@/components/pos/SearchBar";
 import { CategoryTabs } from "@/components/pos/CategoryTabs";
 import { ProductGrid } from "@/components/pos/ProductGrid";
+import { ProductList } from "@/components/pos/ProductList";
 import { PaymentDialog } from "@/components/pos/PaymentDialog";
 import { inventoryApi, Category, InventoryItem, TopSellerItem } from "@/api/inventory";
 import { tablesApi, TablePayment } from "@/api/tables";
@@ -91,7 +92,16 @@ const TableOrderPage = () => {
   const items = order?.items ?? [];
   const total = order?.total ?? 0;
 
-  const isHome = categoryId === null && !search;
+  const { data: settings } = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => settingsApi.get(),
+  });
+  const categoriesEnabled = settings?.use_categories !== false;
+  const keyboardMode = settings?.touch_screen_mode === false;
+
+  // With categories off there's no tab to pick one from, so skip straight to
+  // the full (food/drink-filtered) list instead of the home/top-sellers view.
+  const isHome = categoriesEnabled && categoryId === null && !search;
   const { ref: gridRef, capacity: gridCapacity } = useGridCapacity();
 
   const { data: categoriesRaw = [] } = useQuery({
@@ -329,17 +339,23 @@ const TableOrderPage = () => {
         )}
 
         <SearchBar value={search} onChange={setSearch} inputRef={searchRef} onKeyDown={handleSearchKey} />
-        <CategoryTabs active={categoryId === null ? "" : String(categoryId)} onSelect={handleCategorySelect} categories={apiCategories} layout="menu-groups" />
+        {categoriesEnabled && (
+          <CategoryTabs active={categoryId === null ? "" : String(categoryId)} onSelect={handleCategorySelect} categories={apiCategories} layout="menu-groups" />
+        )}
 
         <div ref={gridRef} className="flex-1 overflow-auto" onClick={handleGridBackgroundClick}>
-          <ProductGrid
-            products={products}
-            onAddToCart={(p) => addMutation.mutate(p)}
-            showPinButton={true}
-            pinnedIds={pinnedIds}
-            onTogglePin={handleTogglePin}
-            pinPosition="top-right"
-          />
+          {keyboardMode ? (
+            <ProductList products={products} onAddToCart={(p) => addMutation.mutate(p)} />
+          ) : (
+            <ProductGrid
+              products={products}
+              onAddToCart={(p) => addMutation.mutate(p)}
+              showPinButton={true}
+              pinnedIds={pinnedIds}
+              onTogglePin={handleTogglePin}
+              pinPosition="top-right"
+            />
+          )}
         </div>
       </div>
 
