@@ -174,6 +174,92 @@
     transform: translateY(8px); transition: all .2s; pointer-events: none;
   }
   #toast.show { opacity: 1; transform: translateY(0); }
+
+  .dash-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+
+  /* ── MOBILE TOPBAR ── */
+  .mobile-topbar { display: none; }
+  #sidebar-overlay { display: none; }
+
+  /* ── RESPONSIVE: NAV BECOMES A SLIDE-IN DRAWER ── */
+  @media (max-width: 900px) {
+    .mobile-topbar {
+      display: flex; align-items: center; justify-content: space-between;
+      position: sticky; top: 0; z-index: 20;
+      background: var(--navy); padding: 10px 16px;
+      box-shadow: 0 2px 10px rgba(0,0,0,.2);
+    }
+    .mobile-topbar .side-logo { padding: 0; border: none; }
+    .mobile-topbar h1 { font-size: 16px; font-weight: 700; color: #fff; }
+    .mobile-topbar h1 span { color: var(--accent); }
+    .hamburger-btn {
+      width: 38px; height: 38px; border: none; border-radius: 8px;
+      background: rgba(255,255,255,.1); color: #fff; font-size: 18px;
+      display: flex; align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0;
+    }
+
+    #app.visible { display: block; }
+
+    aside {
+      width: min(260px, 82vw); transform: translateX(-100%);
+      transition: transform .25s ease; box-shadow: 6px 0 28px rgba(0,0,0,.35);
+    }
+    aside.open { transform: translateX(0); }
+
+    #sidebar-overlay {
+      display: none; position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 9;
+    }
+    #sidebar-overlay.open { display: block; }
+
+    main { margin-left: 0; padding: 16px; }
+
+    .stats { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+    .stat-card { padding: 14px 16px; }
+    .stat-value { font-size: 24px; }
+
+    .dash-grid { grid-template-columns: 1fr; gap: 16px; }
+
+    .page-title { font-size: 19px; }
+    .page-head { flex-wrap: wrap; gap: 10px; }
+    .page-head .btn { width: 100%; justify-content: center; }
+
+    .card-head { flex-wrap: wrap; row-gap: 10px; }
+    .card-head > div { width: 100%; flex-wrap: wrap; }
+    .search-input { width: 100%; }
+    #lic-filter { width: 100%; }
+
+    table { min-width: 560px; }
+    .card { overflow-x: auto; }
+
+    .btn-icon { width: 36px; height: 36px; }
+    .nav-item { padding: 12px 20px; font-size: 14px; }
+  }
+
+  /* ── RESPONSIVE: TABLES COLLAPSE INTO STACKED CARDS ── */
+  @media (max-width: 640px) {
+    .auth-card { padding: 32px 22px 26px; border-radius: 12px; }
+
+    .modal-bg.open { padding: 0; align-items: stretch; }
+    .modal { max-width: 100%; width: 100%; height: 100%; max-height: 100%; border-radius: 0; }
+    .form-row { grid-template-columns: 1fr; }
+
+    .card { overflow-x: visible; }
+    table.rtable { min-width: 0; }
+    table.rtable thead { display: none; }
+    table.rtable, table.rtable tbody, table.rtable tr, table.rtable td { display: block; width: 100%; }
+    table.rtable tr { border-bottom: 8px solid var(--bg); padding: 6px 0; }
+    table.rtable tr:last-child { border-bottom: none; }
+    table.rtable td {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      padding: 7px 16px; border-bottom: none; text-align: right;
+    }
+    table.rtable td::before {
+      content: attr(data-label); font-size: 11px; font-weight: 700; color: var(--muted);
+      text-transform: uppercase; letter-spacing: .3px; text-align: left; flex-shrink: 0;
+    }
+    table.rtable .empty-row td { justify-content: center; padding: 30px 16px; }
+    table.rtable .empty-row td::before { content: ''; }
+  }
 </style>
 </head>
 <body>
@@ -202,7 +288,14 @@
 
 <!-- ── APP ────────────────────────────────────────────────────────────────── -->
 <div id="app">
-  <aside>
+  <div class="mobile-topbar">
+    <div class="side-logo">
+      <h1>Minimal<span>POS</span></h1>
+    </div>
+    <button class="hamburger-btn" onclick="openSidebar()">☰</button>
+  </div>
+  <div id="sidebar-overlay" onclick="closeSidebar()"></div>
+  <aside id="sidebar">
     <div class="side-logo">
       <h1>Minimal<span>POS</span></h1>
       <p>Licence</p>
@@ -247,17 +340,17 @@
         <div class="stat-card orange"><div class="stat-label">Ističu uskoro</div><div class="stat-value" id="s-expiring">—</div><div class="stat-sub">u narednih 30 dana</div></div>
         <div class="stat-card red"><div class="stat-label">Istekle / neaktivne</div><div class="stat-value" id="s-inactive">—</div><div class="stat-sub">potrebna akcija</div></div>
       </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">
+      <div class="dash-grid">
         <div class="card">
           <div class="card-head"><h3>Licence koje ističu</h3></div>
-          <table id="tbl-expiring">
+          <table id="tbl-expiring" class="rtable">
             <thead><tr><th>Firma</th><th>Tip</th><th>Ističe</th></tr></thead>
             <tbody id="expiring-body"><tr class="empty-row"><td colspan="3">Učitavanje...</td></tr></tbody>
           </table>
         </div>
         <div class="card">
           <div class="card-head"><h3>Poslednje provere</h3></div>
-          <table id="tbl-recent">
+          <table id="tbl-recent" class="rtable">
             <thead><tr><th>PFR</th><th>Firma</th><th>Kada</th></tr></thead>
             <tbody id="recent-body"><tr class="empty-row"><td colspan="3">Učitavanje...</td></tr></tbody>
           </table>
@@ -288,7 +381,7 @@
             <input class="search-input" id="lic-search" placeholder="🔍 Pretraga..." oninput="filterLicenses()">
           </div>
         </div>
-        <table>
+        <table class="rtable">
           <thead>
             <tr>
               <th>PFR</th>
@@ -321,7 +414,7 @@
           <h3 id="cust-count">Firme</h3>
           <input class="search-input" id="cust-search" placeholder="🔍 Pretraga..." oninput="filterCustomers()">
         </div>
-        <table>
+        <table class="rtable">
           <thead>
             <tr>
               <th>Firma / Ime</th>
@@ -354,7 +447,7 @@
           <h3 id="checks-count">Provere</h3>
           <input class="search-input" id="checks-search" placeholder="🔍 PFR..." oninput="filterChecks()">
         </div>
-        <table>
+        <table class="rtable">
           <thead><tr><th>PFR</th><th>Firma</th><th>Verzija aplikacije</th><th>Datum i vreme</th></tr></thead>
           <tbody id="checks-body">
             <tr class="empty-row"><td colspan="4">Učitavanje...</td></tr>
@@ -568,6 +661,17 @@ function showPage(name) {
   if (name === 'licenses')  renderLicenses();
   if (name === 'customers') renderCustomers();
   if (name === 'checks')    loadChecks();
+  closeSidebar();
+}
+
+// ── MOBILE SIDEBAR DRAWER ────────────────────────────────────────────────────
+function openSidebar() {
+  document.getElementById('sidebar').classList.add('open');
+  document.getElementById('sidebar-overlay').classList.add('open');
+}
+function closeSidebar() {
+  document.getElementById('sidebar').classList.remove('open');
+  document.getElementById('sidebar-overlay').classList.remove('open');
 }
 
 // ── LOAD ALL DATA ─────────────────────────────────────────────────────────────
@@ -642,9 +746,9 @@ function refreshDashboard() {
   } else {
     eb.innerHTML = expiringLics.map(l => `
       <tr>
-        <td>${custName(l)}</td>
-        <td><span class="badge badge-blue">${licTypeLabel(l.type)}</span></td>
-        <td style="color:var(--orange);font-weight:600">${fmtDate(l.expires_at)}</td>
+        <td data-label="Firma">${custName(l)}</td>
+        <td data-label="Tip"><span class="badge badge-blue">${licTypeLabel(l.type)}</span></td>
+        <td data-label="Ističe" style="color:var(--orange);font-weight:600">${fmtDate(l.expires_at)}</td>
       </tr>`).join('');
   }
 
@@ -660,9 +764,9 @@ function refreshDashboard() {
       } else {
         rb.innerHTML = data.map(c => `
           <tr>
-            <td><code style="font-size:11px">${esc(c.licenses?.pib || c.pib || '—')}</code></td>
-            <td>${esc(c.licenses?.customers?.company || c.licenses?.customers?.name || '—')}</td>
-            <td style="color:var(--muted);font-size:12px">${fmtDateTime(c.checked_at)}</td>
+            <td data-label="PFR"><code style="font-size:11px">${esc(c.licenses?.pib || c.pib || '—')}</code></td>
+            <td data-label="Firma">${esc(c.licenses?.customers?.company || c.licenses?.customers?.name || '—')}</td>
+            <td data-label="Kada" style="color:var(--muted);font-size:12px">${fmtDateTime(c.checked_at)}</td>
           </tr>`).join('');
       }
     });
@@ -704,18 +808,18 @@ function renderLicenseRows(list) {
     const safePib = esc(l.pib);
     return `
       <tr>
-        <td>
+        <td data-label="PFR">
           <div style="display:flex;align-items:center;gap:6px">
             <code style="font-size:12px;color:var(--navy)">${safePib}</code>
             <button class="btn btn-icon btn-ghost btn-sm" title="Kopiraj" onclick="copyText('${safePib}')">📋</button>
           </div>
         </td>
-        <td>${custName(l)}</td>
-        <td><span class="badge badge-blue">${licTypeLabel(l.type)}</span></td>
-        <td>${featureBadges(l.features)}</td>
-        <td>${statusBadge}</td>
-        <td style="font-size:12px;color:${expiryColor(l)}">${expLabel}</td>
-        <td>
+        <td data-label="Firma">${custName(l)}</td>
+        <td data-label="Tip"><span class="badge badge-blue">${licTypeLabel(l.type)}</span></td>
+        <td data-label="Dodaci">${featureBadges(l.features)}</td>
+        <td data-label="Status">${statusBadge}</td>
+        <td data-label="Ističe" style="font-size:12px;color:${expiryColor(l)}">${expLabel}</td>
+        <td data-label="Akcije">
           <div style="display:flex;gap:4px">
             <button class="btn btn-sm btn-ghost" title="Izmeni" onclick="editLicense('${l.id}')">✏️</button>
             <button class="btn btn-sm btn-ghost" title="Produži" onclick="openRenew('${safePib}','${l.expires_at||''}')">🔄</button>
@@ -871,18 +975,18 @@ function renderCustomerRows(list) {
     const lastCheck = lastCheckForCustomer(c.id);
     return `
       <tr>
-        <td>
+        <td data-label="Firma / Ime">
           <div style="font-weight:600">${esc(c.company || c.name || '—')}</div>
           ${c.company && c.name ? `<div style="font-size:11px;color:var(--muted)">${esc(c.name)}</div>` : ''}
         </td>
-        <td>${esc(c.email)}</td>
-        <td style="font-family:monospace;font-size:12px">${esc(c.pib||'—')}</td>
-        <td style="font-size:12px">${esc(c.phone||'—')}</td>
-        <td>
+        <td data-label="E-pošta">${esc(c.email)}</td>
+        <td data-label="PIB" style="font-family:monospace;font-size:12px">${esc(c.pib||'—')}</td>
+        <td data-label="Telefon" style="font-size:12px">${esc(c.phone||'—')}</td>
+        <td data-label="Licenci">
           <span class="badge ${licCount > 0 ? 'badge-green' : 'badge-gray'}">${licCount}</span>
         </td>
-        <td style="font-size:12px;color:var(--muted)">${lastCheck ? fmtDateTime(lastCheck.checked_at) : '—'}</td>
-        <td>
+        <td data-label="Poslednja provera" style="font-size:12px;color:var(--muted)">${lastCheck ? fmtDateTime(lastCheck.checked_at) : '—'}</td>
+        <td data-label="Akcije">
           <div style="display:flex;gap:4px">
             <button class="btn btn-sm btn-ghost" onclick="editCustomer('${c.id}')">✏️</button>
             <button class="btn btn-sm btn-ghost" onclick="newLicenseForCustomer('${c.id}')">+ Licenca</button>
@@ -977,10 +1081,10 @@ function renderChecksRows(list) {
   }
   tbody.innerHTML = list.map(c => `
     <tr>
-      <td><code style="font-size:12px">${esc(c.pib||'—')}</code></td>
-      <td>${esc(c.licenses?.customers?.company || c.licenses?.customers?.name || '—')}</td>
-      <td style="font-size:12px;color:var(--muted)">${esc(c.app_version || '—')}</td>
-      <td style="font-size:12px;color:var(--muted)">${fmtDateTime(c.checked_at)}</td>
+      <td data-label="PFR"><code style="font-size:12px">${esc(c.pib||'—')}</code></td>
+      <td data-label="Firma">${esc(c.licenses?.customers?.company || c.licenses?.customers?.name || '—')}</td>
+      <td data-label="Verzija" style="font-size:12px;color:var(--muted)">${esc(c.app_version || '—')}</td>
+      <td data-label="Datum i vreme" style="font-size:12px;color:var(--muted)">${fmtDateTime(c.checked_at)}</td>
     </tr>`).join('');
 }
 
