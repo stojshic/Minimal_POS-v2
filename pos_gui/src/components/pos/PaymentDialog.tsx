@@ -81,7 +81,12 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
   // e.defaultPrevented before jumping home/logging out, so one Escape
   // only ever does one thing. Skipped while the buyer picker is open on
   // top of this - that dialog's own Escape handler closes it first and
-  // stops the event from ever reaching here.
+  // stops the event from ever reaching here. Registered on the capture
+  // phase (see the addEventListener call below) so it runs before
+  // Layout's bubble-phase listener regardless of which mounted first -
+  // otherwise Layout's (mounted once at app start, long before this
+  // dialog ever opens) would always see defaultPrevented still false and
+  // navigate home a tick before this handler got the chance to set it.
   useEffect(() => {
     if (!open) return;
     function handler(e: KeyboardEvent) {
@@ -106,8 +111,8 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
         setMethod("wire_transfer");
       }
     }
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
+    window.addEventListener("keydown", handler, true);
+    return () => window.removeEventListener("keydown", handler, true);
   }, [open, matches, isLoyalty, canWireTransfer, pickerOpen, onClose]);
 
   async function handleConfirm() {
