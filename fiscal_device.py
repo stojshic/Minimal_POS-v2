@@ -175,7 +175,14 @@ class FiscalDeviceClient:
         try:
             response = requests.request(method, url, timeout=self.timeout, **kwargs)
         except requests.RequestException as exc:
-            raise FiscalDeviceError(f"Fiskalni uređaj nije dostupan na {url}: {exc}") from exc
+            # requests/urllib3's own str(exc) is a wall of nested
+            # MaxRetryError/NewConnectionError text - not fit for a cashier-
+            # facing toast. Keep just the one fact that's actually useful.
+            if isinstance(exc, requests.Timeout):
+                reason = "ne odgovara (isteklo vreme čekanja)"
+            else:
+                reason = "nije dostupan na ovoj IP adresi (nema mrežne veze)"
+            raise FiscalDeviceError(f"Fiskalni uređaj {reason}: {url}") from exc
 
         if response.status_code == 406:
             raise FiscalDeviceError(

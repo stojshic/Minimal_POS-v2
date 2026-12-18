@@ -61,5 +61,12 @@ def test_create_invoice_after_pin_succeeds(mock_device):
 
 def test_unreachable_host_raises_fiscal_device_error():
     client = FiscalDeviceClient("http://127.0.0.1:1", timeout=0.5)
-    with pytest.raises(FiscalDeviceError):
+    with pytest.raises(FiscalDeviceError) as exc_info:
         client.get_status()
+    # Short and cashier-facing, not requests/urllib3's own wall of nested
+    # MaxRetryError/NewConnectionError text.
+    message = str(exc_info.value)
+    assert "MaxRetryError" not in message
+    assert "NewConnectionError" not in message
+    assert "HTTPConnectionPool" not in message
+    assert "127.0.0.1:1" in message
