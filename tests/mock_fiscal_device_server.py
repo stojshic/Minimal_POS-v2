@@ -85,7 +85,8 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         state = self.state
         if self.path == "/api/v3/pin":
-            pin = self._read_json()
+            body = self._read_json()
+            pin = body.get("pin") if isinstance(body, dict) else body
             if pin == state.correct_pin:
                 state.pin_verified = True
                 self._send_json(200, "0100")
