@@ -134,15 +134,11 @@ class FiscalDeviceClient:
             return response.text
 
     def verify_pin(self, pin: str) -> str:
-        """POST /api/v3/pin - returns the general status code (e.g. "0100").
-
-        Body is {"pin": "<4 digits>"}, per the vendor's own example payloads
-        (httpkreator/racun/1_pin.json) - not a bare JSON string.
-        """
+        """POST /api/v3/pin - returns the general status code (e.g. "0100")."""
         result = self._request(
             "POST", "/api/v3/pin",
             headers={"Accept": "application/json", "Content-Type": "application/json"},
-            json={"pin": pin},
+            json=pin,
         )
         return result if isinstance(result, str) else str(result)
 
