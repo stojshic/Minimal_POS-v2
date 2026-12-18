@@ -89,21 +89,34 @@ class FiscalDeviceService:
         httpkreator/ vendor docs). Anti-counterfeiting: licensing is keyed
         off this same PFR value (see LicenseService), so a PFR that doesn't
         actually belong to the connected device must not be allowed to
-        fiscalize under it. Checked once per process lifetime, and skipped
-        entirely if no PFR is configured or the device has never issued an
-        invoice yet (nothing to compare against)."""
+        fiscalize under it. Skipped entirely if no PFR is configured.
+
+        A brand-new device (never issued an invoice) has nothing here to
+        compare against - see create_invoice's own post-print check for
+        that case, which _check_pfr_identity leaves this unresolved for."""
         if self._pfr_verified or not self.pfr_number:
             return
         status = self.client.get_status()
-        last = status.get("lastInvoiceNumber") or ""
-        parts = last.split("-")
-        if len(parts) >= 2:
-            device_identity = f"{parts[0]}-{parts[1]}"
-            if device_identity.upper() != self.pfr_number.upper():
-                raise FiscalDeviceError(
-                    f"Podešeni Broj PFR ({self.pfr_number}) ne odgovara povezanom uređaju "
-                    f"({device_identity}). Fiskalizacija je obustavljena."
-                )
+        self._check_pfr_identity(status.get("lastInvoiceNumber") or "")
+
+    def _check_pfr_identity(self, identity_source: str) -> None:
+        """Compares a "requestedBy-signedBy-..." identity string against
+        the configured Broj PFR, confirming the match (so neither this nor
+        create_invoice's post-print check ever bothers again for this
+        process) only when there was actually something to compare - an
+        empty string (device has never issued an invoice) leaves it
+        unresolved rather than silently trusting a device we've never
+        really verified, so the very next invoice - which this device will
+        by then have issued, one way or another - gets checked instead."""
+        parts = identity_source.split("-")
+        if len(parts) < 2:
+            return
+        device_identity = f"{parts[0]}-{parts[1]}"
+        if device_identity.upper() != self.pfr_number.upper():
+            raise FiscalDeviceError(
+                f"Podešeni Broj PFR ({self.pfr_number}) ne odgovara povezanom uređaju "
+                f"({device_identity}). Fiskalizacija je obustavljena."
+            )
         self._pfr_verified = True
 
     def _refresh_tax_labels(self) -> None:
@@ -213,15 +226,29 @@ class FiscalDeviceService:
                 payload["referentDocumentDT"] = referent_document_dt
 
             try:
-                return self.client.create_invoice(payload)
+                result = self.client.create_invoice(payload)
             except FiscalDeviceError as exc:
                 if exc.code == "1500":
                     # PIN needs re-entry (card removed, device restarted, etc).
                     # Retry verification once before giving up on this invoice.
                     self._pin_verified = False
                     self.ensure_pin_verified()
-                    return self.client.create_invoice(payload)
-                raise
+                    result = self.client.create_invoice(payload)
+                else:
+                    raise
+
+            if not self._pfr_verified and self.pfr_number:
+                # ensure_pfr_matches() above had nothing to compare against
+                # (device had never issued an invoice) - it has now, so
+                # check its own invoiceNumber instead. This invoice has
+                # already been signed by the device regardless of the
+                # outcome here - that can't be undone - but a mismatch
+                # still raises, so every subsequent attempt is blocked
+                # before printing (the next ensure_pfr_matches() call will
+                # see this invoice in lastInvoiceNumber and catch it then).
+                self._check_pfr_identity(result.get("invoiceNumber") or "")
+
+            return result
 
     def print_free_text(self, text: str) -> tuple[bool, str]:
         """Prints arbitrary ticket text - a kitchen/bar order ticket routed

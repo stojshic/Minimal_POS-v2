@@ -29,6 +29,10 @@ class MockDeviceState:
         self.invoices_received: List[dict] = []
         self.next_invoice_number = 1
         self.auto_print_calls: List[bool] = []
+        # Empty until the first invoice is actually created - a real brand-
+        # new device reports no lastInvoiceNumber until it's issued one.
+        self.last_invoice_number = ""
+        self.device_identity = "MOCK0001-MOCK0001"
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -62,7 +66,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "isPinRequired": not state.pin_verified,
                 "auditRequired": False,
                 "sdcDateTime": "2026-01-01T00:00:00+01:00",
-                "lastInvoiceNumber": "MOCK0001-MOCK0001-1",
+                "lastInvoiceNumber": state.last_invoice_number,
                 "protocolVersion": "1.0.0.0",
                 "deviceSerialNumber": "00-0000-MOCK_000001",
                 "make": "MOCK",
@@ -114,6 +118,8 @@ class _Handler(BaseHTTPRequestHandler):
             state.invoices_received.append(body)
             number = state.next_invoice_number
             state.next_invoice_number += 1
+            invoice_number = f"{state.device_identity}-{number}"
+            state.last_invoice_number = invoice_number
             total = sum(item["totalAmount"] for item in body.get("items", []))
             self._send_json(200, {
                 "requestedBy": "MOCKUID",
@@ -121,7 +127,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "sdcDateTime": "2026-01-01T00:00:01+01:00",
                 "invoiceCounter": f"{number}/{number}NS",
                 "invoiceCounterExtension": "NS",
-                "invoiceNumber": f"MOCK0001-MOCK0001-{number}",
+                "invoiceNumber": invoice_number,
                 "taxItems": [],
                 "verificationUrl": f"https://sandbox.suf.purs.gov.rs/v/?vl=MOCK{number}",
                 "verificationQRCode": None,

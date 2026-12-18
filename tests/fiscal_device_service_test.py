@@ -94,6 +94,46 @@ def test_split_payment_builds_two_entries(mock_device):
     ]
 
 
+def test_pfr_mismatch_blocks_before_printing_when_device_has_history(mock_device):
+    state, base_url = mock_device
+    state.last_invoice_number = "OTHER001-OTHER001-9"  # device already has history
+    service = FiscalDeviceService(base_url, pin="1111", pfr_number="WRONG001-WRONG001")
+
+    with pytest.raises(FiscalDeviceError):
+        service.create_invoice(_sale_data())
+
+    assert state.invoices_received == []  # blocked before any invoice was sent
+
+
+def test_pfr_mismatch_on_fresh_device_allows_first_invoice_then_blocks_second(mock_device):
+    """A brand-new device (no invoice history yet) has nothing to compare
+    the configured PFR against - the first invoice goes through (can't be
+    undone), but its own invoiceNumber reveals the real mismatch right
+    after, so every subsequent attempt is blocked before printing."""
+    state, base_url = mock_device
+    assert state.last_invoice_number == ""
+    service = FiscalDeviceService(base_url, pin="1111", pfr_number="WRONG001-WRONG001")
+
+    with pytest.raises(FiscalDeviceError):
+        service.create_invoice(_sale_data())
+    assert len(state.invoices_received) == 1  # first one slipped through
+
+    with pytest.raises(FiscalDeviceError):
+        service.create_invoice(_sale_data())
+    assert len(state.invoices_received) == 1  # second one never reached the device
+
+
+def test_pfr_match_confirms_and_stops_checking(mock_device):
+    state, base_url = mock_device
+    service = FiscalDeviceService(base_url, pin="1111", pfr_number=state.device_identity)
+
+    service.create_invoice(_sale_data())
+    assert service._pfr_verified is True
+
+    service.create_invoice(_sale_data())
+    assert len(state.invoices_received) == 2
+
+
 def test_missing_pin_raises_before_any_call(mock_device):
     _, base_url = mock_device
     service = FiscalDeviceService(base_url, pin=None)
