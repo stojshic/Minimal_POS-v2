@@ -644,6 +644,25 @@ def login(req: LoginRequest):
     return _auth_success_response(user, message)
 
 
+@app.post("/api/auth/kiosk-login")
+def kiosk_login():
+    """A truly single-user install - no multi_cashier license, and no
+    second account ever created - skips the login screen entirely: the
+    frontend calls this automatically on load, with no credential check at
+    all, and gets an admin token straight away if it's offered. Gated on
+    the actual user list, not just the license flag, so this stops being
+    offered the moment there's more than one active account to tell apart
+    (even a second admin) - at that point there's someone real behind each
+    login, and the real login/PIN screen takes back over."""
+    svc = get_services()
+    if svc["license"].has_feature("multi_cashier"):
+        return {"success": False, "message": "Kiosk prijava nije dostupna za ovu licencu"}
+    active_users = [u for u in svc["user_repo"].get_all_users() if u.get("is_active")]
+    if len(active_users) != 1 or active_users[0]["role"] != "admin":
+        return {"success": False, "message": "Kiosk prijava nije dostupna"}
+    return _auth_success_response(active_users[0], "Kiosk prijava (admin)")
+
+
 @app.get("/api/auth/pin-users")
 def list_pin_login_candidates():
     """Public (pre-login) - active, non-admin accounts with a PIN set, for

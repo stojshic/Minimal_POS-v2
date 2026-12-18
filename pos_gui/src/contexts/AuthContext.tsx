@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useCallback, ReactNode } from "react";
+import { createContext, useContext, useState, useCallback, useEffect, ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { authApi, User, LoginResponse } from "@/api/auth";
 
@@ -31,6 +31,10 @@ function loadUser(): User | null {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(loadUser);
   const [token, setToken] = useState<string | null>(() => localStorage.getItem("pos-token"));
+  // Nothing to check for a returning session that already has a token -
+  // only a fresh/logged-out one needs the kiosk-login attempt below to
+  // resolve first, so routes don't flash the login screen before it does.
+  const [ready, setReady] = useState(() => !!localStorage.getItem("pos-token"));
   const qc = useQueryClient();
 
   // Every cached query (pos preferences, pinned items, inventory, reports...)
@@ -66,9 +70,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }, [qc]);
 
+  // A truly single-user install (no multi_cashier license, no second
+  // account) skips the login screen entirely - try a silent admin token
+  // once on load; the real login/PIN screen takes over as normal whenever
+  // this isn't offered (multi-user license, or a cashier account exists).
+  useEffect(() => {
+    if (token) return;
+    authApi.kioskLogin()
+      .then((data) => { if (data.success) applyAuthResult(data); })
+      .catch(() => {})
+      .finally(() => setReady(true));
+    // Only ever tried once, right after mount with no existing session.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   return (
     <AuthContext.Provider value={{ user, token, isAdmin: user?.role === "admin", login, loginWithPin, logout }}>
-      {children}
+      {ready ? children : null}
     </AuthContext.Provider>
   );
 }

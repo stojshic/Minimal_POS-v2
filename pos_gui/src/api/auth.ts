@@ -23,6 +23,13 @@ export const authApi = {
   login: (username: string, password: string): Promise<LoginResponse> =>
     api.post("/auth/login", { username, password }).then((r) => r.data),
 
+  // Tried automatically on load before showing the login screen - succeeds
+  // only for a truly single-user install (no multi_cashier license, no
+  // second account). { success: false } otherwise, same shape as a failed
+  // login - never throws for the expected "not offered" case.
+  kioskLogin: (): Promise<LoginResponse> =>
+    api.post("/auth/kiosk-login").then((r) => r.data),
+
   logout: () => api.post("/auth/logout").then((r) => r.data),
 
   me: (): Promise<User> => api.get("/auth/me").then((r) => r.data),
