@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
-import { ArrowLeft, Minus, Plus, Trash2, Receipt, ShoppingCart, ChefHat, Printer, X, Crown } from "lucide-react";
+import { ArrowLeft, Minus, Plus, Trash2, Receipt, ShoppingCart, ChefHat, Printer, X, Crown, Send } from "lucide-react";
 import { SearchBar } from "@/components/pos/SearchBar";
 import { CategoryTabs } from "@/components/pos/CategoryTabs";
 import { ProductGrid } from "@/components/pos/ProductGrid";
@@ -11,6 +11,8 @@ import { inventoryApi, Category, InventoryItem, TopSellerItem } from "@/api/inve
 import { tablesApi, TablePayment } from "@/api/tables";
 import { customersApi } from "@/api/customers";
 import { settingsApi } from "@/api/settings";
+import { salesApi } from "@/api/sales";
+import { licenseApi } from "@/api/license";
 import { Product } from "@/data/products";
 import { useToast } from "@/hooks/use-toast";
 import { useHiddenMode } from "@/contexts/HiddenModeContext";
@@ -53,6 +55,8 @@ const TableOrderPage = () => {
   const [categoryId, setCategoryId] = useState<number | null>(null);
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [previewText, setPreviewText] = useState<string | null>(null);
+  const [receiptJournal, setReceiptJournal] = useState<string | null>(null);
+  const [receiptSaleId, setReceiptSaleId] = useState<number | null>(null);
   const [internalConfirmOpen, setInternalConfirmOpen] = useState(false);
   const [loyaltyBuyerId, setLoyaltyBuyerId] = useState<number | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -193,16 +197,40 @@ const TableOrderPage = () => {
   });
   const closeMutation = useMutation({
     mutationFn: (payment: TablePayment) => tablesApi.close(id, payment),
-    onSuccess: () => {
+    onSuccess: (r) => {
       toast({ description: "Рачун наплаћен, сто је ослобођен" });
       qc.invalidateQueries({ queryKey: ["restaurant-tables-status"] });
       qc.invalidateQueries({ queryKey: ["table-order", id] });
       // So items just sold immediately count toward "top sellers" instead of
       // waiting out the query's staleTime on the next table opened.
       qc.invalidateQueries({ queryKey: ["top-sellers-items"] });
-      navigate("/");
+      // Show the fiscal receipt (real device, DEMO mode, or text-sim) before
+      // leaving the table - closing it is what navigates back to the floor
+      // plan, so the receipt isn't unmounted out from under the cashier.
+      if (r.journal) {
+        setReceiptJournal(r.journal);
+        setReceiptSaleId(r.sale_id);
+      } else {
+        navigate("/");
+      }
     },
     onError: (e: any) => onErr(e, "Грешка при наплати"),
+  });
+
+  const { data: licenseStatus } = useQuery({
+    queryKey: ["license-status"],
+    queryFn: licenseApi.getStatus,
+    staleTime: 60 * 60 * 1000,
+    enabled: !!receiptJournal,
+  });
+
+  const fiscalizeMutation = useMutation({
+    mutationFn: (saleId: number) => salesApi.fiscalizeAsTraining(saleId),
+    onSuccess: (doc) => {
+      toast({ description: "Послато на фискални уређај као Обука Продаја" });
+      if (doc.journal) setReceiptJournal(doc.journal);
+    },
+    onError: (e: any) => toast({ variant: "destructive", description: e?.response?.data?.detail || "Грешка при слању на уређај" }),
   });
 
   const printKitchenMutation = useMutation({
@@ -345,15 +373,6 @@ const TableOrderPage = () => {
               <Printer className="h-3.5 w-3.5" />
               Рачун
             </button>
-            {revealed && (
-              <button
-                onClick={() => { setLoyaltyBuyerId(null); setInternalConfirmOpen(true); }}
-                disabled={items.length === 0}
-                className="flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-1.5 text-xs font-medium text-amber-500 hover:bg-amber-500/25 transition-colors touch-target disabled:opacity-30 disabled:cursor-not-allowed"
-              >
-                <Crown className="h-3.5 w-3.5" />
-              </button>
-            )}
           </div>
         </div>
 
@@ -425,14 +444,26 @@ const TableOrderPage = () => {
             <span className="text-sm font-medium text-muted-foreground">Укупно</span>
             <span className="text-xl font-bold text-foreground font-mono">{fmt(total)} РСД</span>
           </div>
-          <button
-            onClick={() => setPaymentOpen(true)}
-            disabled={items.length === 0}
-            className="w-full flex items-center justify-center gap-2 rounded-lg gradient-primary py-3 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all disabled:opacity-30 touch-target glow-primary"
-          >
-            <Receipt className="h-4 w-4" />
-            Наплати и ослободи сто
-          </button>
+          <div className="flex gap-2">
+            <button
+              onClick={() => setPaymentOpen(true)}
+              disabled={items.length === 0}
+              className="flex-1 flex items-center justify-center gap-2 rounded-lg gradient-primary py-3 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all disabled:opacity-30 touch-target glow-primary"
+            >
+              <Receipt className="h-4 w-4" />
+              Наплати и ослободи сто
+            </button>
+            {revealed && (
+              <button
+                onClick={() => { setLoyaltyBuyerId(null); setInternalConfirmOpen(true); }}
+                disabled={items.length === 0}
+                title="Продаја без рачуна"
+                className="rounded-lg bg-amber-500/15 px-4 text-amber-500 hover:bg-amber-500/25 transition-colors touch-target disabled:opacity-30 disabled:cursor-not-allowed"
+              >
+                <Crown className="h-5 w-5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -457,6 +488,46 @@ const TableOrderPage = () => {
                 </button>
               </div>
               <pre className="flex-1 overflow-auto p-4 text-xs font-mono text-foreground whitespace-pre-wrap">{previewText}</pre>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {receiptJournal && (
+          <motion.div
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4"
+            onClick={() => { setReceiptJournal(null); setReceiptSaleId(null); navigate("/"); }}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-2xl border border-border bg-card shadow-card overflow-hidden max-h-[85vh] flex flex-col"
+            >
+              <div className="flex items-center justify-between border-b border-border px-4 py-3 shrink-0">
+                <h3 className="text-sm font-bold text-foreground">Фискални рачун</h3>
+                <button onClick={() => { setReceiptJournal(null); setReceiptSaleId(null); navigate("/"); }} className="text-muted-foreground hover:text-foreground">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <pre className="flex-1 overflow-auto p-4 text-xs font-mono text-foreground whitespace-pre-wrap">{receiptJournal}</pre>
+              {isAdmin && licenseStatus?.demo && receiptSaleId != null && (
+                <div className="px-4 pb-4 shrink-0">
+                  <button
+                    onClick={() => fiscalizeMutation.mutate(receiptSaleId)}
+                    disabled={fiscalizeMutation.isPending || fiscalizeMutation.isSuccess}
+                    className="w-full touch-target flex items-center justify-center gap-2 rounded-lg border border-primary/40 bg-primary/10 py-2.5 text-xs font-semibold text-primary hover:bg-primary/15 transition-all disabled:opacity-50"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                    {fiscalizeMutation.isPending
+                      ? "Слање..."
+                      : fiscalizeMutation.isSuccess
+                      ? "Послато на уређај"
+                      : "Пошаљи као стварну Обука Продаја"}
+                  </button>
+                </div>
+              )}
             </motion.div>
           </motion.div>
         )}

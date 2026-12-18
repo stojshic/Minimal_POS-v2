@@ -9,6 +9,9 @@ export interface LicenseFeatures {
 
 export interface LicenseStatus {
   fiscal_mode: boolean;
+  /** True when the license key is explicitly "DEMO", or the real license
+   * is invalid/expired (either way, sales run in synthetic DEMO mode). */
+  demo: boolean;
   warning: string | null;
   expires_at: string | null;
   features: LicenseFeatures;

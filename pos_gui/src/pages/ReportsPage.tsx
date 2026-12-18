@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
 import { TrendingUp, DollarSign, ShoppingBag, BarChart3, Calendar, RefreshCw, Clock, Wallet, EyeOff, Landmark, Users } from "lucide-react";
 import { reportsApi } from "@/api/reports";
+import { settingsApi } from "@/api/settings";
 import { useAuth } from "@/contexts/AuthContext";
 import { useFeatures } from "@/hooks/useFeatures";
 import { useHiddenMode } from "@/contexts/HiddenModeContext";
@@ -316,6 +317,16 @@ const ReportsPage = () => {
   const [topDays, setTopDays] = useState(30);
   const { revealed } = useHiddenMode();
 
+  // Whether a cashier (not just an admin) may use the Ctrl+F12 reveal on
+  // this page to see the internal/non-fiscal sales section - admin-set
+  // under Podešavanja > Dozvole, default "everyone".
+  const { data: internalRevealPermission } = useQuery({
+    queryKey: ["reports-internal-reveal-permission"],
+    queryFn: settingsApi.getReportsInternalRevealPermission,
+    staleTime: 5 * 60_000,
+  });
+  const canRevealInternal = isAdmin || (internalRevealPermission?.value ?? "everyone") === "everyone";
+
   const bounds = periodBounds(tab, { date, year, week, month, periodStart, periodEnd });
 
   const { data: wireTransferSummary } = useQuery({
@@ -333,7 +344,7 @@ const ReportsPage = () => {
   const { data: internal } = useQuery({
     queryKey: ["report-internal", bounds?.start, bounds?.end],
     queryFn: () => reportsApi.internal(bounds!.start, bounds!.end),
-    enabled: revealed && isAdmin && bounds !== null,
+    enabled: revealed && canRevealInternal && bounds !== null,
     // Always refetch on reveal rather than serving a cached result from
     // before the most recent Ctrl+F12 settlement/sponsor sale - this data
     // is requested rarely enough that the extra request cost is negligible,
@@ -466,12 +477,12 @@ const ReportsPage = () => {
                 icon={Landmark}
               />
             )}
-            {revealed && isAdmin && internal && (
+            {revealed && canRevealInternal && internal && (
               <StatCard label="Интерно (нефискално)" value={`${fmt(internal.grand_total_value)} РСД`} icon={EyeOff} />
             )}
           </div>
 
-          {revealed && isAdmin && internal && <InternalSalesSection data={internal} />}
+          {revealed && canRevealInternal && internal && <InternalSalesSection data={internal} />}
 
           {isAdmin && cashierSummary && cashierSummary.length > 0 && (
             <motion.div

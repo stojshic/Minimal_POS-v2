@@ -6467,7 +6467,6 @@ class POSApp(App):
         # License check (cached, at most once/day) - gates fiscal vs. training receipts
         self.license_service = LicenseService(
             settings_repo,
-            pib=STORE_CONFIG["pib"],
             supabase_url=LICENSE_CONFIG["supabase_url"],
             supabase_key=LICENSE_CONFIG["supabase_key"],
             warning_days=LICENSE_CONFIG["warning_days"],

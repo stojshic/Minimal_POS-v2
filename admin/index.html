@@ -162,6 +162,7 @@
   }
   .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--blue); }
   .field textarea { resize: vertical; min-height: 70px; }
+  .field input[type="checkbox"] { width: auto; flex: none; }
   .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   .field-hint { font-size: 11px; color: var(--muted); margin-top: 4px; }
 
@@ -216,7 +217,7 @@
         <span class="ni">🔑</span> Licence
       </div>
       <div class="nav-item" onclick="showPage('customers')" id="nav-customers">
-        <span class="ni">🏢</span> Prodavnice
+        <span class="ni">🏢</span> Firme
       </div>
       <div class="nav-item" onclick="showPage('checks')" id="nav-checks">
         <span class="ni">📈</span> Provere
@@ -236,7 +237,7 @@
       <div class="page-head">
         <div>
           <div class="page-title">Kontrolna tabla</div>
-          <div class="page-sub">Pregled svih licenci i prodavnica</div>
+          <div class="page-sub">Pregled svih licenci i firmi</div>
         </div>
         <button class="btn btn-primary" onclick="refreshDashboard()">↻ Osveži</button>
       </div>
@@ -250,14 +251,14 @@
         <div class="card">
           <div class="card-head"><h3>Licence koje ističu</h3></div>
           <table id="tbl-expiring">
-            <thead><tr><th>Prodavnica</th><th>Tip</th><th>Ističe</th></tr></thead>
+            <thead><tr><th>Firma</th><th>Tip</th><th>Ističe</th></tr></thead>
             <tbody id="expiring-body"><tr class="empty-row"><td colspan="3">Učitavanje...</td></tr></tbody>
           </table>
         </div>
         <div class="card">
           <div class="card-head"><h3>Poslednje provere</h3></div>
           <table id="tbl-recent">
-            <thead><tr><th>PIB</th><th>Prodavnica</th><th>Kada</th></tr></thead>
+            <thead><tr><th>PFR</th><th>Firma</th><th>Kada</th></tr></thead>
             <tbody id="recent-body"><tr class="empty-row"><td colspan="3">Učitavanje...</td></tr></tbody>
           </table>
         </div>
@@ -290,8 +291,8 @@
         <table>
           <thead>
             <tr>
-              <th>PIB</th>
-              <th>Prodavnica</th>
+              <th>PFR</th>
+              <th>Firma</th>
               <th>Tip</th>
               <th>Dodaci</th>
               <th>Status</th>
@@ -310,14 +311,14 @@
     <div class="page" id="page-customers">
       <div class="page-head">
         <div>
-          <div class="page-title">Prodavnice</div>
+          <div class="page-title">Firme</div>
           <div class="page-sub">Upravljanje klijentima</div>
         </div>
-        <button class="btn btn-primary" onclick="openNewCustomer()">+ Nova prodavnica</button>
+        <button class="btn btn-primary" onclick="openNewCustomer()">+ Nova firma</button>
       </div>
       <div class="card">
         <div class="card-head">
-          <h3 id="cust-count">Prodavnice</h3>
+          <h3 id="cust-count">Firme</h3>
           <input class="search-input" id="cust-search" placeholder="🔍 Pretraga..." oninput="filterCustomers()">
         </div>
         <table>
@@ -344,17 +345,17 @@
       <div class="page-head">
         <div>
           <div class="page-title">Provere</div>
-          <div class="page-sub">Istorija dnevnih provera licence (jedna po prodavnici dnevno)</div>
+          <div class="page-sub">Istorija dnevnih provera licence (jedna po firmi dnevno)</div>
         </div>
         <button class="btn btn-ghost" onclick="loadChecks()">↻ Osveži</button>
       </div>
       <div class="card">
         <div class="card-head">
           <h3 id="checks-count">Provere</h3>
-          <input class="search-input" id="checks-search" placeholder="🔍 PIB..." oninput="filterChecks()">
+          <input class="search-input" id="checks-search" placeholder="🔍 PFR..." oninput="filterChecks()">
         </div>
         <table>
-          <thead><tr><th>PIB</th><th>Prodavnica</th><th>Verzija aplikacije</th><th>Datum i vreme</th></tr></thead>
+          <thead><tr><th>PFR</th><th>Firma</th><th>Verzija aplikacije</th><th>Datum i vreme</th></tr></thead>
           <tbody id="checks-body">
             <tr class="empty-row"><td colspan="4">Učitavanje...</td></tr>
           </tbody>
@@ -375,13 +376,13 @@
     <div class="modal-body">
       <input type="hidden" id="lic-id">
       <div class="field">
-        <label>PIB prodavnice <span style="color:var(--red)">*</span></label>
+        <label>PFR firme <span style="color:var(--red)">*</span></label>
         <div style="display:flex;gap:8px">
           <input type="text" id="lic-pib" placeholder="123456789"
             style="flex:1;font-family:monospace;font-size:13px">
           <button class="btn btn-sm btn-ghost" onclick="copyText(document.getElementById('lic-pib').value)">📋</button>
         </div>
-        <div class="field-hint">Licenca je vezana za PIB prodavnice (iz config.py STORE_CONFIG)</div>
+        <div class="field-hint">Licenca je vezana za Broj PFR firme (podešava se u Podešavanja → Podaci o fiskalnoj kasi)</div>
       </div>
       <div class="form-row">
         <div class="field">
@@ -392,9 +393,9 @@
           </select>
         </div>
         <div class="field">
-          <label>Prodavnica</label>
+          <label>Firma</label>
           <select id="lic-customer">
-            <option value="">— bez prodavnice —</option>
+            <option value="">— bez firme —</option>
           </select>
         </div>
       </div>
@@ -413,7 +414,7 @@
       </div>
       <div class="field">
         <label>Dodaci (plaćeni moduli)</label>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:4px">
+        <div style="display:flex;flex-direction:column;gap:6px;margin-top:4px">
           <label style="display:flex;align-items:center;gap:6px;font-size:13px;font-weight:400">
             <input type="checkbox" id="feat-quantities"> Količine (zalihe, prijem, dobavljači)
           </label>
@@ -427,7 +428,7 @@
             <input type="checkbox" id="feat-b2b"> B2B (kupci, eFaktura)
           </label>
         </div>
-        <div class="field-hint">Bez ovoga, prodavnica ima samo osnovni POS (prodaja, fiskalni računi, jedan nalog).</div>
+        <div class="field-hint">Bez ovoga, firma ima samo osnovni POS (prodaja, fiskalni računi, jedan nalog).</div>
       </div>
       <div class="field">
         <label>Napomena</label>
@@ -445,7 +446,7 @@
 <div class="modal-bg" id="modal-customer">
   <div class="modal">
     <div class="modal-head">
-      <h3 id="cust-modal-title">Nova prodavnica</h3>
+      <h3 id="cust-modal-title">Nova firma</h3>
       <button class="btn btn-icon btn-ghost" onclick="closeModal('modal-customer')">✕</button>
     </div>
     <div class="modal-body">
@@ -772,7 +773,7 @@ function editLicense(id) {
 async function saveLicense() {
   const id  = document.getElementById('lic-id').value;
   const pib = document.getElementById('lic-pib').value.trim();
-  if (!pib) { toast('⚠️ Unesite PIB prodavnice'); return; }
+  if (!pib) { toast('⚠️ Unesite PFR firme'); return; }
 
   const row = {
     pib,
@@ -846,7 +847,7 @@ function filterCustomers() {
 }
 
 function renderCustomers() {
-  document.getElementById('cust-count').textContent = 'Prodavnice (' + allCustomers.length + ')';
+  document.getElementById('cust-count').textContent = 'Firme (' + allCustomers.length + ')';
   filterCustomers();
 }
 
@@ -862,7 +863,7 @@ function lastCheckForCustomer(custId) {
 function renderCustomerRows(list) {
   const tbody = document.getElementById('customers-body');
   if (list.length === 0) {
-    tbody.innerHTML = '<tr class="empty-row"><td colspan="7">Nema prodavnica</td></tr>';
+    tbody.innerHTML = '<tr class="empty-row"><td colspan="7">Nema firmi</td></tr>';
     return;
   }
   tbody.innerHTML = list.map(c => {
@@ -894,7 +895,7 @@ function renderCustomerRows(list) {
 function populateCustomerSelect() {
   const sel = document.getElementById('lic-customer');
   const cur = sel.value;
-  sel.innerHTML = '<option value="">— bez prodavnice —</option>' +
+  sel.innerHTML = '<option value="">— bez firme —</option>' +
     allCustomers.map(c =>
       `<option value="${c.id}">${esc(c.company || c.name)} (${esc(c.email)})</option>`
     ).join('');
@@ -904,7 +905,7 @@ function populateCustomerSelect() {
 function openNewCustomer() {
   ['cust-id','cust-company','cust-name','cust-email','cust-phone','cust-pib','cust-notes']
     .forEach(id => document.getElementById(id).value = '');
-  document.getElementById('cust-modal-title').textContent = 'Nova prodavnica';
+  document.getElementById('cust-modal-title').textContent = 'Nova firma';
   openModal('modal-customer');
 }
 
@@ -918,7 +919,7 @@ function editCustomer(id) {
   document.getElementById('cust-phone').value   = c.phone   || '';
   document.getElementById('cust-pib').value     = c.pib     || '';
   document.getElementById('cust-notes').value   = c.notes   || '';
-  document.getElementById('cust-modal-title').textContent = 'Izmeni prodavnicu';
+  document.getElementById('cust-modal-title').textContent = 'Izmeni firmu';
   openModal('modal-customer');
 }
 
@@ -941,7 +942,7 @@ async function saveCustomer() {
     ({ error } = await sb.from('customers').insert(row));
   }
   if (error) { toast('❌ Greška: ' + error.message); return; }
-  toast(id ? '✅ Prodavnica izmenjena' : '✅ Prodavnica dodata');
+  toast(id ? '✅ Firma izmenjena' : '✅ Firma dodata');
   closeModal('modal-customer');
   await loadCustomers();
   renderLicenses(); // refresh customer names in license table
@@ -1004,7 +1005,7 @@ function custName(l) {
     const c = custMap[l.customer_id];
     return c.company || c.name || c.email || '—';
   }
-  return '<span style="color:var(--muted);font-size:12px">— bez prodavnice —</span>';
+  return '<span style="color:var(--muted);font-size:12px">— bez firme —</span>';
 }
 
 function licTypeLabel(type) {

@@ -22,6 +22,9 @@ interface ThemeFonts {
 interface ThemeUI {
   radius: string;
   touch_target: string;
+  /** "light" or "dark" - picks the formula for shades derived from the
+   * background (secondary/muted/sidebar surfaces). Defaults to "dark". */
+  mode?: string;
 }
 
 interface ThemeConfig {
@@ -45,6 +48,11 @@ const AVAILABLE_THEMES: ThemeMeta[] = [
   { id: "onedark", name: "One Dark", file: "/themes/onedark.toml" },
   { id: "gruvbox", name: "Gruvbox", file: "/themes/gruvbox.toml" },
   { id: "nord", name: "Nord", file: "/themes/nord.toml" },
+  { id: "catppuccin-latte", name: "Catppuccin Latte", file: "/themes/catppuccin-latte.toml" },
+  { id: "everforest-light", name: "Everforest Light", file: "/themes/everforest-light.toml" },
+  { id: "onelight", name: "One Light", file: "/themes/onelight.toml" },
+  { id: "gruvbox-light", name: "Gruvbox Light", file: "/themes/gruvbox-light.toml" },
+  { id: "nord-light", name: "Nord Light", file: "/themes/nord-light.toml" },
 ];
 
 const FONT_URLS: Record<string, string> = {
@@ -114,24 +122,47 @@ function applyTheme(config: ThemeConfig) {
   root.style.setProperty("--destructive", c.destructive);
   root.style.setProperty("--success", c.success);
 
-  // Derived colors
+  // Derived colors - the formulas below assume a dark background (shades
+  // get progressively lighter than it); a light theme needs the opposite
+  // direction (shades get progressively darker than the near-white
+  // background), or e.g. its sidebar would render near-black. See
+  // ThemeUI.mode ("light"/"dark", defaults to "dark").
   const bgParts = c.background.split(" ");
   const h = bgParts[0];
   const s = parseInt(bgParts[1]);
-  root.style.setProperty("--secondary", `${h} ${s}% 18%`);
-  root.style.setProperty("--secondary-foreground", c.foreground);
-  root.style.setProperty("--muted", `${h} ${s}% 16%`);
-  root.style.setProperty("--muted-foreground", `${h} ${Math.max(s - 4, 0)}% 55%`);
+  const isLight = config.ui.mode === "light";
 
-  // Sidebar
-  root.style.setProperty("--sidebar-background", `${h} ${s}% 8%`);
-  root.style.setProperty("--sidebar-foreground", c.foreground);
-  root.style.setProperty("--sidebar-primary", c.primary);
-  root.style.setProperty("--sidebar-primary-foreground", c.primary_foreground);
-  root.style.setProperty("--sidebar-accent", `${h} ${s}% 14%`);
-  root.style.setProperty("--sidebar-accent-foreground", c.foreground);
-  root.style.setProperty("--sidebar-border", `${h} ${s}% 16%`);
-  root.style.setProperty("--sidebar-ring", c.primary);
+  if (isLight) {
+    root.style.setProperty("--secondary", `${h} ${s}% 90%`);
+    root.style.setProperty("--secondary-foreground", c.foreground);
+    root.style.setProperty("--muted", `${h} ${s}% 92%`);
+    root.style.setProperty("--muted-foreground", `${h} ${Math.max(s - 4, 0)}% 40%`);
+
+    // Sidebar
+    root.style.setProperty("--sidebar-background", `${h} ${s}% 97%`);
+    root.style.setProperty("--sidebar-foreground", c.foreground);
+    root.style.setProperty("--sidebar-primary", c.primary);
+    root.style.setProperty("--sidebar-primary-foreground", c.primary_foreground);
+    root.style.setProperty("--sidebar-accent", `${h} ${s}% 90%`);
+    root.style.setProperty("--sidebar-accent-foreground", c.foreground);
+    root.style.setProperty("--sidebar-border", `${h} ${s}% 88%`);
+    root.style.setProperty("--sidebar-ring", c.primary);
+  } else {
+    root.style.setProperty("--secondary", `${h} ${s}% 18%`);
+    root.style.setProperty("--secondary-foreground", c.foreground);
+    root.style.setProperty("--muted", `${h} ${s}% 16%`);
+    root.style.setProperty("--muted-foreground", `${h} ${Math.max(s - 4, 0)}% 55%`);
+
+    // Sidebar
+    root.style.setProperty("--sidebar-background", `${h} ${s}% 8%`);
+    root.style.setProperty("--sidebar-foreground", c.foreground);
+    root.style.setProperty("--sidebar-primary", c.primary);
+    root.style.setProperty("--sidebar-primary-foreground", c.primary_foreground);
+    root.style.setProperty("--sidebar-accent", `${h} ${s}% 14%`);
+    root.style.setProperty("--sidebar-accent-foreground", c.foreground);
+    root.style.setProperty("--sidebar-border", `${h} ${s}% 16%`);
+    root.style.setProperty("--sidebar-ring", c.primary);
+  }
 
   // UI
   root.style.setProperty("--radius", config.ui.radius);

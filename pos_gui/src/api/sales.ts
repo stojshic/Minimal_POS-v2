@@ -20,6 +20,8 @@ export interface SaleResult {
   success: boolean;
   sale_id: number;
   message: string;
+  /** Fiscal receipt journal text (real device, DEMO mode, or text-sim fallback) - null for non-fiscal/sponsor sales. */
+  journal: string | null;
 }
 
 export interface RefundableItem {
@@ -68,6 +70,11 @@ export const salesApi = {
   process: (items: SaleItem[], payment: Payment): Promise<SaleResult> =>
     api.post("/sales", { items, payment }).then((r) => r.data),
 
+  /** Hidden (Ctrl+F12) action: sell without a fiscal receipt - mirrors the
+   * restaurant table "settle-internal" action for shop's flat cart. */
+  createInternal: (items: SaleItem[], payment: Payment): Promise<SaleResult> =>
+    api.post("/sales/internal", { items, payment }).then((r) => r.data),
+
   recent: (limit = 50, opts?: RecentSalesOptions) =>
     api
       .get("/sales/recent", {
@@ -100,4 +107,7 @@ export const salesApi = {
 
   reprint: (id: number): Promise<FiscalDocument> =>
     api.post(`/sales/${id}/reprint`).then((r) => r.data),
+
+  fiscalizeAsTraining: (id: number): Promise<FiscalDocument> =>
+    api.post(`/sales/${id}/fiscalize-as-training`).then((r) => r.data),
 };

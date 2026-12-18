@@ -14,6 +14,19 @@ import app_paths
 from config import STORE_CONFIG, SHOP_DEFAULT_CATEGORIES, RESTAURANT_CATEGORIES
 
 
+def serbian_date_to_iso(date_str: str) -> str:
+    """invoice.date is stored 'DD.MM.YYYY' (InvoicePage.tsx's isoToSerbianDate
+    writes it that way for display) - never ISO. Anything that needs to
+    compare or sort it against other dates (Kartica dobavljaca's ledger,
+    db_maintenance.py's year-rollover cutoff) must convert it first. Returns
+    the input unchanged if it doesn't look like that format."""
+    parts = date_str.split(".")
+    if len(parts) != 3:
+        return date_str
+    day, month, year = parts
+    return f"{year}-{month.zfill(2)}-{day.zfill(2)}"
+
+
 class Database:
     """Main database handler with context manager support"""
 
@@ -431,6 +444,14 @@ class Database:
                 # made with none outstanding) parks the leftover here until
                 # the next bill(s) draw it down.
                 cursor.execute("ALTER TABLE customers ADD COLUMN credit_balance REAL DEFAULT 0")
+            if 'opening_balance' not in columns:
+                # Carried-forward Kartica kupca balance from before the
+                # oldest sale/payment row still in the DB - normally 0, set
+                # only by db_maintenance.py's "Otvori novu godinu" rollover,
+                # which computes last period's closing balance before
+                # deleting the detail rows it was computed from. See
+                # _build_customer_ledger's opening_balance calculation.
+                cursor.execute("ALTER TABLE customers ADD COLUMN opening_balance REAL DEFAULT 0")
 
             # Customer payments (Kartica kupca) - append-only ledger of lump-sum
             # payments logged against a customer, separate from (and in addition
@@ -476,6 +497,32 @@ class Database:
             for col in ("company_name", "pib", "mb", "address", "city", "postal_code", "email"):
                 if col not in supplier_columns:
                     cursor.execute(f"ALTER TABLE suppliers ADD COLUMN {col} TEXT DEFAULT ''")
+            if 'opening_balance' not in supplier_columns:
+                # Carried-forward Kartica dobavljaca balance - same role as
+                # customers.opening_balance, set only by db_maintenance.py's
+                # year rollover. See _build_supplier_ledger.
+                cursor.execute("ALTER TABLE suppliers ADD COLUMN opening_balance REAL DEFAULT 0")
+
+            # Supplier payments (Kartica dobavljaca) - append-only ledger of
+            # lump-sum payments logged against a supplier. Every invoice
+            # (Prijem robe) is a debt until paid down here - there is no
+            # "paid immediately" flag on invoice itself, so unlike
+            # customer_payments this never needs FIFO auto-settlement logic;
+            # the ledger (_build_supplier_ledger) just nets invoices against
+            # payments at read time. See SupplierPaymentRepository.
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS supplier_payments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    supplier_id INTEGER NOT NULL,
+                    amount REAL NOT NULL,
+                    payment_date TEXT NOT NULL,
+                    notes TEXT DEFAULT '',
+                    created_by INTEGER,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (supplier_id) REFERENCES suppliers(id),
+                    FOREIGN KEY (created_by) REFERENCES users(id)
+                )
+            """)
 
             # Customer invoices table (different from supplier invoices)
             cursor.execute("""
@@ -963,13 +1010,18 @@ class StockAdjustmentRepository:
 def _item_name_match(search_term: str) -> Tuple[str, List[str]]:
     """Build a WHERE clause requiring every whitespace-separated search word to appear
     somewhere in the item name, so word order and punctuation don't have to match
-    (e.g. "coca 1.5" matches "Coca-Cola 1.5l")."""
+    (e.g. "coca 1.5" matches "Coca-Cola 1.5l"). A single-word term also matches
+    against the barcode, so a barcode scan (or someone typing the digits by hand)
+    shows the item in the live list while it's still being typed, not just once
+    the full code is entered and looked up as an exact match elsewhere."""
     terms = search_term.split()
     if not terms:
         return "1=1", []
-    clause = " AND ".join(["i.item LIKE ?"] * len(terms))
-    params = [f"%{term}%" for term in terms]
-    return clause, params
+    name_clause = " AND ".join(["i.item LIKE ?"] * len(terms))
+    name_params = [f"%{term}%" for term in terms]
+    if len(terms) == 1:
+        return f"({name_clause} OR i.barcode LIKE ?)", name_params + [f"%{terms[0]}%"]
+    return name_clause, name_params
 
 
 class InventoryRepository:
@@ -1426,6 +1478,19 @@ class UnifiedSalesRepository:
             cursor.execute(
                 "UPDATE sales SET status = ? WHERE id = ?",
                 (status, sale_id)
+            )
+            return cursor.rowcount > 0
+
+    def set_invoice_number(self, sale_id: int, invoice_number: str) -> bool:
+        """Back-fills invoice_number for a sale that didn't get a real
+        device invoice at the time it was made (e.g. a DEMO-mode sale later
+        force-fiscalized as a real Training invoice) - normally this column
+        is only ever set once, at sell_items() creation time."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE sales SET invoice_number = ? WHERE id = ?",
+                (invoice_number, sale_id)
             )
             return cursor.rowcount > 0
 
@@ -2142,6 +2207,76 @@ class InvoiceRepository:
                 "total": sum(item["total"] for item in items)
             }
 
+    def get_invoices_for_supplier(self, supplier_name: str) -> List[Dict[str, Any]]:
+        """Every invoice (Prijem robe) header billed to this supplier, each
+        with its own items/total already attached - the full data
+        _build_supplier_ledger needs for its Duguje rows. `invoice.supplier`
+        is a free-text string (not an FK to suppliers.id), matched here by
+        exact equality - renaming a supplier after invoices exist will
+        orphan those older invoices from its ledger, a known limitation of
+        the current free-text design, not fixed here."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            # invoice.date is 'DD.MM.YYYY' (display format, not ISO) - can't
+            # be sorted in SQL, so order by id here and let the caller
+            # (_build_supplier_ledger) do the real chronological sort after
+            # converting each header's date.
+            cursor.execute(
+                "SELECT * FROM invoice WHERE supplier = ? ORDER BY id",
+                (supplier_name,)
+            )
+            headers = [dict(row) for row in cursor.fetchall()]
+            if not headers:
+                return []
+            invoice_ids = [h["id"] for h in headers]
+            placeholders = ",".join("?" * len(invoice_ids))
+            cursor.execute(
+                f"SELECT * FROM invoice_data WHERE invoice_id IN ({placeholders})",
+                invoice_ids
+            )
+            items_by_invoice: Dict[int, List[Dict[str, Any]]] = {}
+            for row in cursor.fetchall():
+                items_by_invoice.setdefault(row["invoice_id"], []).append(dict(row))
+            results = []
+            for h in headers:
+                items = items_by_invoice.get(h["id"], [])
+                # What we owe the supplier is the purchase cost
+                # (purchase_price * quantity), not invoice_data.total, which
+                # is the resale/selling value (price * quantity) - using the
+                # latter would make the ledger show our own retail markup as
+                # debt we never owed the supplier.
+                purchase_total = sum((i["purchase_price"] or 0) * i["quantity"] for i in items)
+                results.append({"header": h, "items": items, "total": purchase_total})
+            return results
+
+    def get_invoices_for_item(self, item_id: int) -> List[Dict[str, Any]]:
+        """Every invoice (Prijem robe) line that received this inventory
+        item, newest first, with its invoice header fields flattened in -
+        lets Zalihe show "when was this item imported" without a separate
+        header lookup per row. invoice.date is stored 'DD.MM.YYYY' (display
+        format, not ISO) so it can't be sorted/compared in SQL - converted
+        and sorted here instead."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT invoice.id AS invoice_id, invoice.invoice AS invoice_number,
+                          invoice.date AS date, invoice.supplier AS supplier,
+                          invoice.due_date AS due_date,
+                          invoice_data.price AS price, invoice_data.quantity AS quantity,
+                          invoice_data.total AS total, invoice_data.purchase_price AS purchase_price,
+                          invoice_data.vat_rate AS vat_rate
+                   FROM invoice_data
+                   JOIN invoice ON invoice.id = invoice_data.invoice_id
+                   WHERE invoice_data.item_id = ?""",
+                (item_id,)
+            )
+            rows = [dict(row) for row in cursor.fetchall()]
+            for row in rows:
+                row["date"] = serbian_date_to_iso(row["date"])
+            rows.sort(key=lambda r: (r["date"], r["invoice_id"]), reverse=True)
+            return rows
+
+
 class UserRepository:
     """Class for user management"""
 
@@ -2581,7 +2716,15 @@ class CustomerRepository:
             cursor.execute("SELECT * FROM customers WHERE id = ?", (customer_id,))
             row = cursor.fetchone()
             return dict(row) if row else None
-    
+
+    def get_by_pib(self, pib: str) -> List[Dict[str, Any]]:
+        """All customers with this PIB - used by the PIB-merged partner view
+        (the same company may appear as both a customer and a supplier)."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM customers WHERE pib = ? AND pib != ''", (pib,))
+            return [dict(row) for row in cursor.fetchall()]
+
     def create(
         self,
         name: str,
@@ -2760,6 +2903,13 @@ class SupplierRepository:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def get_by_pib(self, pib: str) -> List[Dict[str, Any]]:
+        """All suppliers with this PIB - see CustomerRepository.get_by_pib."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM suppliers WHERE pib = ? AND pib != ''", (pib,))
+            return [dict(row) for row in cursor.fetchall()]
+
     def create(
         self,
         name: str,
@@ -2813,6 +2963,61 @@ class SupplierRepository:
             cursor = conn.cursor()
             cursor.execute("DELETE FROM suppliers WHERE id = ?", (supplier_id,))
             return cursor.rowcount > 0
+
+
+class SupplierPaymentRepository:
+    """Kartica dobavljaca's payment ledger - lump-sum payments logged against
+    a supplier. Unlike CustomerPaymentRepository, this never auto-settles
+    anything: every invoice (Prijem robe) is a debt until paid, and the
+    ledger (pos_api.py's _build_supplier_ledger) simply nets invoices against
+    payments at read time - there's no per-invoice "paid" flag to flip."""
+
+    def __init__(self, db: Database):
+        self.db = db
+
+    def create(
+        self,
+        supplier_id: int,
+        amount: float,
+        payment_date: str,
+        notes: str = "",
+        created_by: Optional[int] = None,
+    ) -> int:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO supplier_payments (supplier_id, amount, payment_date, notes, created_by)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (supplier_id, amount, payment_date, notes, created_by)
+            )
+            return cursor.lastrowid
+
+    def get_all(self, supplier_id: int, start: Optional[str] = None, end: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            where = ["supplier_id = ?"]
+            params: List[Any] = [supplier_id]
+            if start:
+                where.append("DATE(payment_date) >= ?")
+                params.append(start)
+            if end:
+                where.append("DATE(payment_date) <= ?")
+                params.append(end)
+            cursor.execute(
+                f"SELECT * FROM supplier_payments WHERE {' AND '.join(where)} ORDER BY payment_date DESC, id DESC",
+                params
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_total(self, supplier_id: int) -> float:
+        """Lifetime total paid - unaffected by any view-level date filter."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT COALESCE(SUM(amount), 0) AS total FROM supplier_payments WHERE supplier_id = ?",
+                (supplier_id,)
+            )
+            return cursor.fetchone()['total']
 
 
 # ============================================================

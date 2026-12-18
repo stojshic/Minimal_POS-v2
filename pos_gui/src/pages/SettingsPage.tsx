@@ -2,8 +2,8 @@ import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { motion } from "framer-motion";
-import { Save, Store, Receipt, ShieldCheck, KeyRound, RefreshCw } from "lucide-react";
-import { settingsApi, PosPreferences, DEFAULT_POS_PREFERENCES } from "@/api/settings";
+import { Save, Store, Receipt, ShieldCheck, KeyRound, RefreshCw, Cpu, Printer, Smartphone, Tags, Keyboard } from "lucide-react";
+import { settingsApi, PosPreferences, DEFAULT_POS_PREFERENCES, PrinterMode, ShortcutBindings, DEFAULT_SHORTCUTS } from "@/api/settings";
 import { authApi } from "@/api/auth";
 import { licenseApi } from "@/api/license";
 import { useToast } from "@/hooks/use-toast";
@@ -12,6 +12,35 @@ import { useFeatures } from "@/hooks/useFeatures";
 
 export const ALL_BILLS = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000];
 const MAX_QUICK_AMOUNTS = 8;
+
+const SHORTCUT_LABELS: Record<keyof ShortcutBindings, string> = {
+  checkout: "Наплати (отвори плаћање)",
+  confirm_payment: "Потврди плаћање",
+  toggle_cart_slot: "Промени корпу А/Б",
+  clear_cart: "Испразни корпу",
+  select_buyer: "Изабери купца",
+  payment_cash: "Начин плаћања: Готовина",
+  payment_card: "Начин плаћања: Картица",
+  payment_combo: "Начин плаћања: Комбо",
+  payment_wire_transfer: "Начин плаћања: Уплата",
+};
+
+const CODE_DISPLAY: Record<string, string> = {
+  NumpadAdd: "Num +",
+  NumpadSubtract: "Num -",
+  NumpadEnter: "Num Enter",
+  NumpadDecimal: "Num .",
+  Slash: "/",
+  Backslash: "\\",
+  Space: "Space",
+};
+
+function formatShortcutCode(code: string): string {
+  if (CODE_DISPLAY[code]) return CODE_DISPLAY[code];
+  if (code.startsWith("Key")) return code.slice(3);
+  if (code.startsWith("Digit")) return code.slice(5);
+  return code;
+}
 
 const RECEIPT_CLOSE_OPTIONS = [
   { value: 2000, label: "2 секунде" },
@@ -144,7 +173,9 @@ const SettingsPage = () => {
     enabled: isAdmin,
   });
   const [form, setForm] = useState({
-    name: "", address: "", pib: "", pfr_number: "", cashier: "",
+    name: "", address: "", pib: "", pfr_number: "", pin: "",
+    fiscal_device_ip: "", fiscal_printer_width: 40 as 40 | 48, printer_mode: "dual" as PrinterMode,
+    printer_kitchen_ip: "", printer_bar_ip: "",
   });
   const [topSellersLimit, setTopSellersLimit] = useState<string>(String(DEFAULT_POS_PREFERENCES.top_sellers_limit));
   const [quickAmounts, setQuickAmounts] = useState<number[]>(DEFAULT_POS_PREFERENCES.quick_amounts);
@@ -235,6 +266,89 @@ const SettingsPage = () => {
     onError: () => toast({ variant: "destructive", description: "Грешка при чувању" }),
   });
 
+  const { data: reportsInternalRevealPermission } = useQuery({
+    queryKey: ["reports-internal-reveal-permission"],
+    queryFn: () => settingsApi.getReportsInternalRevealPermission(),
+    enabled: isAdmin,
+  });
+
+  const { data: forceDemoMode } = useQuery({
+    queryKey: ["force-demo-mode"],
+    queryFn: () => settingsApi.getForceDemoMode(),
+    enabled: isAdmin,
+  });
+
+  const forceDemoModeMutation = useMutation({
+    mutationFn: (value: boolean) => settingsApi.setForceDemoMode(value),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["force-demo-mode"] });
+      qc.invalidateQueries({ queryKey: ["license-status"] });
+      toast({ description: "Подешавање сачувано" });
+    },
+    onError: () => toast({ variant: "destructive", description: "Грешка при чувању" }),
+  });
+
+  const reportsInternalRevealPermissionMutation = useMutation({
+    mutationFn: (value: "everyone" | "admin") => settingsApi.setReportsInternalRevealPermission(value),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["reports-internal-reveal-permission"] });
+      toast({ description: "Подешавање сачувано" });
+    },
+    onError: () => toast({ variant: "destructive", description: "Грешка при чувању" }),
+  });
+
+  const touchScreenModeMutation = useMutation({
+    mutationFn: (value: boolean) => settingsApi.update({ touch_screen_mode: value }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["settings"] });
+      toast({ description: "Подешавање сачувано" });
+    },
+    onError: () => toast({ variant: "destructive", description: "Грешка при чувању" }),
+  });
+
+  const useCategoriesMutation = useMutation({
+    mutationFn: (value: boolean) => settingsApi.update({ use_categories: value }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["settings"] });
+      qc.invalidateQueries({ queryKey: ["categories"] });
+      toast({ description: "Подешавање сачувано" });
+    },
+    onError: () => toast({ variant: "destructive", description: "Грешка при чувању" }),
+  });
+
+  // Per-cashier, not admin-gated - each logged-in user picks their own
+  // bindings, same as quick-amounts/receipt-timeout above.
+  const { data: shortcuts } = useQuery({
+    queryKey: ["shortcuts"],
+    queryFn: () => settingsApi.getShortcuts(),
+  });
+  const shortcutsMutation = useMutation({
+    mutationFn: (data: ShortcutBindings) => settingsApi.setShortcuts(data),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["shortcuts"] });
+      toast({ description: "Пречица сачувана" });
+    },
+    onError: () => toast({ variant: "destructive", description: "Грешка при чувању" }),
+  });
+  const [capturingAction, setCapturingAction] = useState<keyof ShortcutBindings | null>(null);
+
+  useEffect(() => {
+    if (!capturingAction) return;
+    function handler(e: KeyboardEvent) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setCapturingAction(null);
+        return;
+      }
+      const current = shortcuts ?? DEFAULT_SHORTCUTS;
+      shortcutsMutation.mutate({ ...current, [capturingAction as keyof ShortcutBindings]: e.code });
+      setCapturingAction(null);
+    }
+    window.addEventListener("keydown", handler, true);
+    return () => window.removeEventListener("keydown", handler, true);
+  }, [capturingAction, shortcuts, shortcutsMutation]);
+
   useEffect(() => {
     if (serverSettings) {
       setForm({
@@ -242,14 +356,23 @@ const SettingsPage = () => {
         address: serverSettings.address || "",
         pib: serverSettings.pib || "",
         pfr_number: serverSettings.pfr_number || "",
-        cashier: serverSettings.cashier || "",
+        pin: "",
+        fiscal_device_ip: serverSettings.fiscal_device_ip || "",
+        fiscal_printer_width: serverSettings.fiscal_printer_width || 40,
+        printer_mode: serverSettings.printer_mode || "dual",
+        printer_kitchen_ip: serverSettings.printer_kitchen_ip || "",
+        printer_bar_ip: serverSettings.printer_bar_ip || "",
       });
     }
   }, [serverSettings]);
 
   const saveMutation = useMutation({
     mutationFn: () => settingsApi.update(form),
-    onSuccess: () => toast({ description: "Подешавања сачувана" }),
+    onSuccess: () => {
+      toast({ description: "Подешавања сачувана" });
+      setForm((prev) => ({ ...prev, pin: "" }));
+      qc.invalidateQueries({ queryKey: ["settings"] });
+    },
     onError: () => toast({ variant: "destructive", description: "Грешка при чувању" }),
   });
 
@@ -308,8 +431,6 @@ const SettingsPage = () => {
                   { field: "name", label: "Назив продавнице" },
                   { field: "address", label: "Адреса" },
                   { field: "pib", label: "ПИБ" },
-                  { field: "pfr_number", label: "Број ПФР" },
-                  { field: "cashier", label: "Подразумевани касир" },
                 ].map(({ field, label }) => (
                   <div key={field}>
                     <label className="text-xs text-muted-foreground mb-1 block">{label}</label>
@@ -320,6 +441,196 @@ const SettingsPage = () => {
                     />
                   </div>
                 ))}
+              </div>
+              <button
+                onClick={() => saveMutation.mutate()}
+                disabled={saveMutation.isPending}
+                className="mt-5 w-full flex items-center justify-center gap-2 rounded-lg gradient-primary py-3 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all disabled:opacity-50 glow-primary touch-target"
+              >
+                <Save className="h-4 w-4" />
+                {saveMutation.isPending ? "Чување..." : "Сачувај подешавања"}
+              </button>
+            </motion.div>
+          )}
+
+          {/* Fiscal register (PFR/PIN/device IP) - admin only */}
+          {isAdmin && (
+            <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.03 }}
+              className="rounded-xl border border-border bg-card p-5 shadow-card">
+              <div className="flex items-center gap-2 mb-5">
+                <Cpu className="h-4 w-4 text-primary" />
+                <h3 className="font-semibold text-foreground">Подаци о фискалној каси</h3>
+              </div>
+              <div className="space-y-4">
+                <div>
+                  <label className="text-xs text-muted-foreground mb-1 block">Број ПФР</label>
+                  <input
+                    value={form.pfr_number}
+                    onChange={(e) => set("pfr_number", e.target.value)}
+                    className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground font-mono focus:outline-none focus:border-primary transition-colors touch-target"
+                  />
+                  <p className="text-xs text-muted-foreground/70 mt-1">
+                    Идентитет повезаног уређаја (нпр. „WHKV8WJH-WHKV8WJH") - фискализација се блокира ако се не поклапа са уређајем. Унесите <span className="font-mono">DEMO</span> за демо режим без стварног уређаја и лиценце. Истекла лиценца се такође понаша као DEMO.
+                  </p>
+                </div>
+                <div>
+                  <label className="text-xs text-muted-foreground mb-1 block">
+                    ПИН фискалног уређаја {serverSettings?.pin_configured ? "(сачуван)" : "(није подешен)"}
+                  </label>
+                  <input
+                    type="password"
+                    value={form.pin}
+                    onChange={(e) => set("pin", e.target.value)}
+                    placeholder={serverSettings?.pin_configured ? "••••" : ""}
+                    className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground font-mono focus:outline-none focus:border-primary transition-colors touch-target"
+                  />
+                  <p className="text-xs text-muted-foreground/70 mt-1">
+                    Оставите празно да задржите тренутни ПИН.
+                  </p>
+                </div>
+                <div>
+                  <label className="text-xs text-muted-foreground mb-1 block">ИП адреса уређаја</label>
+                  <input
+                    value={form.fiscal_device_ip}
+                    onChange={(e) => set("fiscal_device_ip", e.target.value)}
+                    placeholder="192.168.0.237"
+                    className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground font-mono focus:outline-none focus:border-primary transition-colors touch-target"
+                  />
+                  <p className="text-xs text-muted-foreground/70 mt-1">
+                    Порт 8086 се увек користи и није потребно уносити га.
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => saveMutation.mutate()}
+                disabled={saveMutation.isPending}
+                className="mt-5 w-full flex items-center justify-center gap-2 rounded-lg gradient-primary py-3 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all disabled:opacity-50 glow-primary touch-target"
+              >
+                <Save className="h-4 w-4" />
+                {saveMutation.isPending ? "Чување..." : "Сачувај подешавања"}
+              </button>
+
+              <div className="mt-5 pt-5 border-t border-border">
+                <label className="text-xs text-muted-foreground mb-2 block">
+                  Принудни DEMO режим (штампа само „Обука Продаја", и са важећом лиценцом)
+                </label>
+                <div className="grid grid-cols-1 gap-2">
+                  {([
+                    { value: false, label: "Искључено (нормалан рад)" },
+                    { value: true, label: "Укључено" },
+                  ]).map(({ value, label }) => (
+                    <button
+                      key={String(value)}
+                      onClick={() => forceDemoModeMutation.mutate(value)}
+                      disabled={forceDemoModeMutation.isPending}
+                      className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target disabled:opacity-50 ${
+                        (forceDemoMode?.value ?? false) === value
+                          ? "border-primary bg-primary/10 text-primary"
+                          : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
+                      }`}
+                    >
+                      {label}
+                      {(forceDemoMode?.value ?? false) === value && (
+                        <span className="ml-auto text-xs text-primary font-normal">Активно</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </motion.div>
+          )}
+
+          {/* Order (kitchen/bar) printer routing - admin + restaurant mode only */}
+          {isAdmin && features.tables && (
+            <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.06 }}
+              className="rounded-xl border border-border bg-card p-5 shadow-card">
+              <div className="flex items-center gap-2 mb-5">
+                <Printer className="h-4 w-4 text-primary" />
+                <h3 className="font-semibold text-foreground">Штампа наруџбина</h3>
+              </div>
+              <div className="space-y-4">
+                <div>
+                  <label className="text-xs text-muted-foreground mb-2 block">Начин штампе кухиња/шанк наруџбина</label>
+                  <div className="grid grid-cols-1 gap-2">
+                    {([
+                      { value: "dual" as const, label: "Два штампача (кухиња и шанк одвојено)" },
+                      { value: "single" as const, label: "Један штампач (кухиња и шанк заједно)" },
+                      { value: "fiscal" as const, label: "Фискални уређај (слободан текст, без посебног штампача)" },
+                    ]).map(({ value, label }) => (
+                      <button
+                        key={value}
+                        onClick={() => setForm((prev) => ({ ...prev, printer_mode: value }))}
+                        className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target ${
+                          form.printer_mode === value
+                            ? "border-primary bg-primary/10 text-primary"
+                            : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
+                        }`}
+                      >
+                        {label}
+                        {form.printer_mode === value && <span className="ml-auto text-xs text-primary font-normal">Активно</span>}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {form.printer_mode === "fiscal" && (
+                  <div>
+                    <label className="text-xs text-muted-foreground mb-2 block">Širina trake fiskalnog uređaja</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {([
+                        { value: 40 as const, label: "58mm (40 karaktera)" },
+                        { value: 48 as const, label: "80mm (48 karaktera, FP-700MX)" },
+                      ]).map(({ value, label }) => (
+                        <button
+                          key={value}
+                          onClick={() => setForm((prev) => ({ ...prev, fiscal_printer_width: value }))}
+                          className={`rounded-lg border px-3 py-2.5 text-sm font-medium transition-all touch-target ${
+                            form.fiscal_printer_width === value
+                              ? "border-primary bg-primary/10 text-primary"
+                              : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {form.printer_mode === "single" && (
+                  <div>
+                    <label className="text-xs text-muted-foreground mb-1 block">ИП адреса штампача</label>
+                    <input
+                      value={form.printer_kitchen_ip}
+                      onChange={(e) => set("printer_kitchen_ip", e.target.value)}
+                      placeholder="192.168.1.100"
+                      className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground font-mono focus:outline-none focus:border-primary transition-colors touch-target"
+                    />
+                  </div>
+                )}
+
+                {form.printer_mode === "dual" && (
+                  <>
+                    <div>
+                      <label className="text-xs text-muted-foreground mb-1 block">ИП адреса штампача (кухиња)</label>
+                      <input
+                        value={form.printer_kitchen_ip}
+                        onChange={(e) => set("printer_kitchen_ip", e.target.value)}
+                        placeholder="192.168.1.100"
+                        className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground font-mono focus:outline-none focus:border-primary transition-colors touch-target"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs text-muted-foreground mb-1 block">ИП адреса штампача (шанк)</label>
+                      <input
+                        value={form.printer_bar_ip}
+                        onChange={(e) => set("printer_bar_ip", e.target.value)}
+                        placeholder="192.168.1.101"
+                        className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground font-mono focus:outline-none focus:border-primary transition-colors touch-target"
+                      />
+                    </div>
+                  </>
+                )}
               </div>
               <button
                 onClick={() => saveMutation.mutate()}
@@ -352,8 +663,14 @@ const SettingsPage = () => {
               <div className="space-y-1.5 text-sm mb-4">
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Статус</span>
-                  <span className={licenseStatus?.fiscal_mode ? "text-success font-medium" : "text-destructive font-medium"}>
-                    {licenseStatus?.fiscal_mode ? "Активна" : "Неактивна / истекла"}
+                  <span className={
+                    licenseStatus?.demo
+                      ? "text-blue-500 font-medium"
+                      : licenseStatus?.fiscal_mode
+                      ? "text-success font-medium"
+                      : "text-destructive font-medium"
+                  }>
+                    {licenseStatus?.demo ? "DEMO" : licenseStatus?.fiscal_mode ? "Активна" : "Неактивна / истекла"}
                   </span>
                 </div>
                 {licenseStatus?.expires_at && (
@@ -468,18 +785,136 @@ const SettingsPage = () => {
                   })}
                 </div>
               </div>
+
+              <div className="pt-1 border-t border-border">
+                <label className="text-xs text-muted-foreground mb-2 mt-4 flex items-center gap-1.5">
+                  <Keyboard className="h-3.5 w-3.5" /> Кратки тастери тастатуре (лично, важи само за тебе)
+                </label>
+                <div className="space-y-1.5">
+                  {(Object.keys(SHORTCUT_LABELS) as (keyof ShortcutBindings)[]).map((action) => {
+                    const current = shortcuts ?? DEFAULT_SHORTCUTS;
+                    const isCapturing = capturingAction === action;
+                    return (
+                      <div
+                        key={action}
+                        className="flex items-center justify-between gap-3 rounded-lg border border-border bg-secondary/30 px-3 py-2"
+                      >
+                        <span className="text-sm text-foreground">{SHORTCUT_LABELS[action]}</span>
+                        <button
+                          onClick={() => setCapturingAction(action)}
+                          className={`rounded-md px-3 py-1.5 text-xs font-mono font-semibold transition-colors touch-target ${
+                            isCapturing
+                              ? "bg-primary text-primary-foreground animate-pulse"
+                              : "bg-muted text-foreground hover:bg-primary/15 hover:text-primary"
+                          }`}
+                        >
+                          {isCapturing ? "Притисни тастер..." : formatShortcutCode(current[action])}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {isAdmin && serverSettings && (
+                <>
+                  <div className="pt-1 border-t border-border">
+                    <label className="text-xs text-muted-foreground mb-2 mt-4 flex items-center gap-1.5">
+                      <Smartphone className="h-3.5 w-3.5" /> Touch-screen мод (важи за продавницу и ресторан)
+                    </label>
+                    <div className="grid grid-cols-1 gap-2">
+                      {([
+                        { value: true, label: "Укључено (велики циљеви за додир)" },
+                        { value: false, label: "Искључено (оријентисано на тастатуру/миша)" },
+                      ]).map(({ value, label }) => (
+                        <button
+                          key={String(value)}
+                          onClick={() => touchScreenModeMutation.mutate(value)}
+                          disabled={touchScreenModeMutation.isPending}
+                          className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target disabled:opacity-50 ${
+                            serverSettings.touch_screen_mode === value
+                              ? "border-primary bg-primary/10 text-primary"
+                              : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
+                          }`}
+                        >
+                          {label}
+                          {serverSettings.touch_screen_mode === value && (
+                            <span className="ml-auto text-xs text-primary font-normal">Активно</span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-xs text-muted-foreground mb-2 flex items-center gap-1.5">
+                      <Tags className="h-3.5 w-3.5" /> Користи категорије
+                    </label>
+                    <div className="grid grid-cols-1 gap-2">
+                      {([
+                        { value: true, label: "Укључено (картице категорија и филтери)" },
+                        { value: false, label: "Искључено (једна равна листа артикала)" },
+                      ]).map(({ value, label }) => (
+                        <button
+                          key={String(value)}
+                          onClick={() => useCategoriesMutation.mutate(value)}
+                          disabled={useCategoriesMutation.isPending}
+                          className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target disabled:opacity-50 ${
+                            serverSettings.use_categories === value
+                              ? "border-primary bg-primary/10 text-primary"
+                              : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
+                          }`}
+                        >
+                          {label}
+                          {serverSettings.use_categories === value && (
+                            <span className="ml-auto text-xs text-primary font-normal">Активно</span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
           </motion.div>
 
-          {isAdmin && (features.multi_cashier || features.tables) && (
+          {isAdmin && (
             <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }}
               className="rounded-xl border border-border bg-card p-5 shadow-card">
               <div className="flex items-center gap-2 mb-5">
                 <ShieldCheck className="h-4 w-4 text-primary" />
                 <h3 className="font-semibold text-foreground">Дозволе</h3>
               </div>
+              <div>
+                <label className="text-xs text-muted-foreground mb-2 block">
+                  Откривање скривеног интерног извештаја продаје у Извештајима
+                </label>
+                <div className="grid grid-cols-1 gap-2">
+                  {([
+                    { value: "everyone" as const, label: "Дозвољено касирима" },
+                    { value: "admin" as const, label: "Само администратор" },
+                  ]).map(({ value, label }) => (
+                    <button
+                      key={value}
+                      onClick={() => reportsInternalRevealPermissionMutation.mutate(value)}
+                      disabled={reportsInternalRevealPermissionMutation.isPending}
+                      className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target disabled:opacity-50 ${
+                        (reportsInternalRevealPermission?.value ?? "everyone") === value
+                          ? "border-primary bg-primary/10 text-primary"
+                          : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
+                      }`}
+                    >
+                      {label}
+                      {(reportsInternalRevealPermission?.value ?? "everyone") === value && (
+                        <span className="ml-auto text-xs text-primary font-normal">Активно</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {features.multi_cashier && (
-                <div>
+                <div className="mt-5">
                   <label className="text-xs text-muted-foreground mb-2 block">
                     Ко може да мења начин плаћања (готовина/картица) након продаје
                   </label>

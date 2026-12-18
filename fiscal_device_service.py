@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from typing import Optional
 
@@ -46,12 +47,22 @@ class FiscalDeviceService:
     tax-category labels (e.g. 0.20 -> "A").
     """
 
-    def __init__(self, base_url: str, pin: Optional[str] = None, timeout: float = 5.0):
+    def __init__(self, base_url: str, pin: Optional[str] = None, pfr_number: Optional[str] = None, timeout: float = 5.0):
         self.client = FiscalDeviceClient(base_url, timeout=timeout)
         self.pin = pin
+        self.pfr_number = (pfr_number or "").strip() or None
         self._pin_verified = False
+        self._pfr_verified = False
         self._tax_labels: list[dict] = []  # [{"rate": 20.0, "label": "A"}, ...]
         self._tax_labels_fetched_at = 0.0
+        # This service is a single shared instance across all requests (see
+        # pos_api.py's get_services) - a store with two cashiers on two PCs
+        # both talk to the one physical device through it. Without this, two
+        # near-simultaneous checkouts would fire concurrent HTTP requests at
+        # that one device with no serialization on either side, and could
+        # also race on the PIN/tax-label state above (one thread acting on
+        # state another thread just invalidated).
+        self._lock = threading.Lock()
 
     def ensure_pin_verified(self) -> None:
         """Verifies the configured PIN with the device if not already done
@@ -62,7 +73,7 @@ class FiscalDeviceService:
             return
         if not self.pin:
             raise FiscalDeviceError(
-                "FISCAL_DEVICE_PIN nije podešen (environment varijabla)."
+                "PIN fiskalnog uređaja nije podešen (Podešavanja > Podaci o fiskalnoj kasi)."
             )
         code = self.client.verify_pin(self.pin)
         if code != "0100":
@@ -70,6 +81,30 @@ class FiscalDeviceService:
                 f"Verifikacija PIN-a nije uspela: {describe_status_code(code)}", code=code
             )
         self._pin_verified = True
+
+    def ensure_pfr_matches(self) -> None:
+        """Refuses to fiscalize if the admin-configured Broj PFR doesn't
+        match the connected device's own identity, read from GET /status's
+        lastInvoiceNumber ("requestedBy-signedBy-counter" - see
+        httpkreator/ vendor docs). Anti-counterfeiting: licensing is keyed
+        off this same PFR value (see LicenseService), so a PFR that doesn't
+        actually belong to the connected device must not be allowed to
+        fiscalize under it. Checked once per process lifetime, and skipped
+        entirely if no PFR is configured or the device has never issued an
+        invoice yet (nothing to compare against)."""
+        if self._pfr_verified or not self.pfr_number:
+            return
+        status = self.client.get_status()
+        last = status.get("lastInvoiceNumber") or ""
+        parts = last.split("-")
+        if len(parts) >= 2:
+            device_identity = f"{parts[0]}-{parts[1]}"
+            if device_identity.upper() != self.pfr_number.upper():
+                raise FiscalDeviceError(
+                    f"Podešeni Broj PFR ({self.pfr_number}) ne odgovara povezanom uređaju "
+                    f"({device_identity}). Fiskalizacija je obustavljena."
+                )
+        self._pfr_verified = True
 
     def _refresh_tax_labels(self) -> None:
         status = self.client.get_status()
@@ -142,40 +177,64 @@ class FiscalDeviceService:
         referent_document_dt: Optional[str] = None,
     ) -> dict:
         """Creates and prints a real fiscal invoice. Raises FiscalDeviceError
-        on any failure - the caller decides whether/how to fall back."""
-        self.ensure_pin_verified()
+        on any failure - the caller decides whether/how to fall back.
 
-        items = sale_data["items"]
-        total_amount = sum(i.get("total", i["price"] * i["quantity"]) for i in items)
+        Holds the service-wide lock for its whole body: two cashiers
+        fiscalizing at the same moment must never reach the device with two
+        concurrent requests - the second one simply waits its turn."""
+        with self._lock:
+            self.ensure_pin_verified()
+            self.ensure_pfr_matches()
 
-        payload: dict = {
-            "invoiceType": int(invoice_type),
-            "transactionType": int(transaction_type),
-            "payment": self._build_payment(sale_data.get("payment_info") or {}, total_amount),
-            "items": self._build_items(items),
-        }
+            items = sale_data["items"]
+            total_amount = sum(i.get("total", i["price"] * i["quantity"]) for i in items)
 
-        customer = sale_data.get("customer_info") or {}
-        resolved_buyer_id = buyer_id or customer.get("pib") or customer.get("jmbg")
-        if resolved_buyer_id:
-            payload["buyerId"] = str(resolved_buyer_id)
-        if buyer_cost_center_id:
-            payload["buyerCostCenterId"] = buyer_cost_center_id
-        if referent_document_number:
-            payload["referentDocumentNumber"] = referent_document_number
-        if referent_document_dt:
-            payload["referentDocumentDT"] = referent_document_dt
+            payload: dict = {
+                "invoiceType": int(invoice_type),
+                "transactionType": int(transaction_type),
+                "payment": self._build_payment(sale_data.get("payment_info") or {}, total_amount),
+                "items": self._build_items(items),
+            }
 
-        try:
-            return self.client.create_invoice(payload)
-        except FiscalDeviceError as exc:
-            if exc.code == "1500":
-                # PIN needs re-entry (card removed, device restarted, etc).
-                # Retry verification once before giving up on this invoice.
-                self._pin_verified = False
-                self.ensure_pin_verified()
+            customer = sale_data.get("customer_info") or {}
+            resolved_buyer_id = buyer_id or customer.get("pib") or customer.get("jmbg")
+            if resolved_buyer_id:
+                payload["buyerId"] = str(resolved_buyer_id)
+            if buyer_cost_center_id:
+                payload["buyerCostCenterId"] = buyer_cost_center_id
+            if referent_document_number:
+                payload["referentDocumentNumber"] = referent_document_number
+            if referent_document_dt:
+                payload["referentDocumentDT"] = referent_document_dt
+
+            try:
                 return self.client.create_invoice(payload)
-            raise
+            except FiscalDeviceError as exc:
+                if exc.code == "1500":
+                    # PIN needs re-entry (card removed, device restarted, etc).
+                    # Retry verification once before giving up on this invoice.
+                    self._pin_verified = False
+                    self.ensure_pin_verified()
+                    return self.client.create_invoice(payload)
+                raise
+
+    def print_free_text(self, text: str) -> tuple[bool, str]:
+        """Prints arbitrary ticket text - a kitchen/bar order ticket routed
+        through the fiscal device instead of a dedicated thermal printer,
+        for stores with only one printer (see store_printer_mode) - on the
+        device's own receipt roll via POST /api/datecs/post_free_text. Not
+        a fiscal act, so only the PIN (not the PFR match) is verified.
+
+        Also serialized via the same lock as create_invoice - this and a
+        fiscal sale share the one physical device and must not overlap."""
+        try:
+            with self._lock:
+                self.ensure_pin_verified()
+                lines = text.replace("\r\n", "\n").split("\n")
+                self.client.post_free_text("".join(f"{line}\r\n" for line in lines))
+                return True, "Odštampano na fiskalnom uređaju"
+        except FiscalDeviceError as exc:
+            return False, str(exc)
 
     def print_sale_receipt(self, sale_data: dict, fiscal_mode: bool) -> dict:
         """Convenience wrapper for an ordinary (non-refund) sale.
@@ -226,15 +285,21 @@ class FiscalDeviceService:
         )
 
 
-def create_fiscal_device_service(config: dict) -> Optional[FiscalDeviceService]:
-    """Builds a FiscalDeviceService from FISCAL_DEVICE_CONFIG (config.py), or
-    returns None when disabled - callers then use the text-only simulation.
-    The PIN is read from the FISCAL_DEVICE_PIN environment variable, never
-    from config.py, since it's a secret tied to the device's smart card."""
+def create_fiscal_device_service(
+    config: dict, pin: Optional[str] = None, pfr_number: Optional[str] = None
+) -> Optional[FiscalDeviceService]:
+    """Builds a FiscalDeviceService from FISCAL_DEVICE_CONFIG (config.py)
+    merged with the admin-entered values from the settings table - Broj
+    PFR, PIN fiskalnog uređaja and IP adresa uređaja (Podešavanja > Podaci
+    o fiskalnoj kasi) - or returns None when no device IP is configured,
+    in which case callers use the text-only simulation. `pin`/`pfr_number`
+    come from pos_api.py's get_services; the FISCAL_DEVICE_PIN environment
+    variable is kept as a fallback for the PIN when no setting is saved."""
     if not config.get("enabled"):
         return None
     return FiscalDeviceService(
         base_url=config["base_url"],
-        pin=os.environ.get("FISCAL_DEVICE_PIN"),
+        pin=pin or os.environ.get("FISCAL_DEVICE_PIN"),
+        pfr_number=pfr_number,
         timeout=config.get("request_timeout", 5),
     )

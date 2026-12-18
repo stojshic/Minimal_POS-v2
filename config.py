@@ -4,12 +4,14 @@ Store this info or load from settings file
 """
 
 STORE_CONFIG = {
-    "store_type": "restaurant",  # "shop" for retail POS, "restaurant" for table-based service
+    "store_type": "shop",  # "shop" for retail POS, "restaurant" for table-based service
     "name": "Moja Prodavnica",  # Your store name
     "address": "Dejana Brankova 26, Bela Crkva",  # Store address
     "pib": "123123123",  # Your PIB
     "pfr_number": "PFR-001",  # Fiscal device number
     "cashier": "Kasir 1",
+    "touch_screen_mode": False,  # UI tuned for tapping (shop+restaurant); off = keyboard/mouse-oriented
+    "use_categories": False,  # show category tabs/filters; off = one flat item list
 }
 
 # Serbian VAT rates
@@ -92,8 +94,11 @@ LICENSE_CONFIG = {
 # docs, and fiscal_device.py / fiscal_device_service.py for the integration).
 # When disabled or unreachable, receipt_printer.FiscalReceipt's text-only
 # simulation is used instead - the sale itself is never blocked either way.
-# The device's smart-card PIN is NOT stored here: set it via the
-# FISCAL_DEVICE_PIN environment variable instead.
+# Broj PFR, PIN fiskalnog uređaja and IP adresa uređaja are normally set by
+# the admin in Podešavanja > Podaci o fiskalnoj kasi (stored in the settings
+# table, see pos_api.py's get_services) - the values below are just the
+# dev-machine defaults used until the admin fills in those fields. The
+# device's own port is always 8086 (the admin only enters its IP).
 FISCAL_DEVICE_CONFIG = {
     "enabled": False,
     "base_url": "http://192.168.0.237:8086",  # device's own LAN IP:port - see its screen, mode 5-LPFR
@@ -103,7 +108,12 @@ FISCAL_DEVICE_CONFIG = {
 # Thermal printer configuration (used by api_server.py / waiter app, and by
 # pos_api.py's table-order kitchen/bill printing). "width" is the characters
 # per line the physical printer fits: 32 for 58mm/"56mm" printers, 48 for 80mm
-# printers (42 if using a narrower/"Font B" print mode).
+# printers (42 if using a narrower/"Font B" print mode). The admin chooses
+# how orders get printed in Podešavanja (store_printer_mode: "dual" - these
+# two printers, "single" - one shared printer using the "kitchen" entry
+# below, or "fiscal" - no thermal printer at all, routed as free text to the
+# fiscal device instead) and can override "ip" per printer there too; the
+# values below are just the dev-machine defaults.
 PRINTER_CONFIG = {
     "kitchen": {
         "enabled": False,

@@ -1,0 +1,22 @@
+# One Light
+# Atom's iconic light theme
+
+[colors]
+background = "0 0% 98%"
+foreground = "228 8% 24%"
+primary = "221 87% 60%"
+primary_foreground = "0 0% 98%"
+card = "240 3% 94%"
+border = "240 2% 90%"
+accent = "301 63% 40%"
+success = "119 34% 47%"
+destructive = "5 74% 59%"
+
+[fonts]
+display = "Space Grotesk"
+mono = "Fira Code"
+
+[ui]
+radius = "0.5rem"
+touch_target = "56px"
+mode = "light"

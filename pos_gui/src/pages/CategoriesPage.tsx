@@ -185,7 +185,7 @@ const CategoriesPage = () => {
   });
 
   const { data: settings } = useQuery({
-    queryKey: ["store-settings"],
+    queryKey: ["settings"],
     queryFn: () => settingsApi.get(),
     staleTime: 5 * 60_000,
   });

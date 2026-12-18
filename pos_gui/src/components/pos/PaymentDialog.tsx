@@ -6,6 +6,7 @@ import { Payment } from "@/api/sales";
 import { settingsApi, DEFAULT_POS_PREFERENCES } from "@/api/settings";
 import { CustomerPickerDialog } from "@/components/pos/CustomerPickerDialog";
 import { customerDisplayName, customerTaxId, isBudgetUser, isLoyaltyBuyer, SelectedBuyer } from "@/lib/customer";
+import { useShortcuts } from "@/hooks/useShortcuts";
 
 interface PaymentDialogProps {
   open: boolean;
@@ -15,6 +16,16 @@ interface PaymentDialogProps {
 }
 
 type Method = "cash" | "card" | "combo" | "wire_transfer";
+
+// Keeps only digits and a single decimal point, so paste/IME input can
+// never sneak in "e", "+", "-" or extra dots that type="number" alone
+// still lets through on some touch keyboards.
+function sanitizeAmountInput(raw: string): string {
+  const cleaned = raw.replace(/[^0-9.]/g, "");
+  const firstDot = cleaned.indexOf(".");
+  if (firstDot === -1) return cleaned;
+  return cleaned.slice(0, firstDot + 1) + cleaned.slice(firstDot + 1).replace(/\./g, "");
+}
 
 export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialogProps) {
   const [method, setMethod] = useState<Method>("cash");
@@ -41,15 +52,60 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
   const cardValue = parseFloat(cardAmount) || 0;
   const change = method === "cash" ? Math.max(0, (cashEmpty ? total : cashValue) - total) : 0;
   const comboValid = method !== "combo" || cashValue + cardValue >= total;
+  const confirmDisabled =
+    loading || (!isLoyalty && method === "cash" && !cashEmpty && cashValue < total) || (!isLoyalty && method === "combo" && !comboValid);
+
+  const { matches } = useShortcuts();
+
+  function handleAmountKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (confirmDisabled) return;
+    if (e.key !== "Enter" && !matches(e, "confirm_payment")) return;
+    e.preventDefault();
+    handleConfirm();
+  }
   const { data: posPrefs } = useQuery({
     queryKey: ["pos-preferences"],
     queryFn: () => settingsApi.getPosPreferences(),
   });
   const quickAmounts = posPrefs?.quick_amounts ?? DEFAULT_POS_PREFERENCES.quick_amounts;
+  const { data: storeSettings } = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => settingsApi.get(),
+    staleTime: 5 * 60_000,
+  });
+  const keyboardMode = storeSettings?.touch_screen_mode === false;
 
   useEffect(() => {
     if (method === "wire_transfer" && !canWireTransfer) setMethod("cash");
   }, [canWireTransfer, method]);
+
+  // Buyer/payment-type shortcuts - keyboard-mode only, so an unrelated
+  // F-key press (e.g. from an attached barcode scanner) can't surprise a
+  // touch-mode cashier. Enter/confirm-payment above stays unconditional -
+  // that's a universal, harmless form affordance in either mode.
+  useEffect(() => {
+    if (!open || !keyboardMode) return;
+    function handler(e: KeyboardEvent) {
+      if (matches(e, "select_buyer")) {
+        e.preventDefault();
+        setPickerOpen(true);
+      } else if (!isLoyalty && matches(e, "payment_cash")) {
+        e.preventDefault();
+        setMethod("cash");
+      } else if (!isLoyalty && matches(e, "payment_card")) {
+        e.preventDefault();
+        setMethod("card");
+      } else if (!isLoyalty && matches(e, "payment_combo")) {
+        e.preventDefault();
+        setMethod("combo");
+      } else if (!isLoyalty && canWireTransfer && matches(e, "payment_wire_transfer")) {
+        e.preventDefault();
+        setMethod("wire_transfer");
+      }
+    }
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [open, keyboardMode, matches, isLoyalty, canWireTransfer]);
 
   async function handleConfirm() {
     let payment: Payment;
@@ -229,18 +285,21 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
                         {method === "combo" ? "Готовина (РСД)" : "Примљено (РСД)"}
                       </label>
                       <input
-                        type="number"
+                        type="text"
+                        inputMode="decimal"
                         value={cashAmount}
                         onChange={(e) => {
-                          setCashAmount(e.target.value);
+                          const value = sanitizeAmountInput(e.target.value);
+                          setCashAmount(value);
                           if (method === "combo") {
-                            const cash = parseFloat(e.target.value) || 0;
+                            const cash = parseFloat(value) || 0;
                             const card = Math.max(0, total - cash);
                             setCardAmount(card > 0 ? card.toFixed(2) : "");
                           }
                         }}
                         placeholder={total}
                         autoFocus
+                        onKeyDown={handleAmountKeyDown}
                         className="w-full touch-target rounded-lg border border-border bg-secondary px-4 py-3 font-mono text-xl text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary transition-all"
                       />
                       {method === "cash" && quickAmounts.length > 0 && (() => {
@@ -279,12 +338,14 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
                         {method === "combo" ? "Картица (РСД)" : "Износ на картици"}
                       </label>
                       <input
-                        type="number"
+                        type="text"
+                        inputMode="decimal"
                         value={method === "card" ? total.toString() : cardAmount}
-                        onChange={(e) => setCardAmount(e.target.value)}
+                        onChange={(e) => setCardAmount(sanitizeAmountInput(e.target.value))}
                         disabled={method === "card"}
                         readOnly={method === "combo"}
                         placeholder="0"
+                        onKeyDown={handleAmountKeyDown}
                         className="w-full touch-target rounded-lg border border-border bg-secondary px-4 py-3 font-mono text-xl text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary disabled:opacity-60 read-only:opacity-80 read-only:cursor-default transition-all"
                       />
                     </div>
@@ -304,7 +365,7 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
                 <div className="px-6 pb-6">
                   <button
                     onClick={handleConfirm}
-                    disabled={loading || (!isLoyalty && method === "cash" && !cashEmpty && cashValue < total) || (!isLoyalty && method === "combo" && !comboValid)}
+                    disabled={confirmDisabled}
                     className="w-full touch-target rounded-lg gradient-primary py-4 text-base font-bold text-primary-foreground transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-30 disabled:cursor-not-allowed glow-primary"
                   >
                     {loading

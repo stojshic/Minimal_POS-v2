@@ -1,17 +1,45 @@
 import api from "./api";
 
+export type PrinterMode = "dual" | "single" | "fiscal";
+
 export interface StoreSettings {
   store_type: "shop" | "restaurant";
   name: string;
   address: string;
   pib: string;
   pfr_number: string;
-  cashier: string;
+  /** Whether a fiscal device PIN has been saved - the PIN itself is never returned. */
+  pin_configured: boolean;
+  fiscal_device_ip: string;
+  /** Characters per line for the fiscal device's free-text printing: 40
+   * (58mm roll) or 48 (80mm roll, FP-700MX). */
+  fiscal_printer_width: 40 | 48;
+  printer_mode: PrinterMode;
+  printer_kitchen_ip: string;
+  printer_bar_ip: string;
+  /** UI tuned for tapping (big targets, no keyboard shortcuts) vs. a
+   * keyboard/mouse-oriented layout. Applies to both shop and restaurant mode. */
+  touch_screen_mode: boolean;
+  /** Whether category tabs/filters are shown at all, or everything is one flat list. */
+  use_categories: boolean;
 }
 
 export const settingsApi = {
   get: (): Promise<StoreSettings> => api.get("/settings").then((r) => r.data),
-  update: (data: Partial<{ name: string; address: string; pib: string; pfr_number: string; cashier: string }>) =>
+  update: (data: Partial<{
+    name: string;
+    address: string;
+    pib: string;
+    pfr_number: string;
+    pin: string;
+    fiscal_device_ip: string;
+    fiscal_printer_width: 40 | 48;
+    printer_mode: PrinterMode;
+    printer_kitchen_ip: string;
+    printer_bar_ip: string;
+    touch_screen_mode: boolean;
+    use_categories: boolean;
+  }>) =>
     api.put("/settings", data).then((r) => r.data),
   getTheme: (): Promise<{ theme_id: string }> =>
     api.get("/settings/theme").then((r) => r.data),
@@ -28,10 +56,25 @@ export const settingsApi = {
   setReopenedOrderEditPermission: (value: "allowed" | "disallowed") =>
     api.put("/settings/reopened-order-edit-permission", { value }).then((r) => r.data),
 
+  getReportsInternalRevealPermission: (): Promise<{ value: "everyone" | "admin" }> =>
+    api.get("/settings/reports-internal-reveal-permission").then((r) => r.data),
+  setReportsInternalRevealPermission: (value: "everyone" | "admin") =>
+    api.put("/settings/reports-internal-reveal-permission", { value }).then((r) => r.data),
+
+  getForceDemoMode: (): Promise<{ value: boolean }> =>
+    api.get("/settings/force-demo-mode").then((r) => r.data),
+  setForceDemoMode: (value: boolean) =>
+    api.put("/settings/force-demo-mode", { value }).then((r) => r.data),
+
   getPosPreferences: (): Promise<PosPreferences> =>
     api.get("/settings/pos-preferences").then((r) => r.data),
   setPosPreferences: (data: PosPreferences) =>
     api.put("/settings/pos-preferences", data).then((r) => r.data),
+
+  getShortcuts: (): Promise<ShortcutBindings> =>
+    api.get("/settings/shortcuts").then((r) => r.data),
+  setShortcuts: (data: ShortcutBindings) =>
+    api.put("/settings/shortcuts", data).then((r) => r.data),
 };
 
 export interface PosPreferences {
@@ -44,4 +87,32 @@ export const DEFAULT_POS_PREFERENCES: PosPreferences = {
   receipt_close_ms: 3000,
   top_sellers_limit: 30,
   quick_amounts: [500, 1000, 2000, 5000],
+};
+
+/** Keyboard-shortcut actions available on the keyboard-oriented shop Kasa
+ * screen. Values are `KeyboardEvent.code` strings (e.g. "NumpadAdd",
+ * "Slash", "F9"), not `.key` - layout-independent, and distinguishes the
+ * numpad + from other keys that also produce "+". */
+export interface ShortcutBindings {
+  checkout: string;
+  confirm_payment: string;
+  toggle_cart_slot: string;
+  clear_cart: string;
+  select_buyer: string;
+  payment_cash: string;
+  payment_card: string;
+  payment_combo: string;
+  payment_wire_transfer: string;
+}
+
+export const DEFAULT_SHORTCUTS: ShortcutBindings = {
+  checkout: "NumpadAdd",
+  confirm_payment: "NumpadAdd",
+  toggle_cart_slot: "Slash",
+  clear_cart: "F4",
+  select_buyer: "F9",
+  payment_cash: "F5",
+  payment_card: "F6",
+  payment_combo: "F7",
+  payment_wire_transfer: "F8",
 };

@@ -1,9 +1,12 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
-import { Plus, Edit2, Trash2, X, Check, Truck, Search } from "lucide-react";
+import { Plus, Edit2, Trash2, X, Check, Truck, Search, Printer } from "lucide-react";
 import { suppliersApi, Supplier } from "@/api/suppliers";
 import { useToast } from "@/hooks/use-toast";
+import { DatePicker } from "@/components/ui/date-picker";
+import { openPdfBlob } from "@/lib/openPdfBlob";
+import { fmtDate } from "@/lib/format";
 
 interface SupplierForm {
   name: string;
@@ -170,10 +173,252 @@ function SupplierDialog({
   );
 }
 
+function fmtMoney(n: number) {
+  return (n || 0).toLocaleString("sr-RS", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+type QuickRange = "year" | "month" | "week" | "custom";
+
+function quickRangeBounds(range: QuickRange, customStart: string, customEnd: string): { start?: string; end?: string } {
+  const now = new Date();
+  const iso = (d: Date) => d.toISOString().slice(0, 10);
+  if (range === "year") return { start: `${now.getFullYear()}-01-01`, end: `${now.getFullYear()}-12-31` };
+  if (range === "month") {
+    return { start: iso(new Date(now.getFullYear(), now.getMonth(), 1)), end: iso(new Date(now.getFullYear(), now.getMonth() + 1, 0)) };
+  }
+  if (range === "week") {
+    const mondayOffset = (now.getDay() + 6) % 7; // Mon=0 .. Sun=6
+    const monday = new Date(now);
+    monday.setDate(now.getDate() - mondayOffset);
+    const sunday = new Date(monday);
+    sunday.setDate(monday.getDate() + 6);
+    return { start: iso(monday), end: iso(sunday) };
+  }
+  return { start: customStart || undefined, end: customEnd || undefined };
+}
+
+const QUICK_RANGE_OPTIONS: { value: QuickRange; label: string }[] = [
+  { value: "year", label: "Ова година" },
+  { value: "month", label: "Овај месец" },
+  { value: "week", label: "Ова недеља" },
+  { value: "custom", label: "Прилагођено" },
+];
+
+function entryOpis(e: { kind: string; items?: { item: string; quantity: number }[]; notes?: string }): string {
+  if (e.kind === "invoice" || e.kind === "sale") return (e.items || []).map((it) => `${it.item} x${it.quantity}`).join(", ") || "-";
+  if (e.kind === "settled") return "Ручно означено плаћено";
+  return e.notes || "Уплата";
+}
+
+function SupplierCardDialog({ supplier, onClose }: { supplier: Supplier | null; onClose: () => void }) {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [quickRange, setQuickRange] = useState<QuickRange>("year");
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
+  const [paymentAmount, setPaymentAmount] = useState("");
+  const [paymentDate, setPaymentDate] = useState(new Date().toISOString().slice(0, 10));
+  const [paymentNotes, setPaymentNotes] = useState("");
+
+  const range = quickRangeBounds(quickRange, customStart, customEnd);
+
+  const { data, isLoading } = useQuery({
+    queryKey: ["supplier-card", supplier?.id, range.start, range.end],
+    queryFn: () => suppliersApi.getCard(supplier!.id, range),
+    enabled: supplier !== null,
+  });
+
+  const addPaymentMutation = useMutation({
+    mutationFn: () =>
+      suppliersApi.addPayment(supplier!.id, {
+        amount: parseFloat(paymentAmount) || 0,
+        payment_date: paymentDate,
+        notes: paymentNotes || undefined,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["supplier-card", supplier?.id] });
+      setPaymentAmount("");
+      setPaymentNotes("");
+      toast({ description: "Уплата сачувана" });
+    },
+    onError: (e: any) => toast({ variant: "destructive", description: e?.response?.data?.detail || "Грешка при чувању уплате" }),
+  });
+
+  function handleAddPayment(e: React.FormEvent) {
+    e.preventDefault();
+    if (!(parseFloat(paymentAmount) > 0)) return;
+    addPaymentMutation.mutate();
+  }
+
+  async function handlePrint() {
+    if (!supplier) return;
+    try {
+      await openPdfBlob(() => suppliersApi.getCardPdfBlob(supplier.id, range));
+    } catch {
+      toast({ variant: "destructive", description: "Грешка при отварању PDF-а" });
+    }
+  }
+
+  if (!supplier) return null;
+
+  return (
+    <AnimatePresence>
+      <motion.div
+        initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+        className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4"
+        onClick={onClose}
+      >
+        <motion.div
+          initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }}
+          transition={{ type: "spring", bounce: 0.2 }}
+          onClick={(e) => e.stopPropagation()}
+          className="w-full max-w-3xl rounded-2xl border border-border bg-card shadow-card overflow-hidden max-h-[90vh] flex flex-col"
+        >
+          <div className="flex items-center justify-between border-b border-border px-6 py-4 shrink-0">
+            <h2 className="text-lg font-bold text-foreground font-display">Картица добављача - {supplier.name}</h2>
+            <div className="flex items-center gap-2">
+              <button onClick={handlePrint} className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
+                <Printer className="h-5 w-5" />
+              </button>
+              <button onClick={onClose} className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="p-6 space-y-4 overflow-auto flex-1">
+            <div className="grid grid-cols-3 gap-3">
+              <div className="rounded-lg border border-border p-3">
+                <p className="text-xs text-muted-foreground">Дугује</p>
+                <p className="text-lg font-bold text-foreground">{fmtMoney(data?.total_duguje ?? 0)}</p>
+              </div>
+              <div className="rounded-lg border border-border p-3">
+                <p className="text-xs text-muted-foreground">Потражује</p>
+                <p className="text-lg font-bold text-foreground">{fmtMoney(data?.total_potrazuje ?? 0)}</p>
+              </div>
+              <div className="rounded-lg border border-border p-3">
+                <p className="text-xs text-muted-foreground">Салдо</p>
+                <p className={`text-lg font-bold ${(data?.closing_balance ?? 0) > 0 ? "text-destructive" : "text-success"}`}>
+                  {fmtMoney(data?.closing_balance ?? 0)}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {QUICK_RANGE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  onClick={() => setQuickRange(opt.value)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                    quickRange === opt.value ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+              {quickRange === "custom" && (
+                <div className="flex items-center gap-2">
+                  <DatePicker value={customStart} onChange={setCustomStart} />
+                  <span className="text-muted-foreground text-xs">-</span>
+                  <DatePicker value={customEnd} onChange={setCustomEnd} />
+                </div>
+              )}
+            </div>
+
+            <form onSubmit={handleAddPayment} className="flex flex-wrap items-end gap-2 rounded-lg bg-secondary/40 p-3">
+              <div>
+                <label className="text-xs text-muted-foreground mb-1 block">Износ</label>
+                <input
+                  type="number" step="0.01" min="0" value={paymentAmount}
+                  onChange={(e) => setPaymentAmount(e.target.value)}
+                  className="w-32 rounded-lg border border-border bg-secondary px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-muted-foreground mb-1 block">Датум</label>
+                <DatePicker value={paymentDate} onChange={setPaymentDate} />
+              </div>
+              <div className="flex-1 min-w-[140px]">
+                <label className="text-xs text-muted-foreground mb-1 block">Напомена</label>
+                <input
+                  value={paymentNotes} onChange={(e) => setPaymentNotes(e.target.value)}
+                  className="w-full rounded-lg border border-border bg-secondary px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary"
+                />
+              </div>
+              <button
+                type="submit" disabled={addPaymentMutation.isPending}
+                className="rounded-lg gradient-primary px-4 py-2 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all disabled:opacity-50"
+              >
+                Унеси уплату
+              </button>
+            </form>
+
+            <div className="overflow-auto rounded-lg border border-border">
+              <table className="w-full text-sm">
+                <thead className="bg-secondary/50">
+                  <tr>
+                    <th className="text-left px-3 py-2 text-xs font-medium text-muted-foreground">Датум</th>
+                    <th className="text-left px-3 py-2 text-xs font-medium text-muted-foreground">Бр.</th>
+                    <th className="text-left px-3 py-2 text-xs font-medium text-muted-foreground">Опис</th>
+                    <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Дугује</th>
+                    <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Потражује</th>
+                    <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Салдо</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {isLoading && (
+                    <tr><td colSpan={6} className="text-center py-6 text-muted-foreground text-sm">Учитавање...</td></tr>
+                  )}
+                  {!isLoading && (
+                    <tr className="border-t border-border bg-secondary/20">
+                      <td className="px-3 py-2 text-xs text-muted-foreground">{range.start ? fmtDate(range.start) : "-"}</td>
+                      <td className="px-3 py-2 text-xs text-muted-foreground">-</td>
+                      <td className="px-3 py-2 text-xs font-medium text-foreground">Почетно стање</td>
+                      <td className="px-3 py-2 text-right text-xs">-</td>
+                      <td className="px-3 py-2 text-right text-xs">-</td>
+                      <td className="px-3 py-2 text-right text-xs font-medium">{fmtMoney(data?.opening_balance ?? 0)}</td>
+                    </tr>
+                  )}
+                  {!isLoading && (data?.rows.length ?? 0) === 0 && (
+                    <tr>
+                      <td colSpan={6} className="text-center py-6 text-muted-foreground text-sm">Нема промета у овом периоду</td>
+                    </tr>
+                  )}
+                  {!isLoading && data?.rows.map((e, idx) => (
+                    <tr key={idx} className="border-t border-border">
+                      <td className="px-3 py-2 text-xs text-muted-foreground">{fmtDate(e.date)}</td>
+                      <td className="px-3 py-2 text-xs text-muted-foreground font-mono">{e.ref}</td>
+                      <td className="px-3 py-2 text-xs text-foreground">{entryOpis(e)}</td>
+                      <td className="px-3 py-2 text-right text-xs">{e.duguje ? fmtMoney(e.duguje) : "-"}</td>
+                      <td className="px-3 py-2 text-right text-xs">{e.potrazuje ? fmtMoney(e.potrazuje) : "-"}</td>
+                      <td className="px-3 py-2 text-right text-xs font-medium">{fmtMoney(e.saldo)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+                {!isLoading && data && (
+                  <tfoot>
+                    <tr className="border-t-2 border-border bg-secondary/30 font-bold">
+                      <td className="px-3 py-2 text-xs" colSpan={3}>Укупно</td>
+                      <td className="px-3 py-2 text-right text-xs">{fmtMoney(data.total_duguje)}</td>
+                      <td className="px-3 py-2 text-right text-xs">{fmtMoney(data.total_potrazuje)}</td>
+                      <td className="px-3 py-2 text-right text-xs">{fmtMoney(data.closing_balance)}</td>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+          </div>
+        </motion.div>
+      </motion.div>
+    </AnimatePresence>
+  );
+}
+
 const SuppliersPage = () => {
   const { toast } = useToast();
   const qc = useQueryClient();
   const [editSupplier, setEditSupplier] = useState<Supplier | null | undefined>(undefined);
+  const [cardSupplier, setCardSupplier] = useState<Supplier | null>(null);
   const [search, setSearch] = useState("");
 
   const { data: suppliers = [], isLoading } = useQuery({
@@ -268,7 +513,8 @@ const SuppliersPage = () => {
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 transition={{ delay: idx * 0.02 }}
-                className="border-t border-border hover:bg-secondary/30 transition-colors"
+                onClick={() => setCardSupplier(s)}
+                className="border-t border-border hover:bg-secondary/30 transition-colors cursor-pointer"
               >
                 <td className="px-4 py-3 font-medium text-foreground">
                   <p>{s.name}</p>
@@ -279,11 +525,11 @@ const SuppliersPage = () => {
                 <td className="px-4 py-3 text-muted-foreground hidden md:table-cell truncate max-w-xs">{s.notes || "—"}</td>
                 <td className="px-4 py-3">
                   <div className="flex items-center justify-end gap-1">
-                    <button onClick={() => setEditSupplier(s)}
+                    <button onClick={(e) => { e.stopPropagation(); setEditSupplier(s); }}
                       className="rounded-md p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors">
                       <Edit2 className="h-4 w-4" />
                     </button>
-                    <button onClick={() => handleDelete(s)}
+                    <button onClick={(e) => { e.stopPropagation(); handleDelete(s); }}
                       className="rounded-md p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors">
                       <Trash2 className="h-4 w-4" />
                     </button>
@@ -302,6 +548,8 @@ const SuppliersPage = () => {
         onSave={handleSave}
         initial={editSupplier ?? null}
       />
+
+      <SupplierCardDialog key={cardSupplier?.id ?? "closed"} supplier={cardSupplier} onClose={() => setCardSupplier(null)} />
     </div>
   );
 };

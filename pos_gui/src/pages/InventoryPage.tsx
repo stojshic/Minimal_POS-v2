@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
 import { Plus, Search, Edit2, Trash2, X, Check, Package, SlidersHorizontal } from "lucide-react";
 import { inventoryApi, InventoryItem, Category } from "@/api/inventory";
+import { fmtDate } from "@/lib/format";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
 import { useFeatures } from "@/hooks/useFeatures";
@@ -294,6 +295,79 @@ function StockAdjustDialog({
   );
 }
 
+function ItemInvoicesDialog({
+  open, onClose, item,
+}: {
+  open: boolean;
+  onClose: () => void;
+  item: InventoryItem | null;
+}) {
+  const { data: rows, isLoading } = useQuery({
+    queryKey: ["item-invoices", item?.id],
+    queryFn: () => inventoryApi.getInvoicesForItem(item!.id),
+    enabled: open && item !== null,
+  });
+
+  if (!open || !item) return null;
+
+  return (
+    <AnimatePresence>
+      <motion.div
+        initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+        className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4"
+        onClick={onClose}
+      >
+        <motion.div
+          initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }}
+          transition={{ type: "spring", bounce: 0.2 }}
+          onClick={(e) => e.stopPropagation()}
+          className="w-full max-w-2xl rounded-2xl border border-border bg-card shadow-card overflow-hidden max-h-[90vh] flex flex-col"
+        >
+          <div className="flex items-center justify-between border-b border-border px-6 py-4 shrink-0">
+            <h2 className="text-lg font-bold text-foreground font-display">Пријемнице - {item.item}</h2>
+            <button onClick={onClose} className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+
+          <div className="overflow-auto flex-1 p-6">
+            <table className="w-full text-sm">
+              <thead className="bg-secondary/50 sticky top-0">
+                <tr>
+                  <th className="text-left px-3 py-2 text-xs font-medium text-muted-foreground">Датум</th>
+                  <th className="text-left px-3 py-2 text-xs font-medium text-muted-foreground">Пријемница</th>
+                  <th className="text-left px-3 py-2 text-xs font-medium text-muted-foreground">Добављач</th>
+                  <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Количина</th>
+                  <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Цена</th>
+                  <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Укупно</th>
+                </tr>
+              </thead>
+              <tbody>
+                {isLoading && (
+                  <tr><td colSpan={6} className="text-center py-8 text-muted-foreground text-sm">Учитавање...</td></tr>
+                )}
+                {!isLoading && (rows?.length ?? 0) === 0 && (
+                  <tr><td colSpan={6} className="text-center py-8 text-muted-foreground text-sm">Овај артикал се не налази ни на једној пријемници</td></tr>
+                )}
+                {!isLoading && rows?.map((r) => (
+                  <tr key={r.invoice_id} className="border-t border-border">
+                    <td className="px-3 py-2 text-xs text-muted-foreground">{fmtDate(r.date)}</td>
+                    <td className="px-3 py-2 text-xs text-foreground font-mono">{r.invoice_number}</td>
+                    <td className="px-3 py-2 text-xs text-foreground">{r.supplier || "—"}</td>
+                    <td className="px-3 py-2 text-right text-xs">{r.quantity}</td>
+                    <td className="px-3 py-2 text-right text-xs font-mono">{fmt(r.price)}</td>
+                    <td className="px-3 py-2 text-right text-xs font-mono font-medium">{fmt(r.total)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </motion.div>
+      </motion.div>
+    </AnimatePresence>
+  );
+}
+
 const InventoryPage = () => {
   const { toast } = useToast();
   const { isAdmin } = useAuth();
@@ -302,6 +376,7 @@ const InventoryPage = () => {
   const [search, setSearch] = useState("");
   const [editItem, setEditItem] = useState<InventoryItem | null | undefined>(undefined); // undefined = closed, null = new
   const [adjustItem, setAdjustItem] = useState<InventoryItem | null>(null);
+  const [invoicesItem, setInvoicesItem] = useState<InventoryItem | null>(null);
 
   const { data: categories = [] } = useQuery({
     queryKey: ["categories"],
@@ -408,7 +483,20 @@ const InventoryPage = () => {
                 transition={{ delay: idx * 0.02 }}
                 className="border-t border-border hover:bg-secondary/30 transition-colors"
               >
-                <td className="px-4 py-3 font-medium text-foreground">{item.item}</td>
+                <td className="px-4 py-3 font-medium text-foreground">
+                  {features.quantities ? (
+                    <button
+                      type="button"
+                      onClick={() => setInvoicesItem(item)}
+                      title="Прикажи пријемнице са овим артиклом"
+                      className="hover:text-primary hover:underline transition-colors text-left"
+                    >
+                      {item.item}
+                    </button>
+                  ) : (
+                    item.item
+                  )}
+                </td>
                 <td className="px-4 py-3 text-muted-foreground font-mono text-xs hidden sm:table-cell">{item.barcode || "—"}</td>
                 <td className="px-4 py-3 text-muted-foreground text-xs hidden md:table-cell">{item.category_name || "—"}</td>
                 <td className="px-4 py-3 text-right font-mono font-medium text-primary">{fmt(item.price)}</td>
@@ -459,6 +547,12 @@ const InventoryPage = () => {
         open={adjustItem !== null}
         onClose={() => setAdjustItem(null)}
         item={adjustItem}
+      />
+
+      <ItemInvoicesDialog
+        open={invoicesItem !== null}
+        onClose={() => setInvoicesItem(null)}
+        item={invoicesItem}
       />
     </div>
   );

@@ -345,8 +345,6 @@ class OrderTicketPrinter:
         ticket.append("-" * self.width)
         ticket.append(self._lr("UKUPNO:", f"{total:.2f}"))
         ticket.append("=" * self.width)
-        ticket.append("")
-        ticket.append("OVO NIJE FISKALNI RAČUN".center(self.width))
 
         return "\n".join(ticket)
 

@@ -1,0 +1,22 @@
+# Nord Light
+# Arctic, north-bluish clean and elegant theme - Snow Storm variant
+
+[colors]
+background = "218 27% 94%"
+foreground = "220 16% 22%"
+primary = "213 32% 52%"
+primary_foreground = "218 27% 94%"
+card = "218 27% 92%"
+border = "219 28% 88%"
+accent = "193 43% 67%"
+success = "92 28% 65%"
+destructive = "354 42% 56%"
+
+[fonts]
+display = "Inter"
+mono = "JetBrains Mono"
+
+[ui]
+radius = "0.5rem"
+touch_target = "56px"
+mode = "light"

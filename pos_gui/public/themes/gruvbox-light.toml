@@ -1,0 +1,22 @@
+# Gruvbox Light
+# Retro groove with warm earthy tones - light variant
+
+[colors]
+background = "48 87% 88%"
+foreground = "20 5% 22%"
+primary = "37 80% 39%"
+primary_foreground = "48 87% 88%"
+card = "43 59% 81%"
+border = "39 24% 66%"
+accent = "19 97% 35%"
+success = "57 79% 26%"
+destructive = "358 100% 31%"
+
+[fonts]
+display = "DM Sans"
+mono = "IBM Plex Mono"
+
+[ui]
+radius = "0.25rem"
+touch_target = "56px"
+mode = "light"

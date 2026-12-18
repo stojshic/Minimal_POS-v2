@@ -9,6 +9,9 @@ interface ProductGridProps {
   pinnedIds?: Set<number>;
   onTogglePin?: (productId: number) => void;
   pinPosition?: "top-left" | "top-right";
+  /** Keyboard-mode-only: index of the arrow-key-navigated tile (see Index.tsx),
+   * highlighted so Enter's target is visible without a mouse. */
+  selectedIndex?: number | null;
 }
 
 export function ProductGrid({
@@ -18,6 +21,7 @@ export function ProductGrid({
   pinnedIds,
   onTogglePin,
   pinPosition = "top-left",
+  selectedIndex = null,
 }: ProductGridProps) {
   if (products.length === 0) {
     return (
@@ -38,15 +42,18 @@ export function ProductGrid({
       className="grid gap-3"
       style={{ gridTemplateColumns: "repeat(auto-fill, minmax(140px, 1fr))" }}
     >
-      {products.map((product) => {
+      {products.map((product, index) => {
         const numId = Number(product.id);
         const isPinned = pinnedIds?.has(numId) ?? false;
+        const isSelected = selectedIndex === index;
         return (
           <motion.button
             key={product.id}
             whileTap={{ scale: 0.93 }}
             onClick={() => onAddToCart(product)}
-            className="group relative flex flex-col items-center rounded-xl border border-border bg-card p-4 shadow-card transition-all hover:border-primary/50 hover:glow-primary active:bg-secondary touch-target"
+            className={`group relative flex flex-col items-center rounded-xl border bg-card p-4 shadow-card transition-all hover:border-primary/50 hover:glow-primary active:bg-secondary touch-target ${
+              isSelected ? "border-primary ring-2 ring-primary glow-primary" : "border-border"
+            }`}
           >
             <span className="text-4xl mb-2 group-hover:scale-110 transition-transform">
               {product.icon}

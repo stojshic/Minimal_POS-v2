@@ -55,11 +55,13 @@ export interface CustomerPayment {
 /** One row of the Duguje/Potrazuje/Saldo ledger. "sale" = a wire-transfer
  * purchase (Duguje); "payment" = a logged Kartica kupca uplata (Potrazuje);
  * "settled" = a bill History's "mark paid" button settled directly, without
- * going through a logged payment (also Potrazuje, dated when that happened). */
+ * going through a logged payment (also Potrazuje, dated when that happened).
+ * "invoice"/"supplier_payment" only appear when this customer's PIB also
+ * matches a supplier - the backend merges that supplier's ledger in too. */
 export interface LedgerEntry {
   date: string;
   ref: string;
-  kind: "sale" | "payment" | "settled";
+  kind: "sale" | "payment" | "settled" | "invoice" | "supplier_payment";
   items?: CardSoldItem[];
   notes?: string;
   duguje: number;

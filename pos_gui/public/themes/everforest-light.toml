@@ -1,0 +1,22 @@
+# Everforest Light
+# Warm, cozy forest-inspired green theme - light variant
+
+[colors]
+background = "44 87% 94%"
+foreground = "202 11% 40%"
+primary = "68 99% 32%"
+primary_foreground = "44 87% 94%"
+card = "51 59% 93%"
+border = "47 23% 88%"
+accent = "25 91% 55%"
+success = "157 52% 43%"
+destructive = "1 92% 65%"
+
+[fonts]
+display = "DM Sans"
+mono = "JetBrains Mono"
+
+[ui]
+radius = "0.5rem"
+touch_target = "56px"
+mode = "light"

@@ -1,6 +1,6 @@
 import { motion, AnimatePresence } from "framer-motion";
-import { Minus, Plus, Trash2, ShoppingCart } from "lucide-react";
-import { CartItem } from "@/hooks/useCart";
+import { Minus, Plus, Trash2, ShoppingCart, Crown } from "lucide-react";
+import { CartItem, CartSlot } from "@/contexts/CartContext";
 
 interface CartPanelProps {
   items: CartItem[];
@@ -10,7 +10,21 @@ interface CartPanelProps {
   onRemoveItem: (productId: string) => void;
   onClearCart: () => void;
   onCheckout: () => void;
+  /** Two independent baskets so a cashier can hold a second customer's
+   * items while the first is still deciding - not just touch/keyboard
+   * mode specific, so always shown. */
+  activeSlot: CartSlot;
+  onSelectSlot: (slot: CartSlot) => void;
+  /** Hidden (Ctrl+F12) action: sell without a fiscal receipt - same
+   * reveal TableOrderPage uses for its table-settle equivalent. */
+  showInternalSale?: boolean;
+  onInternalSale?: () => void;
 }
+
+const SLOT_STYLES: Record<CartSlot, { border: string; badge: string; label: string }> = {
+  A: { border: "border-t-accent", badge: "bg-accent/15 text-accent", label: "Корпа А" },
+  B: { border: "border-t-destructive", badge: "bg-destructive/15 text-destructive", label: "Корпа Б" },
+};
 
 export function CartPanel({
   items,
@@ -20,9 +34,14 @@ export function CartPanel({
   onRemoveItem,
   onClearCart,
   onCheckout,
+  activeSlot,
+  onSelectSlot,
+  showInternalSale = false,
+  onInternalSale,
 }: CartPanelProps) {
+  const slotStyle = SLOT_STYLES[activeSlot];
   return (
-    <div className="flex h-full flex-col border-l border-border bg-card">
+    <div className={`flex h-full flex-col border-l border-t-4 ${slotStyle.border} border-border bg-card`}>
       {/* Header */}
       <div className="flex items-center justify-between border-b border-border px-4 py-3">
         <div className="flex items-center gap-2">
@@ -39,14 +58,30 @@ export function CartPanel({
             </motion.span>
           )}
         </div>
-        {items.length > 0 && (
-          <button
-            onClick={onClearCart}
-            className="text-xs text-muted-foreground hover:text-destructive transition-colors px-2 py-1 rounded-md hover:bg-destructive/10"
-          >
-            Обриши све
-          </button>
-        )}
+        <div className="flex items-center gap-2">
+          <div className="flex rounded-lg border border-border overflow-hidden">
+            {(["A", "B"] as CartSlot[]).map((slot) => (
+              <button
+                key={slot}
+                onClick={() => onSelectSlot(slot)}
+                title={SLOT_STYLES[slot].label}
+                className={`px-2.5 py-1 text-xs font-bold transition-colors ${
+                  activeSlot === slot ? SLOT_STYLES[slot].badge : "text-muted-foreground hover:bg-muted"
+                }`}
+              >
+                {slot}
+              </button>
+            ))}
+          </div>
+          {items.length > 0 && (
+            <button
+              onClick={onClearCart}
+              className="text-xs text-muted-foreground hover:text-destructive transition-colors px-2 py-1 rounded-md hover:bg-destructive/10"
+            >
+              Обриши све
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Items */}
@@ -133,13 +168,25 @@ export function CartPanel({
             {total.toLocaleString("sr-RS")} <span className="text-sm text-muted-foreground">РСД</span>
           </motion.span>
         </div>
-        <button
-          onClick={onCheckout}
-          disabled={items.length === 0}
-          className="w-full touch-target rounded-lg gradient-primary py-4 text-base font-bold text-primary-foreground transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-30 disabled:cursor-not-allowed glow-primary"
-        >
-          Наплати
-        </button>
+        <div className="flex gap-2">
+          <button
+            onClick={onCheckout}
+            disabled={items.length === 0}
+            className="flex-1 touch-target rounded-lg gradient-primary py-4 text-base font-bold text-primary-foreground transition-all hover:opacity-90 active:scale-[0.98] disabled:opacity-30 disabled:cursor-not-allowed glow-primary"
+          >
+            Наплати
+          </button>
+          {showInternalSale && (
+            <button
+              onClick={onInternalSale}
+              disabled={items.length === 0}
+              title="Продаја без рачуна"
+              className="rounded-lg bg-amber-500/15 px-4 text-amber-500 hover:bg-amber-500/25 transition-colors touch-target disabled:opacity-30 disabled:cursor-not-allowed"
+            >
+              <Crown className="h-5 w-5" />
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

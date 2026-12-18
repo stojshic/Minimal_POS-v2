@@ -1,0 +1,22 @@
+# Catppuccin Latte
+# The light sibling of Catppuccin Mocha - soft pastel accents on a warm white
+
+[colors]
+background = "220 23% 95%"
+foreground = "234 16% 35%"
+primary = "266 85% 58%"
+primary_foreground = "220 23% 95%"
+card = "220 22% 92%"
+border = "223 16% 83%"
+accent = "22 99% 52%"
+success = "109 58% 40%"
+destructive = "347 87% 44%"
+
+[fonts]
+display = "Inter"
+mono = "JetBrains Mono"
+
+[ui]
+radius = "0.75rem"
+touch_target = "56px"
+mode = "light"

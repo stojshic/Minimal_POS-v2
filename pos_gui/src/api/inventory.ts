@@ -37,6 +37,21 @@ export interface TopSellerItem extends InventoryItem {
   is_pinned: boolean;
 }
 
+/** One Prijem robe invoice line that received this item - what "click the
+ * item in Zalihe" shows, to find when a given batch was imported. */
+export interface ItemInvoiceRow {
+  invoice_id: number;
+  invoice_number: string;
+  date: string;
+  supplier: string;
+  due_date?: string;
+  price: number;
+  quantity: number;
+  total: number;
+  purchase_price?: number;
+  vat_rate?: number;
+}
+
 export interface StockAdjustment {
   id: number;
   item_id: number;
@@ -109,6 +124,9 @@ export const inventoryApi = {
     api
       .get("/inventory/adjustments", { params: item_id ? { item_id } : {} })
       .then((r) => r.data),
+
+  getInvoicesForItem: (item_id: number): Promise<ItemInvoiceRow[]> =>
+    api.get(`/inventory/${item_id}/invoices`).then((r) => r.data),
 
   getTopSellersItems: (days = 30, limit = 30, categoryIds?: number[]): Promise<TopSellerItem[]> =>
     api

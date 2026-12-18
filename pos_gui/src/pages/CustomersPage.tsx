@@ -433,7 +433,7 @@ function CustomerCardDialog({ customer, onClose }: { customer: Customer | null; 
                       <td className="px-3 py-2 text-xs text-muted-foreground whitespace-nowrap">{fmtDate(e.date)}</td>
                       <td className="px-3 py-2 text-xs text-muted-foreground whitespace-nowrap">{e.ref}</td>
                       <td className="px-3 py-2 text-xs text-foreground">
-                        {e.kind === "sale"
+                        {e.kind === "sale" || e.kind === "invoice"
                           ? e.items?.map((it) => `${it.item} x${it.quantity}`).join(", ") || "—"
                           : e.kind === "settled"
                           ? "Ручно означено плаћено"

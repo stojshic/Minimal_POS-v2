@@ -66,7 +66,10 @@ def _customer_tax_line(customer: Dict) -> str:
 
 
 def _entry_opis(e: Dict) -> str:
-    if e["kind"] == "sale":
+    """Handles both customer-sourced kinds (sale, settled, payment) and, for
+    a partner that's also a supplier, the merged-in supplier kinds (invoice,
+    supplier_payment) - see pos_api.py's _build_partner_ledger."""
+    if e["kind"] in ("sale", "invoice"):
         return ", ".join(f"{it['item']} x{it['quantity']:g}" for it in e.get("items", [])) or "-"
     if e["kind"] == "settled":
         return "Rucno oznaceno placeno"

@@ -10,6 +10,7 @@ import json
 import os
 import re
 import app_paths
+from urllib.parse import urlparse
 from datetime import datetime, timedelta
 from typing import Optional, List, Literal
 
@@ -22,12 +23,15 @@ from pydantic import BaseModel
 from jose import JWTError, jwt
 
 from config import API_CONFIG, POS_API_CONFIG, STORE_CONFIG, CONFIG, LICENSE_CONFIG, PRINTER_CONFIG, FISCAL_DEVICE_CONFIG
+from config_writer import set_config_values
 from fiscal_device import FiscalDeviceError
 from fiscal_device_service import create_fiscal_device_service
 from pdf_kalkulacija import generate_kalkulacija
 from pdf_customer_card import generate_customer_card
+from pdf_supplier_card import generate_supplier_card
 from pos_db_layer import (
     Database,
+    serbian_date_to_iso,
     UserRepository,
     InventoryRepository,
     CategoryRepository,
@@ -38,6 +42,7 @@ from pos_db_layer import (
     CustomerRepository,
     CustomerPaymentRepository,
     SupplierRepository,
+    SupplierPaymentRepository,
     StockAdjustmentRepository,
     SettingsRepository,
     TableRepository,
@@ -109,6 +114,7 @@ def get_services() -> dict:
         customer_repo = CustomerRepository(db)
         customer_payment_repo = CustomerPaymentRepository(db)
         supplier_repo = SupplierRepository(db)
+        supplier_payment_repo = SupplierPaymentRepository(db)
         adj_repo      = StockAdjustmentRepository(db)
         settings_repo = SettingsRepository(db)
         user_repo     = UserRepository(db)
@@ -116,11 +122,25 @@ def get_services() -> dict:
         session_repo  = TableSessionRepository(db)
         order_repo    = TableOrderRepository(db)
         fiscal_invoice_repo = FiscalInvoiceRepository(db)
-        printer       = KitchenBarPrinter(PRINTER_CONFIG)
+
+        # Kitchen/bar thermal printer IPs are admin-editable (Podešavanja >
+        # Štampa naručbina), overlaid on the config.py dev-machine defaults.
+        printer_config = {
+            "kitchen": {**PRINTER_CONFIG.get("kitchen", {})},
+            "bar": {**PRINTER_CONFIG.get("bar", {})},
+        }
+        kitchen_ip = settings_repo.get("store_printer_kitchen_ip")
+        if kitchen_ip:
+            printer_config["kitchen"]["ip"] = kitchen_ip
+            printer_config["kitchen"]["enabled"] = True
+        bar_ip = settings_repo.get("store_printer_bar_ip")
+        if bar_ip:
+            printer_config["bar"]["ip"] = bar_ip
+            printer_config["bar"]["enabled"] = True
+        printer = KitchenBarPrinter(printer_config)
 
         license_service = LicenseService(
             settings_repo,
-            pib=STORE_CONFIG["pib"],
             supabase_url=LICENSE_CONFIG["supabase_url"],
             supabase_key=LICENSE_CONFIG["supabase_key"],
             warning_days=LICENSE_CONFIG["warning_days"],
@@ -128,8 +148,20 @@ def get_services() -> dict:
 
         # One shared FiscalDeviceService instance (not a new one per call) -
         # it caches PIN-verified state and tax-label lookups, so sales and
-        # refunds/reprints must agree on that state.
-        fiscal_device = create_fiscal_device_service(FISCAL_DEVICE_CONFIG)
+        # refunds/reprints must agree on that state. PIN/PFR/IP come from the
+        # admin-editable settings table (Podaci o fiskalnoj kasi) when saved,
+        # falling back to FISCAL_DEVICE_PIN/config.py otherwise. The device's
+        # port is always 8086 - only its IP is admin-editable.
+        fiscal_ip = settings_repo.get("store_fiscal_device_ip")
+        fiscal_config = dict(FISCAL_DEVICE_CONFIG)
+        if fiscal_ip:
+            fiscal_config["base_url"] = f"http://{fiscal_ip}:8086"
+            fiscal_config["enabled"] = True
+        fiscal_device = create_fiscal_device_service(
+            fiscal_config,
+            pin=settings_repo.get("store_pin"),
+            pfr_number=settings_repo.get("store_pfr_number") or STORE_CONFIG.get("pfr_number"),
+        )
 
         pos_service = POSService(
             inventory_repo=inv_repo,
@@ -161,7 +193,8 @@ def get_services() -> dict:
             "category":      CategoryService(category_repo, inv_repo),
             "table":         table_service,
             "table_sessions": session_repo,
-            "table_print":   TablePrintService(table_repo, session_repo, order_repo, table_service, printer, pos_service),
+            "table_print":   TablePrintService(table_repo, session_repo, order_repo, table_service, printer, pos_service,
+                                                settings_repo=settings_repo, fiscal_device=fiscal_device),
             "refund":        RefundService(
                 sales_repo, inv_repo, refund_repo, unified_repo,
                 fiscal_device_service=fiscal_device,
@@ -178,6 +211,7 @@ def get_services() -> dict:
             "customer":      customer_repo,
             "customer_payment": customer_payment_repo,
             "supplier":      supplier_repo,
+            "supplier_payment": supplier_payment_repo,
             "adj_repo":      adj_repo,
             "stock_adjust":  StockAdjustmentService(inv_repo, adj_repo),
         }
@@ -379,7 +413,14 @@ class StoreSettingsUpdate(BaseModel):
     address: Optional[str] = None
     pib: Optional[str] = None
     pfr_number: Optional[str] = None
-    cashier: Optional[str] = None
+    pin: Optional[str] = None  # Fiscal device PIN - write-only, see update_settings
+    fiscal_device_ip: Optional[str] = None
+    fiscal_printer_width: Optional[int] = None  # 40 (58mm) or 48 (80mm/FP-700MX)
+    printer_mode: Optional[str] = None  # "dual" | "single" | "fiscal"
+    printer_kitchen_ip: Optional[str] = None
+    printer_bar_ip: Optional[str] = None
+    touch_screen_mode: Optional[bool] = None
+    use_categories: Optional[bool] = None
 
 
 class ThemePreference(BaseModel):
@@ -392,12 +433,36 @@ class PosPreferences(BaseModel):
     quick_amounts: List[int] = [500, 1000, 2000, 5000]
 
 
+class ShortcutBindings(BaseModel):
+    """Per-cashier keyboard bindings for the keyboard-oriented shop Kasa
+    screen. Stored as KeyboardEvent.code strings (e.g. "NumpadAdd",
+    "Slash", "F9") rather than .key, so a binding is layout-independent and
+    distinguishes e.g. the numpad + from other keys that also produce "+"."""
+    checkout: str = "NumpadAdd"
+    confirm_payment: str = "NumpadAdd"
+    toggle_cart_slot: str = "Slash"
+    clear_cart: str = "F4"
+    select_buyer: str = "F9"
+    payment_cash: str = "F5"
+    payment_card: str = "F6"
+    payment_combo: str = "F7"
+    payment_wire_transfer: str = "F8"
+
+
 class PaymentTypeEditPermission(BaseModel):
     value: Literal["admin", "everyone"]
 
 
 class ReopenedOrderEditPermission(BaseModel):
     value: Literal["allowed", "disallowed"]
+
+
+class ReportsInternalRevealPermission(BaseModel):
+    value: Literal["everyone", "admin"]
+
+
+class ForceDemoMode(BaseModel):
+    value: bool
 
 
 class PaymentTypeUpdate(BaseModel):
@@ -441,6 +506,12 @@ class CustomerUpdate(BaseModel):
 
 
 class CustomerPaymentCreate(BaseModel):
+    amount: float
+    payment_date: str
+    notes: str = ""
+
+
+class SupplierPaymentCreate(BaseModel):
     amount: float
     payment_date: str
     notes: str = ""
@@ -637,6 +708,7 @@ def _license_status_response(license_service: LicenseService) -> dict:
     status = license_service.get_status()
     return {
         "fiscal_mode": license_service.is_fiscal_mode(),
+        "demo": status.get("demo", False),
         "warning": license_service.get_expiry_warning(),
         "expires_at": status.get("expires_at"),
         "features": license_service.get_features(),
@@ -983,6 +1055,20 @@ def adjust_stock(
     return {"success": True, "message": message, "new_quantity": new_quantity}
 
 
+@app.get("/api/inventory/{item_id}/invoices")
+def get_invoices_for_item(
+    item_id: int,
+    token_data: dict = Depends(verify_token),
+    _feat: dict = Depends(require_feature("quantities")),
+):
+    """Every Prijem robe invoice line that received this item, newest first -
+    lets Zalihe answer "when was this batch imported" from the item itself."""
+    svc = get_services()
+    if not svc["inventory"].get_by_id(item_id):
+        raise HTTPException(status_code=404, detail="Item not found")
+    return svc["invoice"].get_invoices_for_item(item_id)
+
+
 # ============================================================
 # Sales — /recent before /{sale_id}
 # ============================================================
@@ -1032,6 +1118,45 @@ def process_sale(
         "success": True,
         "sale_id": result.sale_id,
         "message": result.message,
+        "journal": result.receipt_text,
+    }
+
+
+@app.post("/api/sales/internal", status_code=201)
+def process_internal_sale(
+    req: SaleRequest,
+    token_data: dict = Depends(verify_token),
+):
+    """Hidden (Ctrl+F12) shop-mode action: sell WITHOUT a fiscal receipt -
+    inventory and sale bookkeeping happen normally, but no receipt-number
+    is consumed. Recorded as sale_type 'non_fiscal' (or 'sponsor' if a
+    loyalty buyer is attached), visible only in the admin-only internal
+    report. Mirrors /api/tables/{id}/settle-internal, for shop's flat cart
+    instead of a table order - `fiscal=False` is fixed here, never read
+    from the request body, same trust boundary as the table version (the
+    hidden-ness is a frontend-only gate, not an extra backend permission)."""
+    svc = get_services()
+    payment = PaymentInfo(
+        payment_type=req.payment.payment_type,
+        cash_amount=req.payment.cash_amount,
+        card_amount=req.payment.card_amount,
+        amount_tendered=req.payment.amount_tendered,
+        change_given=req.payment.change_given,
+        sponsor_buyer_id=req.payment.sponsor_buyer_id,
+        cashier_id=token_data.get("user_id"),
+    )
+    items = [{"id": i.id, "quantity": i.quantity} for i in req.items]
+    result = svc["pos"].sell_items(
+        items, payment, fiscal=False,
+        allow_oversell=CONFIG.get("allow_oversell", True)
+    )
+    if not result.success:
+        raise HTTPException(status_code=400, detail=result.message)
+    return {
+        "success": True,
+        "sale_id": result.sale_id,
+        "message": result.message,
+        "journal": result.receipt_text,
     }
 
 
@@ -1114,6 +1239,73 @@ def reprint_sale(sale_id: int, token_data: dict = Depends(verify_token)):
 
     svc["fiscal_invoice"].create(sale_id, "copy", result)
     return svc["fiscal_invoice"].get_for_sale(sale_id, kind="copy")
+
+
+@app.post("/api/sales/{sale_id}/fiscalize-as-training")
+def fiscalize_sale_as_training(sale_id: int, token_data: dict = Depends(require_admin)):
+    """
+    Sends a sale that only ever got a synthetic DEMO receipt (DEMO mode or
+    an invalid/expired license - see LicenseService.is_demo_mode) to the
+    configured real device as an actual "Obuka Prodaja" (Training) invoice,
+    so an admin can verify the device/SUF-sandbox round-trip without
+    touching the real fiscal sequence. The device's real response then
+    becomes this sale's saved fiscal document, replacing the fact that
+    there was never one before.
+
+    Admin-only and always explicit - this is the one deliberate bypass of
+    is_demo_mode()'s normal "never call the real device" short-circuit,
+    triggered only by this button, never automatically.
+    """
+    svc = get_services()
+    fiscal_device = svc.get("fiscal_device")
+    if not fiscal_device:
+        raise HTTPException(status_code=400, detail="Fiskalni uređaj nije podešen")
+
+    sale = svc["unified_sales"].get_sale_with_items(sale_id)
+    if not sale:
+        raise HTTPException(status_code=404, detail="Sale not found")
+
+    existing = svc["fiscal_invoice"].get_for_sale(sale_id, kind="sale")
+    # A sale made in DEMO mode already has a "sale" row - _save_fiscal_result
+    # saves the synthetic receipt just like a real one (see
+    # POSService._print_demo_receipt) - identifiable only by its
+    # DEMODEMO-prefixed invoice number, since it's otherwise shaped
+    # identically to a real device response. Only a genuine prior real-device
+    # invoice should block this button; a synthetic one is exactly what it
+    # exists to replace.
+    if existing and not (existing.get("invoice_number") or "").startswith(f"{POSService.DEMO_DEVICE_SERIAL}-"):
+        raise HTTPException(
+            status_code=400,
+            detail="Ova prodaja već ima sačuvan pravi fiskalni račun",
+        )
+
+    sale_row = sale["sale"]
+    sale_data = {
+        "items": [
+            {
+                "item": item["item"],
+                "price": item["item_price"],
+                "quantity": item["quantity"],
+                "total": item["total"],
+                "vat_rate": item.get("vat_rate", 0.20),
+            }
+            for item in sale["items"]
+        ],
+        "payment_info": {
+            "payment_type": sale_row["payment_type"],
+            "cash_amount": sale_row.get("cash_amount", 0),
+            "card_amount": sale_row.get("card_amount", 0),
+        },
+    }
+    try:
+        result = fiscal_device.print_sale_receipt(sale_data, fiscal_mode=False)
+    except FiscalDeviceError as exc:
+        raise HTTPException(status_code=502, detail=f"Fiskalni uređaj: {exc}")
+
+    svc["fiscal_invoice"].create(sale_id, "sale", result)
+    if result.get("invoiceNumber"):
+        svc["unified_sales"].set_invoice_number(sale_id, result["invoiceNumber"])
+    return svc["fiscal_invoice"].get_for_sale(sale_id, kind="sale")
 
 
 @app.post("/api/sales/{sale_id}/mark-paid")
@@ -1256,11 +1448,18 @@ def cash_reconciliation(
 def internal_report(
     start: str = Query(..., description="Start date YYYY-MM-DD"),
     end: str = Query(..., description="End date YYYY-MM-DD"),
-    token_data: dict = Depends(require_admin),
+    token_data: dict = Depends(verify_token),
 ):
-    """Admin-only: non-fiscal table settlements + per-sponsor consumption -
-    the hidden totals revealed by Ctrl+F12 on the Reports page."""
+    """Non-fiscal table settlements + per-sponsor consumption - the hidden
+    totals revealed by Ctrl+F12 on the Reports page. An admin can always see
+    this; a cashier can too only when reports_internal_reveal_permission
+    allows it (Podešavanja > Dozvole) - same posture as
+    payment_type_edit_permission etc."""
     svc = get_services()
+    if token_data.get("role") != "admin":
+        permission = svc["settings"].get("reports_internal_reveal_permission", "everyone")
+        if permission != "everyone":
+            raise HTTPException(status_code=403, detail="Admin access required")
     return svc["report"].generate_internal_report(start, end)
 
 
@@ -1376,58 +1575,97 @@ def get_customer_unpaid_wire_transfers(
     return svc["unified_sales"].get_unpaid_wire_transfers(customer_id)
 
 
-def _build_customer_ledger(svc, customer_id: int, start: Optional[str], end: Optional[str]) -> dict:
-    """Kartica kupca as an actual Duguje/Potrazuje/Saldo running ledger
-    (the format the business already uses on paper), not a purchases list.
+def _build_partner_ledger(svc, customer: Optional[dict], supplier: Optional[dict],
+                           start: Optional[str], end: Optional[str]) -> dict:
+    """Kartica kupca/dobavljaca as an actual Duguje/Potrazuje/Saldo running
+    ledger (the format the business already uses on paper), not a purchases
+    list. Duguje is what the partner owes the store (their purchases from
+    us); Potrazuje is what the store owes the partner (invoices received
+    from them as a supplier). Pass whichever of customer/supplier apply -
+    when the same PIB is both, passing both merges their entries into one
+    chronological ledger with one running saldo, so opening the partner's
+    card from either the Kupci or Dobavljaci page shows the same unified
+    picture instead of two disconnected balances.
 
-    Only wire-transfer sales create Duguje (debt) rows - a cash/card sale is
+    Only wire-transfer sales create Duguje rows - a cash/card sale is
     settled in full the moment it's rung up, so it never belongs on a debt
     ledger at all (same reasoning "Istorija" already uses for what counts as
-    unpaid). Potrazuje rows come from two, non-overlapping sources: logged
-    Kartica kupca payments (customer_payments - dated when the money was
-    actually received), and a bill History's "mark paid" button settled
-    directly without going through that ledger (sales.paid_at is only ever
-    set by that path - CustomerPaymentRepository's own FIFO settlement never
-    touches it, so there's no double-counting between the two).
-    """
-    all_sales = svc["unified_sales"].get_sales_with_items_by_customer(customer_id)
-    all_payments = svc["customer_payment"].get_all(customer_id)
-
+    unpaid). Every supplier invoice is a Potrazuje row (debt the store owes)
+    until a logged supplier_payments row pays it down (Duguje) - there is no
+    per-invoice "paid" flag, every invoice is debt by convention (see
+    SupplierPaymentRepository)."""
     entries = []
-    for row in all_sales:
-        sale = row["sale"]
-        if sale["payment_type"] != "wire_transfer":
-            continue
-        entries.append({
-            "date": sale["created_at"][:10],
-            "ref": f"Racun #{sale['id']}",
-            "kind": "sale",
-            "items": row["items"],
-            "duguje": sale["total_amount"],
-            "potrazuje": 0.0,
-        })
-        if sale.get("paid") and sale.get("paid_at"):
+    carried = 0.0
+
+    if customer:
+        carried += customer.get("opening_balance") or 0
+        for row in svc["unified_sales"].get_sales_with_items_by_customer(customer["id"]):
+            sale = row["sale"]
+            if sale["payment_type"] != "wire_transfer":
+                continue
             entries.append({
-                "date": sale["paid_at"][:10],
+                "date": sale["created_at"][:10],
                 "ref": f"Racun #{sale['id']}",
-                "kind": "settled",
+                "kind": "sale",
+                "items": row["items"],
+                "duguje": sale["total_amount"],
+                "potrazuje": 0.0,
+            })
+            # sales.paid_at is only ever set by History's "mark paid" button
+            # settled directly without going through Kartica kupca payments -
+            # CustomerPaymentRepository's own FIFO settlement never touches
+            # it, so there's no double-counting between the two sources.
+            if sale.get("paid") and sale.get("paid_at"):
+                entries.append({
+                    "date": sale["paid_at"][:10],
+                    "ref": f"Racun #{sale['id']}",
+                    "kind": "settled",
+                    "items": [],
+                    "duguje": 0.0,
+                    "potrazuje": sale["total_amount"],
+                })
+        for p in svc["customer_payment"].get_all(customer["id"]):
+            entries.append({
+                "date": p["payment_date"],
+                "ref": f"Uplata #{p['id']}",
+                "kind": "payment",
+                "notes": p.get("notes") or "",
                 "items": [],
                 "duguje": 0.0,
-                "potrazuje": sale["total_amount"],
+                "potrazuje": p["amount"],
             })
-    for p in all_payments:
-        entries.append({
-            "date": p["payment_date"],
-            "ref": f"Uplata #{p['id']}",
-            "kind": "payment",
-            "notes": p.get("notes") or "",
-            "items": [],
-            "duguje": 0.0,
-            "potrazuje": p["amount"],
-        })
+
+    if supplier:
+        carried -= supplier.get("opening_balance") or 0
+        for inv in svc["invoice"].get_invoices_for_supplier(supplier["name"]):
+            header = inv["header"]
+            entries.append({
+                "date": serbian_date_to_iso(header["date"]),
+                "ref": header["invoice"],
+                "kind": "invoice",
+                "items": inv["items"],
+                "duguje": 0.0,
+                "potrazuje": inv["total"],
+            })
+        for p in svc["supplier_payment"].get_all(supplier["id"]):
+            entries.append({
+                "date": p["payment_date"],
+                "ref": f"Uplata #{p['id']}",
+                "kind": "supplier_payment",
+                "notes": p.get("notes") or "",
+                "items": [],
+                "duguje": p["amount"],
+                "potrazuje": 0.0,
+            })
+
     entries.sort(key=lambda e: (e["date"], e["ref"]))
 
-    opening_balance = sum(e["duguje"] - e["potrazuje"] for e in entries if start and e["date"] < start)
+    # Carried-forward balance from before the oldest row still in the DB -
+    # normally 0, non-zero only after db_maintenance.py's year rollover
+    # wrote it and deleted the detail rows it was computed from. Added to
+    # (not replacing) the dynamic sum, since a `start` filter can still fall
+    # after the rollover but before all remaining history.
+    opening_balance = carried + sum(e["duguje"] - e["potrazuje"] for e in entries if start and e["date"] < start)
 
     period_entries = [e for e in entries if (not start or e["date"] >= start) and (not end or e["date"] <= end)]
     running = opening_balance
@@ -1456,7 +1694,9 @@ def get_customer_card(
     token_data: dict = Depends(verify_token),
 ):
     """Kartica kupca: the Duguje/Potrazuje/Saldo ledger for the given period
-    (or lifetime, with no start/end)."""
+    (or lifetime, with no start/end). If this customer's PIB also matches a
+    supplier, that supplier's invoices/payments merge into the same ledger -
+    see _build_partner_ledger."""
     svc = get_services()
     customer = svc["customer"].get_by_id(customer_id)
     if not customer:
@@ -1464,7 +1704,9 @@ def get_customer_card(
     if not svc["license"].has_feature("b2b"):
         raise HTTPException(status_code=403, detail="Dodatak \"b2b\" nije aktivan za ovu licencu")
 
-    ledger = _build_customer_ledger(svc, customer_id, start or None, end or None)
+    matched_suppliers = svc["supplier"].get_by_pib(customer.get("pib") or "")
+    supplier = matched_suppliers[0] if matched_suppliers else None
+    ledger = _build_partner_ledger(svc, customer, supplier, start or None, end or None)
 
     return {
         "customer": customer,
@@ -1513,7 +1755,9 @@ def get_customer_card_pdf(
     if not svc["license"].has_feature("b2b"):
         raise HTTPException(status_code=403, detail="Dodatak \"b2b\" nije aktivan za ovu licencu")
 
-    ledger = _build_customer_ledger(svc, customer_id, start or None, end or None)
+    matched_suppliers = svc["supplier"].get_by_pib(customer.get("pib") or "")
+    supplier = matched_suppliers[0] if matched_suppliers else None
+    ledger = _build_partner_ledger(svc, customer, supplier, start or None, end or None)
     pdf_bytes = generate_customer_card(customer, ledger, start or None, end or None)
     return Response(
         content=pdf_bytes,
@@ -1601,6 +1845,83 @@ def delete_supplier(
     if not svc["supplier"].get_by_id(supplier_id):
         raise HTTPException(status_code=404, detail="Supplier not found")
     svc["supplier"].delete(supplier_id)
+
+
+@app.get("/api/suppliers/{supplier_id}/card")
+def get_supplier_card(
+    supplier_id: int,
+    start: str = Query("", description="YYYY-MM-DD, inclusive"),
+    end: str = Query("", description="YYYY-MM-DD, inclusive"),
+    token_data: dict = Depends(verify_token),
+    _feat: dict = Depends(require_feature("quantities")),
+):
+    """Kartica dobavljaca: the Duguje/Potrazuje/Saldo ledger for the given
+    period (or lifetime, with no start/end). If this supplier's PIB also
+    matches a customer, that customer's sales/payments merge into the same
+    ledger - see _build_partner_ledger."""
+    svc = get_services()
+    supplier = svc["supplier"].get_by_id(supplier_id)
+    if not supplier:
+        raise HTTPException(status_code=404, detail="Supplier not found")
+
+    matched_customers = svc["customer"].get_by_pib(supplier.get("pib") or "")
+    customer = matched_customers[0] if matched_customers else None
+    ledger = _build_partner_ledger(svc, customer, supplier, start or None, end or None)
+
+    return {
+        "supplier": supplier,
+        "opening_balance": ledger["opening_balance"],
+        "rows": ledger["rows"],
+        "total_duguje": ledger["total_duguje"],
+        "total_potrazuje": ledger["total_potrazuje"],
+        "closing_balance": ledger["closing_balance"],
+    }
+
+
+@app.post("/api/suppliers/{supplier_id}/payments", status_code=201)
+def create_supplier_payment(
+    supplier_id: int,
+    body: SupplierPaymentCreate,
+    token_data: dict = Depends(verify_token),
+    _feat: dict = Depends(require_feature("quantities")),
+):
+    svc = get_services()
+    if not svc["supplier"].get_by_id(supplier_id):
+        raise HTTPException(status_code=404, detail="Supplier not found")
+    if body.amount <= 0:
+        raise HTTPException(status_code=400, detail="Iznos mora biti veci od nule")
+    payment_id = svc["supplier_payment"].create(
+        supplier_id=supplier_id,
+        amount=body.amount,
+        payment_date=body.payment_date,
+        notes=body.notes,
+        created_by=token_data.get("user_id"),
+    )
+    return {"success": True, "id": payment_id}
+
+
+@app.get("/api/suppliers/{supplier_id}/card/pdf")
+def get_supplier_card_pdf(
+    supplier_id: int,
+    start: str = Query("", description="YYYY-MM-DD, inclusive"),
+    end: str = Query("", description="YYYY-MM-DD, inclusive"),
+    token_data: dict = Depends(verify_token),
+    _feat: dict = Depends(require_feature("quantities")),
+):
+    svc = get_services()
+    supplier = svc["supplier"].get_by_id(supplier_id)
+    if not supplier:
+        raise HTTPException(status_code=404, detail="Supplier not found")
+
+    matched_customers = svc["customer"].get_by_pib(supplier.get("pib") or "")
+    customer = matched_customers[0] if matched_customers else None
+    ledger = _build_partner_ledger(svc, customer, supplier, start or None, end or None)
+    pdf_bytes = generate_supplier_card(supplier, ledger, start or None, end or None)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="kartica_dobavljaca_{supplier_id}.pdf"'},
+    )
 
 
 # ============================================================
@@ -1850,10 +2171,33 @@ def get_settings(token_data: dict = Depends(verify_token)):
     svc = get_services()
     # Merge config.py defaults with any saved overrides from settings table
     result = dict(STORE_CONFIG)
-    for key in ("name", "address", "pib", "pfr_number", "cashier"):
+    result.pop("cashier", None)
+    for key in ("name", "address", "pib", "pfr_number"):
         saved = svc["settings"].get(f"store_{key}")
         if saved is not None:
             result[key] = saved
+    # The PIN itself is never returned (it's a device credential) - only
+    # whether one has been saved, so the admin UI can show its state.
+    result["pin_configured"] = bool(svc["settings"].get("store_pin"))
+    # Same config.py-default-until-overridden cascade as name/address/pib/
+    # pfr_number above: get_services() already falls back to these config.py
+    # values when the settings table has nothing saved, so the admin UI must
+    # show the same value it's actually using - otherwise manually editing
+    # config.py (e.g. on a fresh install, before ever opening Settings) would
+    # silently work for the device/printers while this page kept showing an
+    # empty field, as if it weren't configured.
+    config_fiscal_ip = urlparse(FISCAL_DEVICE_CONFIG.get("base_url", "")).hostname or ""
+    result["fiscal_device_ip"] = svc["settings"].get("store_fiscal_device_ip") or config_fiscal_ip
+    result["fiscal_printer_width"] = svc["settings"].get_int("store_fiscal_printer_width", 40)
+    result["printer_mode"] = svc["settings"].get("store_printer_mode") or "dual"
+    result["printer_kitchen_ip"] = svc["settings"].get("store_printer_kitchen_ip") or PRINTER_CONFIG.get("kitchen", {}).get("ip", "")
+    result["printer_bar_ip"] = svc["settings"].get("store_printer_bar_ip") or PRINTER_CONFIG.get("bar", {}).get("ip", "")
+    result["touch_screen_mode"] = bool(svc["settings"].get_int(
+        "store_touch_screen_mode", int(STORE_CONFIG.get("touch_screen_mode", True))
+    ))
+    result["use_categories"] = bool(svc["settings"].get_int(
+        "store_use_categories", int(STORE_CONFIG.get("use_categories", True))
+    ))
     return result
 
 
@@ -1862,10 +2206,50 @@ def update_settings(
     req: StoreSettingsUpdate,
     token_data: dict = Depends(require_admin),
 ):
+    global _services
     svc = get_services()
     fields = {k: v for k, v in req.dict().items() if v is not None}
+    # Blank/omitted PIN means "leave it unchanged" (like a password field) -
+    # it's never echoed back by GET /api/settings, so the form always starts
+    # blank regardless of whether one is already saved. The PIN itself has
+    # no config.py counterpart either (it only ever lives in the settings
+    # DB or the FISCAL_DEVICE_PIN env var) - never mirrored below.
+    pin = fields.pop("pin", None)
     for key, value in fields.items():
+        if isinstance(value, bool):
+            value = "1" if value else "0"
         svc["settings"].set(f"store_{key}", value)
+    if pin:
+        svc["settings"].set("store_pin", pin)
+
+    # Mirror the change into config.py too, so a fresh install reading only
+    # config.py (no settings DB entry yet) picks up what was last actually
+    # configured rather than the original placeholder values. Best-effort:
+    # the settings DB write above is the real source of truth regardless.
+    config_updates: dict = {}
+    for key in ("name", "address", "pib", "pfr_number", "touch_screen_mode", "use_categories"):
+        if key in fields:
+            config_updates[("STORE_CONFIG", (key,))] = fields[key]
+    if "fiscal_device_ip" in fields:
+        ip = fields["fiscal_device_ip"]
+        config_updates[("FISCAL_DEVICE_CONFIG", ("base_url",))] = f"http://{ip}:8086" if ip else ""
+        config_updates[("FISCAL_DEVICE_CONFIG", ("enabled",))] = bool(ip)
+    for key, dict_name, sub_key in (
+        ("printer_kitchen_ip", "PRINTER_CONFIG", "kitchen"),
+        ("printer_bar_ip", "PRINTER_CONFIG", "bar"),
+    ):
+        if key in fields:
+            ip = fields[key]
+            config_updates[(dict_name, (sub_key, "ip"))] = ip
+            config_updates[(dict_name, (sub_key, "enabled"))] = bool(ip)
+    if config_updates:
+        set_config_values(config_updates)
+
+    # fiscal_device/printer/license_service are built once from these very
+    # settings (see get_services) and cached for the process's lifetime -
+    # without this they'd keep using the old PIN/PFR/IP/printer_mode until
+    # the next restart, even though the new values are already saved.
+    _services = None
     return {"success": True}
 
 
@@ -1918,6 +2302,29 @@ def set_pos_preferences(
     return {"success": True, **req.dict()}
 
 
+@app.get("/api/settings/shortcuts")
+def get_shortcuts(token_data: dict = Depends(verify_token)):
+    """Per-cashier keyboard-shortcut bindings - same per-user,
+    follow-to-any-terminal pattern as POS preferences above."""
+    svc = get_services()
+    raw = svc["settings"].get(f"user_shortcuts_{token_data.get('user_id')}")
+    defaults = ShortcutBindings()
+    if not raw:
+        return defaults.dict()
+    try:
+        saved = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        saved = {}
+    return {**defaults.dict(), **saved}
+
+
+@app.put("/api/settings/shortcuts")
+def set_shortcuts(req: ShortcutBindings, token_data: dict = Depends(verify_token)):
+    svc = get_services()
+    svc["settings"].set(f"user_shortcuts_{token_data.get('user_id')}", json.dumps(req.dict()))
+    return {"success": True, **req.dict()}
+
+
 @app.get("/api/settings/payment-type-edit-permission")
 def get_payment_type_edit_permission(token_data: dict = Depends(verify_token)):
     """Who may change a completed sale's payment type (cash/card) after the
@@ -1953,6 +2360,50 @@ def set_reopened_order_edit_permission(
 ):
     svc = get_services()
     svc["settings"].set("restaurant_allow_reopened_order_edit", req.value)
+    return {"success": True, "value": req.value}
+
+
+@app.get("/api/settings/reports-internal-reveal-permission")
+def get_reports_internal_reveal_permission(token_data: dict = Depends(verify_token)):
+    """Whether a cashier (not just an admin) may use the hidden Ctrl+F12
+    reveal on the Reports page to see the internal/non-fiscal sales section
+    - readable by any logged-in user, since a cashier needs to know whether
+    pressing it should show anything for them."""
+    svc = get_services()
+    return {"value": svc["settings"].get("reports_internal_reveal_permission", "everyone")}
+
+
+@app.put("/api/settings/reports-internal-reveal-permission")
+def set_reports_internal_reveal_permission(
+    req: ReportsInternalRevealPermission,
+    token_data: dict = Depends(require_admin),
+):
+    svc = get_services()
+    svc["settings"].set("reports_internal_reveal_permission", req.value)
+    return {"success": True, "value": req.value}
+
+
+@app.get("/api/settings/force-demo-mode")
+def get_force_demo_mode(token_data: dict = Depends(require_admin)):
+    """Admin-only override: run in DEMO mode (synthetic "Obuka Prodaja"
+    receipts, no real device call) even with a valid license - lets an
+    admin print training receipts on demand without burning the real
+    fiscal sequence. See LicenseService.is_demo_mode."""
+    svc = get_services()
+    return {"value": svc["settings"].get("store_force_demo_mode") == "1"}
+
+
+@app.put("/api/settings/force-demo-mode")
+def set_force_demo_mode(
+    req: ForceDemoMode,
+    token_data: dict = Depends(require_admin),
+):
+    svc = get_services()
+    # LicenseService.is_demo_mode() re-reads this setting on every call
+    # rather than caching it at construction time, so this takes effect
+    # immediately - no need to rebuild the cached _services (which would
+    # also needlessly re-verify the fiscal device's PIN/PFR).
+    svc["settings"].set("store_force_demo_mode", "1" if req.value else "0")
     return {"success": True, "value": req.value}
 
 
@@ -2145,7 +2596,12 @@ def close_table(table_id: int, req: PaymentRequest, token_data: dict = Depends(v
     result = svc["table_print"].settle_table(table_id, payment, fiscal=True, print_bill=False)
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["message"])
-    return {"success": True, "sale_id": result["sale_id"], "message": result["message"]}
+    return {
+        "success": True,
+        "sale_id": result["sale_id"],
+        "message": result["message"],
+        "journal": result.get("journal"),
+    }
 
 
 @app.post("/api/tables/{table_id}/print-kitchen")

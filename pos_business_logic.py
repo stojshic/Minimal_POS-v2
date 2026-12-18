@@ -40,6 +40,7 @@ class SaleResult:
     sale_items: Optional[List[dict]] = None  # Items in the sale for PDF
     customer_info: Optional[dict] = None  # Customer data for PDF invoice
     sale_type: str = 'fiscal'  # 'fiscal' | 'non_fiscal' | 'sponsor'
+    receipt_text: Optional[str] = None  # Fiscal journal text (device, DEMO or text-sim) - see POSService._print_fiscal_receipt
 
 
 @dataclass
@@ -59,17 +60,16 @@ class LicenseService:
 
     Refreshes from the licensing server at most once per calendar day
     (cached in the settings table), never on the hot checkout path. When the
-    license is invalid or expired, fiscalization falls back to Serbia's
-    "Training" invoice type instead of blocking the sale - see
-    receipt_printer.FiscalReceipt's fiscal_mode parameter.
+    license is invalid or expired, the store runs in DEMO mode (same as
+    explicitly setting Broj PFR to "DEMO") instead of blocking the sale -
+    see is_demo_mode() and POSService._print_fiscal_receipt.
     """
 
     CACHE_KEY = "license_cache"
 
-    def __init__(self, settings_repo, pib: str, supabase_url: str,
+    def __init__(self, settings_repo, supabase_url: str,
                  supabase_key: str, warning_days: int = 10):
         self.settings = settings_repo
-        self.pib = pib
         self.supabase_url = supabase_url
         self.supabase_key = supabase_key
         self.warning_days = warning_days
@@ -87,10 +87,27 @@ class LicenseService:
         if self.settings:
             self.settings.set(self.CACHE_KEY, json.dumps(data))
 
+    def _license_key(self) -> str:
+        """The identifier checked against the licensing server: the
+        admin-configured Broj PFR (bound to real fiscal hardware, so it
+        can't be copied to an unlicensed install the way a PIB can). No
+        fallback to PIB - an unset PFR simply checks as "" (not found),
+        which is the same not-licensed state as any other invalid key."""
+        pfr = self.settings.get("store_pfr_number") if self.settings else None
+        return (pfr or "").strip()
+
     def _refresh(self) -> dict:
         """Call the licensing server. Network/config failures keep the
         previous cached verdict rather than treating a hiccup as invalid."""
         previous = self._load_cache()
+        key = self._license_key()
+        if key.upper() == "DEMO":
+            # Magic value: always-valid, no network call - lets the store be
+            # demoed offline with every add-on unlocked.
+            result = {"valid": True, "demo": True, "features": {name: True for name in self.FEATURE_NAMES}}
+            result["checked_at"] = date.today().isoformat()
+            self._save_cache(result)
+            return result
         if not self.supabase_url or "YOUR_PROJECT" in self.supabase_url:
             return previous
 
@@ -103,7 +120,7 @@ class LicenseService:
                     "Authorization": f"Bearer {self.supabase_key}",
                     "Content-Type": "application/json",
                 },
-                json={"pib_in": self.pib},
+                json={"pib_in": key},
                 timeout=5,
             )
             resp.raise_for_status()
@@ -142,6 +159,19 @@ class LicenseService:
                 return False
         return True
 
+    def is_demo_mode(self) -> bool:
+        """True when the store should run in fully-synthetic DEMO mode:
+        Broj PFR is explicitly set to "DEMO", the real license is
+        invalid/expired, or an admin has manually forced it on (Podešavanja
+        > Podaci o fiskalnoj kasi) to print "Obuka Prodaja" receipts on
+        demand without touching a valid license's real fiscal sequence -
+        either way, sales get a clearly-marked demo receipt instead of
+        being blocked or silently fiscalized as "Training" on a real
+        device."""
+        if self.settings and self.settings.get("store_force_demo_mode") == "1":
+            return True
+        return self.get_status().get("demo", False) or not self.is_fiscal_mode()
+
     FEATURE_NAMES = ("quantities", "tables", "multi_cashier", "b2b")
 
     def has_feature(self, name: str) -> bool:
@@ -175,7 +205,8 @@ class LicenseService:
             # isn't the same as a real store whose license lapsed.
             if not status.get("checked_at"):
                 return None
-            return self.REASON_MESSAGES.get(status.get("reason"), "Licenca nije važeća.")
+            message = self.REASON_MESSAGES.get(status.get("reason"), "Licenca nije važeća.")
+            return f"{message} DEMO mod aktiviran."
         if not status.get("expires_at"):
             return None
         try:
@@ -215,14 +246,141 @@ class POSService:
     def _is_fiscal_mode(self) -> bool:
         return self.license_service.is_fiscal_mode() if self.license_service else True
 
+    # Fake device identity used for DEMO-mode invoice numbers, in the same
+    # "requestedBy-signedBy-counter" shape a real device's invoiceNumber has
+    # (see httpkreator/ vendor docs) - obviously not a real serial, so it
+    # can never be mistaken for one.
+    DEMO_DEVICE_SERIAL = "DEMODEMO"
+    _VAT_LABELS = (("A", 0.20), ("Đ", 0.10), ("Ђ", 0.0))
+    _VAT_LABEL_NAMES = {"A": "ОПШТА", "Đ": "ПОСЕБНА", "Ђ": "НУЛТА"}
+    _PAYMENT_LABELS = {"cash": "Готовина", "card": "Картица", "wire_transfer": "Вирман"}
+
+    def _vat_label(self, rate: float) -> str:
+        for label, pct in self._VAT_LABELS:
+            if abs(rate - pct) < 1e-6:
+                return label
+        return "Ђ"
+
+    def _print_demo_receipt(self, sale_data: dict) -> str:
+        """DEMO mode (Broj PFR setting = "DEMO"): synthesizes a realistic-
+        looking fiscal receipt journal with no real device or license
+        check, so the app can be demoed fully offline. Stashes a fake
+        InvoiceResult on sale_data['fiscal_result'] in the same shape a
+        real device's response would have, so _save_fiscal_result persists
+        it to fiscal_invoices exactly like a real sale would be."""
+        if self.settings:
+            # increment() only updates an existing row - a key that's never
+            # been set stays missing and it silently returns 0 forever.
+            if self.settings.get("demo_invoice_counter") is None:
+                self.settings.set("demo_invoice_counter", "0")
+            counter = self.settings.increment("demo_invoice_counter")
+        else:
+            counter = 1
+        invoice_number = f"{self.DEMO_DEVICE_SERIAL}-{self.DEMO_DEVICE_SERIAL}-{counter}"
+        now = datetime.now()
+
+        items = sale_data["items"]
+        payment_info = sale_data.get("payment_info") or {}
+        payment_type = payment_info.get("payment_type", "cash")
+        total_amount = sum(i.get("total", i["price"] * i["quantity"]) for i in items)
+
+        def line(left: str, right: str, width: int = 42) -> str:
+            pad = max(1, width - len(left) - len(right))
+            return f"{left}{' ' * pad}{right}"
+
+        def center(text: str, width: int = 42) -> str:
+            pad = max(0, (width - len(text)) // 2)
+            return " " * pad + text
+
+        by_rate: dict = {}
+        item_lines = []
+        for it in items:
+            rate = it.get("vat_rate", 0.0)
+            label = self._vat_label(rate)
+            total = it.get("total", it["price"] * it["quantity"])
+            item_lines.append(f"{it['item']} ({label})")
+            item_lines.append(line(f"  {it['price']:.2f}  x{it['quantity']:.0f}", f"{total:.2f}"))
+            tax = total * rate / (1 + rate) if rate else 0.0
+            entry = by_rate.setdefault(label, {"base": 0.0, "tax": 0.0})
+            entry["base"] += total - tax
+            entry["tax"] += tax
+
+        # Mirrors FiscalDeviceService._build_payment: a split/combo payment
+        # is two separate payment entries on a real invoice (one Cash, one
+        # Card), never a single "mixed" method - the device has no such
+        # paymentType, so the demo receipt must not invent one either.
+        payment_lines = []
+        if payment_type == "split":
+            if payment_info.get("cash_amount"):
+                payment_lines.append(line(f"{self._PAYMENT_LABELS['cash']}:", f"{payment_info['cash_amount']:.2f}"))
+            if payment_info.get("card_amount"):
+                payment_lines.append(line(f"{self._PAYMENT_LABELS['card']}:", f"{payment_info['card_amount']:.2f}"))
+        if not payment_lines:
+            payment_label = self._PAYMENT_LABELS.get(payment_type, payment_type)
+            payment_lines.append(line(f"{payment_label}:", f"{total_amount:.2f}"))
+
+        tax_lines = [line("Ознака  Име      Стопа", "Порез")]
+        total_tax = 0.0
+        tax_items = []
+        rate_pct_map = {label: pct * 100 for label, pct in self._VAT_LABELS}
+        for label, amounts in sorted(by_rate.items()):
+            rate_pct = rate_pct_map.get(label, 0.0)
+            tax_lines.append(line(f"{label}       {self._VAT_LABEL_NAMES.get(label, '')}    {rate_pct:.2f}%", f"{amounts['tax']:.2f}"))
+            total_tax += amounts["tax"]
+            tax_items.append({
+                "label": label, "taxRate": rate_pct,
+                "taxBaseAmount": round(amounts["base"], 2), "taxAmount": round(amounts["tax"], 2),
+            })
+
+        parts = [
+            "=" * 10 + " ФИСКАЛНИ РАЧУН (DEMO) " + "=" * 9,
+            center(STORE_CONFIG["pib"]),
+            center(STORE_CONFIG["name"]),
+            center(STORE_CONFIG["address"]),
+            "",
+            line("ЕСИР број:", "1/1.0"),
+            line("Реф.број:", invoice_number),
+            "-" * 15 + " ПРОМЕТ ПРОДАЈА " + "-" * 11,
+            "Артикли",
+            "=" * 42,
+            *item_lines,
+            "-" * 42,
+            line("За уплату:", f"{total_amount:.2f}"),
+            *payment_lines,
+            "=" * 42,
+            *tax_lines,
+            "-" * 42,
+            line("Укупан износ пореза:", f"{total_tax:.2f}"),
+            line("ПФР време:", now.strftime("%d.%m.%Y. %H:%M:%S")),
+            line("ПФР број:", invoice_number),
+            "=" * 42,
+            "=" * 8 + " КРАЈ ФИСКАЛНОГ РАЧУНА " + "=" * 8,
+        ]
+        journal = "\r\n".join(parts) + "\r\n"
+
+        sale_data['fiscal_result'] = {
+            "invoiceNumber": invoice_number,
+            "journal": journal,
+            "taxItems": tax_items,
+            "totalAmount": round(total_amount, 2),
+            "sdcDateTime": now.isoformat(timespec="seconds"),
+            "mrc": f"00-0000-{self.DEMO_DEVICE_SERIAL}",
+        }
+        return journal
+
     def _print_fiscal_receipt(self, sale_data: dict) -> str:
         """
         Creates a real fiscal invoice on a configured device (see
         FISCAL_DEVICE_CONFIG) when available; falls back to
         FiscalReceipt's text-only simulation otherwise, or if the device
         call fails for any reason. The sale itself is never blocked by a
-        device failure either way.
+        device failure either way. DEMO mode - Broj PFR explicitly set to
+        "DEMO", or the real license invalid/expired - skips the real
+        device/license check entirely and always synthesizes a receipt
+        instead - see LicenseService.is_demo_mode and _print_demo_receipt.
         """
+        if self.license_service and self.license_service.is_demo_mode():
+            return self._print_demo_receipt(sale_data)
         fiscal_mode = self._is_fiscal_mode()
         if self.fiscal_device:
             try:
@@ -455,6 +613,7 @@ class POSService:
             customer_info=customer_info,
             remaining_quantity=remaining_qty,
             sale_type=sale_type,
+            receipt_text=receipt_text,
         )
 
     def search_inventory(self, search_term: str = "") -> List[dict]:
@@ -1962,16 +2121,26 @@ class TablePrintService:
     """Prints kitchen/bill tickets for a restaurant table, and settles a
     table without going through a normal fiscal checkout (the hidden
     Ctrl+F12 action). Kept separate from TableService, which is already
-    large and is about order/session CRUD rather than printing."""
+    large and is about order/session CRUD rather than printing.
+
+    Where a ticket actually prints is admin-configurable (store_printer_mode
+    setting, Podešavanja): "dual"/"single" (default) send it to the thermal
+    "kitchen" printer entry in PRINTER_CONFIG (a lone shared printer in
+    "single" mode is just that same entry); "fiscal" sends it as free text
+    to the fiscal device instead, for stores with no dedicated thermal
+    printer at all - see _dispatch_ticket."""
 
     def __init__(self, table_repo, session_repo, order_repo,
-                 table_service: 'TableService', printer, pos_service=None):
+                 table_service: 'TableService', printer, pos_service=None,
+                 settings_repo=None, fiscal_device=None):
         self.tables = table_repo
         self.sessions = session_repo
         self.orders = order_repo
         self.table_service = table_service
         self.printer = printer
         self.pos = pos_service
+        self.settings = settings_repo
+        self.fiscal_device = fiscal_device
 
     def _table_context(self, table_id: int) -> Tuple[Optional[dict], str]:
         session = self.sessions.get_open_session(table_id)
@@ -1980,6 +2149,35 @@ class TablePrintService:
         table = self.tables.get_by_id(table_id)
         table_name = table['name'] if table else f"Sto {table_id}"
         return session, table_name
+
+    def _printer_mode(self) -> str:
+        value = self.settings.get("store_printer_mode") if self.settings else None
+        return value or "dual"
+
+    def _ticket_width(self) -> int:
+        """Characters per line for a generated ticket. The fiscal device's
+        free-text printing uses its own roll-width convention (40 for a
+        58mm roll, 48 for 80mm/FP-700MX - see store_fiscal_printer_width,
+        Podešavanja), independent of PRINTER_CONFIG's thermal-printer
+        widths used otherwise."""
+        if self._printer_mode() == "fiscal":
+            return self.settings.get_int("store_fiscal_printer_width", 40) if self.settings else 40
+        return self.printer.get_width('kitchen')
+
+    def _print_destination_configured(self) -> bool:
+        if self._printer_mode() == "fiscal":
+            return bool(self.fiscal_device)
+        return self.printer.is_enabled('kitchen')
+
+    def _dispatch_ticket(self, ticket_text: str) -> Tuple[bool, str]:
+        """Routes a kitchen/bill ticket to wherever the admin configured in
+        store_printer_mode: the fiscal device's free-text printing ("one
+        printer, the fiscal register" stores), or the thermal printer(s)
+        otherwise ("single"/"dual" both print via the "kitchen" config
+        entry here - see TablePrintService docstring)."""
+        if self._printer_mode() == "fiscal" and self.fiscal_device:
+            return self.fiscal_device.print_free_text(ticket_text)
+        return self.printer.print_text('kitchen', ticket_text)
 
     def print_kitchen_incremental(self, table_id: int, waiter_name: Optional[str] = None) -> Dict[str, Any]:
         """Send only not-yet-printed food items to the kitchen printer."""
@@ -1998,19 +2196,19 @@ class TablePrintService:
         if not claimed:
             return {"printed": False, "count": 0, "message": "Stavke je već poslao neko drugi", "ticket_text": ""}
 
-        ticket_printer = OrderTicketPrinter(width=self.printer.get_width('kitchen'))
+        ticket_printer = OrderTicketPrinter(width=self._ticket_width())
         ticket_text = ticket_printer.generate_kitchen_ticket(table_name, claimed, waiter_name)
 
-        if not self.printer.is_enabled('kitchen'):
-            # No physical printer configured (dev/testing without hardware).
-            # The claim stays in place - these items are considered sent, so
-            # they're never shown again on the next print - only an actual
-            # send failure below rolls the claim back.
+        if not self._print_destination_configured():
+            # No print destination configured (dev/testing without
+            # hardware). The claim stays in place - these items are
+            # considered sent, so they're never shown again on the next
+            # print - only an actual send failure below rolls the claim back.
             self.orders.mark_sent(claimed_ids)
             self.table_service.save_last_ticket(session_id, ticket_text)
-            return {"printed": False, "count": len(claimed), "message": "Kuhinjski štampač nije podešen (prikaz)", "ticket_text": ticket_text}
+            return {"printed": False, "count": len(claimed), "message": "Štampač nije podešen (prikaz)", "ticket_text": ticket_text}
 
-        success, msg = self.printer.print_text('kitchen', ticket_text)
+        success, msg = self._dispatch_ticket(ticket_text)
         if not success:
             self.orders.release_claim(claimed_ids)
             return {"printed": False, "count": len(claimed), "message": msg, "ticket_text": ticket_text}
@@ -2021,7 +2219,7 @@ class TablePrintService:
 
     def build_bill_text(self, session_id: int, table_name: str, waiter_name: Optional[str] = None) -> str:
         orders = self.table_service.get_orders_for_print(session_id)
-        ticket_printer = OrderTicketPrinter(width=self.printer.get_width('kitchen'))
+        ticket_printer = OrderTicketPrinter(width=self._ticket_width())
         return ticket_printer.generate_bill_ticket(table_name, orders, waiter_name)
 
     def print_full_bill(self, table_id: int, waiter_name: Optional[str] = None) -> Dict[str, Any]:
@@ -2037,10 +2235,10 @@ class TablePrintService:
 
         ticket_text = self.build_bill_text(session_id, table_name, waiter_name)
 
-        if not self.printer.is_enabled('kitchen'):
+        if not self._print_destination_configured():
             return {"printed": False, "message": "Štampač nije podešen", "ticket_text": ticket_text}
 
-        success, msg = self.printer.print_text('kitchen', ticket_text)
+        success, msg = self._dispatch_ticket(ticket_text)
         return {"printed": success, "message": msg, "ticket_text": ticket_text}
 
     def settle_table(self, table_id: int, payment: 'PaymentInfo', fiscal: bool,
@@ -2081,8 +2279,8 @@ class TablePrintService:
 
         print_ok = False
         if print_bill:
-            if self.printer.is_enabled('kitchen'):
-                print_ok, _ = self.printer.print_text('kitchen', ticket_text)
+            if self._print_destination_configured():
+                print_ok, _ = self._dispatch_ticket(ticket_text)
         else:
             print_ok = True
 
@@ -2092,6 +2290,7 @@ class TablePrintService:
             "message": result.message,
             "print_ok": print_ok,
             "ticket_text": ticket_text,
+            "journal": result.receipt_text,
         }
 
 

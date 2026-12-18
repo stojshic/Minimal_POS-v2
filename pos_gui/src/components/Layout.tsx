@@ -7,6 +7,7 @@ import { useTheme } from "@/components/ThemeProvider";
 import { useAuth } from "@/contexts/AuthContext";
 import { licenseApi, LicenseFeatures } from "@/api/license";
 import { useFeatures } from "@/hooks/useFeatures";
+import { settingsApi } from "@/api/settings";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -140,6 +141,11 @@ export function Layout({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const { isAdmin, logout } = useAuth();
   const { features } = useFeatures();
+  const { data: settings } = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => settingsApi.get(),
+    staleTime: 5 * 60_000,
+  });
   const topbarRef = useRef<HTMLDivElement>(null);
   const lastEscapeAtHome = useRef<number | null>(null);
 
@@ -184,7 +190,12 @@ export function Layout({ children }: { children: ReactNode }) {
     return () => ro.disconnect();
   }, []);
 
-  const visibleAdminNav = isAdmin ? adminNav.filter((item) => !item.feature || features[item.feature]) : [];
+  const visibleAdminNav = isAdmin
+    ? adminNav.filter((item) =>
+        (!item.feature || features[item.feature]) &&
+        (item.path !== "/categories" || settings?.use_categories !== false)
+      )
+    : [];
   const navItems = isAdmin
     ? [...mainNav, ...visibleAdminNav, { path: "/users", label: "Корисници", icon: Users }, { path: "/settings", label: "Подешавања", icon: Settings }]
     : mainNav;
