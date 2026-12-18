@@ -43,7 +43,8 @@ exports/
 
 # Pre-downloaded Windows wheels for faster offline setup (large binaries,
 # regenerate per vendor_wheels/README.txt instead of committing them)
-vendor_wheels/
+vendor_wheels/*
+!vendor_wheels/README.txt
 
 # Admin panel credentials
 admin/config.js

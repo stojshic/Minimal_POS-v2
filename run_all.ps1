@@ -26,9 +26,8 @@ try {
     if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
         Fail "Python was not found on PATH. Install Python 3 from https://python.org (check 'Add python.exe to PATH' during install), then try again."
     }
-    if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
-        Fail "Node.js/npm was not found on PATH. Install Node.js from https://nodejs.org, then try again."
-    }
+    # Node/npm is only required to build the frontend - a customer package
+    # ships pos_gui\dist already built, so most installs never need it at all.
 
     $venvPython = Join-Path $ScriptDir ".venv\Scripts\python.exe"
     $venvPythonw = Join-Path $ScriptDir ".venv\Scripts\pythonw.exe"
@@ -65,14 +64,23 @@ try {
         New-Item -ItemType File -Path $marker -Force | Out-Null
     }
 
-    if (-not (Test-Path "pos_gui\node_modules")) {
+    $needsNodeModules = -not (Test-Path "pos_gui\node_modules")
+    $needsBuild = -not (Test-Path "pos_gui\dist\index.html")
+
+    if ($needsNodeModules -or $needsBuild) {
+        if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
+            Fail "Node.js/npm was not found on PATH, and pos_gui\dist isn't already built. Install Node.js from https://nodejs.org, then try again."
+        }
+    }
+
+    if ($needsNodeModules) {
         Write-Host "Installing frontend dependencies (npm install, this can take a few minutes)..."
         Push-Location pos_gui
         npm install
         Pop-Location
     }
 
-    if (-not (Test-Path "pos_gui\dist\index.html")) {
+    if ($needsBuild) {
         Write-Host "Building the frontend (npm run build)..."
         Push-Location pos_gui
         npm run build
