@@ -44,7 +44,7 @@ function ThemeSwitcher() {
 }
 
 function UserMenu() {
-  const { user, logout, isAdmin, isKiosk } = useAuth();
+  const { user, logout, isAdmin } = useAuth();
   const { features } = useFeatures();
   const navigate = useNavigate();
 
@@ -53,10 +53,14 @@ function UserMenu() {
     navigate("/login", { replace: true });
   }
 
-  // A truly single-user install has no account to show, switch, or log out
-  // of, and nothing to manage on /users - just a plain link to Settings,
-  // not a dropdown pretending there's an identity or other accounts here.
-  if (isKiosk) {
+  // A license without multi_cashier is genuinely single-user (admin-only,
+  // period - see pos_api.py's create_user) - no account to show, switch, or
+  // log out of, and nothing to manage on /users, so just a plain link to
+  // Settings, not a dropdown pretending there's an identity or other
+  // accounts here. Read live, not from how this session got its token, so
+  // upgrading the license shows the real menu again immediately, with no
+  // re-login needed.
+  if (!features.multi_cashier) {
     return (
       <Link
         to="/settings"
@@ -154,7 +158,7 @@ function LicenseBanner() {
 export function Layout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const { isAdmin, logout, isKiosk } = useAuth();
+  const { isAdmin, logout } = useAuth();
   const { features } = useFeatures();
   const { data: settings } = useQuery({
     queryKey: ["settings"],
@@ -169,10 +173,10 @@ export function Layout({ children }: { children: ReactNode }) {
   // A second Escape within DOUBLE_ESCAPE_MS of the first, while already on
   // that screen, logs out - a quick double-Escape is the fast way to end a
   // shift, but a single stray press must never log anyone out. The logout
-  // half is skipped in kiosk mode (see useAuth) - there's no shift to end,
-  // and logging out would just strand the single admin on a real login
-  // screen (the silent kiosk-login only ever runs once, on a fresh page
-  // load) - the jump-home half stays on either way.
+  // half is skipped on a single-user (no multi_cashier) license - there's no
+  // shift to end, and logging out would just strand the single admin on a
+  // real login screen (the silent kiosk-login only ever runs once per
+  // session reset) - the jump-home half stays on either way.
   useEffect(() => {
     const DOUBLE_ESCAPE_MS = 600;
     const handler = (e: KeyboardEvent) => {
@@ -182,7 +186,7 @@ export function Layout({ children }: { children: ReactNode }) {
         navigate("/");
         return;
       }
-      if (isKiosk) return;
+      if (!features.multi_cashier) return;
       const now = Date.now();
       if (lastEscapeAtHome.current && now - lastEscapeAtHome.current <= DOUBLE_ESCAPE_MS) {
         lastEscapeAtHome.current = null;
@@ -193,7 +197,7 @@ export function Layout({ children }: { children: ReactNode }) {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [location.pathname, navigate, logout, isKiosk]);
+  }, [location.pathname, navigate, logout, features.multi_cashier]);
 
   // Pages size their content against a hardcoded header height - when the
   // license banner shows (or anything else ever adds to this area), measure
