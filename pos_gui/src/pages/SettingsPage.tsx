@@ -8,6 +8,7 @@ import { authApi } from "@/api/auth";
 import { licenseApi } from "@/api/license";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
+import { useHiddenMode } from "@/contexts/HiddenModeContext";
 import { useFeatures } from "@/hooks/useFeatures";
 
 export const ALL_BILLS = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000];
@@ -191,6 +192,7 @@ const SettingsPage = () => {
   const { toast } = useToast();
   const { isAdmin } = useAuth();
   const { features } = useFeatures();
+  const { revealed: hiddenModeRevealed } = useHiddenMode();
   const qc = useQueryClient();
   const { data: licenseStatus } = useQuery({
     queryKey: ["license-status"],
@@ -852,7 +854,7 @@ const SettingsPage = () => {
                 </label>
                 <div className="space-y-1.5">
                   {(Object.keys(SHORTCUT_LABELS) as (keyof ShortcutBindings)[])
-                    .filter((action) => action !== "reveal_hidden_mode" || features.hidden_mode)
+                    .filter((action) => action !== "reveal_hidden_mode" || hiddenModeRevealed)
                     .map((action) => {
                     const current = shortcuts ?? DEFAULT_SHORTCUTS;
                     const isCapturing = capturingAction === action;
