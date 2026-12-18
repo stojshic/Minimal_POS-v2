@@ -8,6 +8,7 @@ STORE_CONFIG = {
     "name": "Moja Prodavnica",  # Your store name
     "address": "Dejana Brankova 26, Bela Crkva",  # Store address
     "pib": "123123123",  # Your PIB
+    "mb": "",  # Your MB (matični broj)
     "pfr_number": "PFR-001",  # Fiscal device number
     "cashier": "Kasir 1",
     "touch_screen_mode": False,  # UI tuned for tapping (shop+restaurant); off = keyboard/mouse-oriented

@@ -7,6 +7,7 @@ export interface StoreSettings {
   name: string;
   address: string;
   pib: string;
+  mb: string;
   pfr_number: string;
   /** Whether a fiscal device PIN has been saved - the PIN itself is never returned. */
   pin_configured: boolean;
@@ -30,6 +31,7 @@ export const settingsApi = {
     name: string;
     address: string;
     pib: string;
+    mb: string;
     pfr_number: string;
     pin: string;
     fiscal_device_ip: string;

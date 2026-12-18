@@ -173,7 +173,7 @@ const SettingsPage = () => {
     enabled: isAdmin,
   });
   const [form, setForm] = useState({
-    name: "", address: "", pib: "", pfr_number: "", pin: "",
+    name: "", address: "", pib: "", mb: "", pfr_number: "", pin: "",
     fiscal_device_ip: "", fiscal_printer_width: 40 as 40 | 48, printer_mode: "dual" as PrinterMode,
     printer_kitchen_ip: "", printer_bar_ip: "",
   });
@@ -355,6 +355,7 @@ const SettingsPage = () => {
         name: serverSettings.name || "",
         address: serverSettings.address || "",
         pib: serverSettings.pib || "",
+        mb: serverSettings.mb || "",
         pfr_number: serverSettings.pfr_number || "",
         pin: "",
         fiscal_device_ip: serverSettings.fiscal_device_ip || "",
@@ -448,6 +449,7 @@ const SettingsPage = () => {
                   { field: "name", label: "Назив продавнице" },
                   { field: "address", label: "Адреса" },
                   { field: "pib", label: "ПИБ" },
+                  { field: "mb", label: "МБ (матични број)" },
                 ].map(({ field, label }) => (
                   <div key={field}>
                     <label className="text-xs text-muted-foreground mb-1 block">{label}</label>
@@ -848,7 +850,7 @@ const SettingsPage = () => {
                 <>
                   <div className="pt-1 border-t border-border">
                     <label className="text-xs text-muted-foreground mb-2 mt-4 flex items-center gap-1.5">
-                      <Smartphone className="h-3.5 w-3.5" /> Touch-screen мод (важи за продавницу и ресторан)
+                      <Smartphone className="h-3.5 w-3.5" /> Touch-screen мод
                     </label>
                     <div className="grid grid-cols-1 gap-2">
                       {([

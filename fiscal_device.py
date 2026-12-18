@@ -14,6 +14,7 @@ import os
 from datetime import datetime, timezone
 from enum import IntEnum
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 import requests
 
@@ -158,6 +159,7 @@ class FiscalDeviceClient:
     def __init__(self, base_url: str, timeout: float = 5.0):
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self._host = urlparse(self.base_url).hostname or self.base_url
 
     def _request(self, method: str, path: str, **kwargs) -> Any:
         url = f"{self.base_url}{path}"
@@ -182,7 +184,7 @@ class FiscalDeviceClient:
                 reason = "ne odgovara (isteklo vreme čekanja)"
             else:
                 reason = "nije dostupan na ovoj IP adresi (nema mrežne veze)"
-            raise FiscalDeviceError(f"Fiskalni uređaj {reason}: {url}") from exc
+            raise FiscalDeviceError(f"Fiskalni uređaj {reason}: {self._host}") from exc
 
         if response.status_code == 406:
             raise FiscalDeviceError(

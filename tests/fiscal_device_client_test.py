@@ -69,4 +69,8 @@ def test_unreachable_host_raises_fiscal_device_error():
     assert "MaxRetryError" not in message
     assert "NewConnectionError" not in message
     assert "HTTPConnectionPool" not in message
-    assert "127.0.0.1:1" in message
+    # Just the bare IP - no scheme, port or path.
+    assert "127.0.0.1" in message
+    assert "http://" not in message
+    assert ":1" not in message
+    assert "/api/" not in message

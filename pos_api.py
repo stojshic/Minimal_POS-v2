@@ -412,6 +412,7 @@ class StoreSettingsUpdate(BaseModel):
     name: Optional[str] = None
     address: Optional[str] = None
     pib: Optional[str] = None
+    mb: Optional[str] = None
     pfr_number: Optional[str] = None
     pin: Optional[str] = None  # Fiscal device PIN - write-only, see update_settings
     fiscal_device_ip: Optional[str] = None
@@ -2177,7 +2178,7 @@ def get_settings(token_data: dict = Depends(verify_token)):
     # Merge config.py defaults with any saved overrides from settings table
     result = dict(STORE_CONFIG)
     result.pop("cashier", None)
-    for key in ("name", "address", "pib", "pfr_number"):
+    for key in ("name", "address", "pib", "mb", "pfr_number"):
         saved = svc["settings"].get(f"store_{key}")
         if saved is not None:
             result[key] = saved
@@ -2238,7 +2239,7 @@ def update_settings(
     # configured rather than the original placeholder values. Best-effort:
     # the settings DB write above is the real source of truth regardless.
     config_updates: dict = {}
-    for key in ("name", "address", "pib", "pfr_number", "touch_screen_mode", "use_categories"):
+    for key in ("name", "address", "pib", "mb", "pfr_number", "touch_screen_mode", "use_categories"):
         if key in fields:
             config_updates[("STORE_CONFIG", (key,))] = fields[key]
     if "fiscal_device_ip" in fields:
