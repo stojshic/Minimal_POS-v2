@@ -8,11 +8,74 @@ See httpkreator/ for the vendor's own reference docs and example payloads.
 """
 from __future__ import annotations
 
+import json
 import logging
+import os
+from datetime import datetime, timezone
 from enum import IntEnum
 from typing import Any, Optional
 
 import requests
+
+# Test-only: set FISCAL_DEVICE_DRY_RUN=1 to log every would-be request to
+# log.json (in the working directory) instead of sending it to the device.
+# Never enabled by default - remove this and _DRY_RUN_LOG_PATH/_dry_run_*
+# once hardware testing is done, this isn't meant to be a permanent feature.
+_DRY_RUN_LOG_PATH = "log.json"
+
+
+def _dry_run_log(method: str, url: str, headers: Optional[dict], body: Any) -> None:
+    entry = {
+        "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "method": method,
+        "url": url,
+        "headers": headers or {},
+        "body": body,
+    }
+    try:
+        with open(_DRY_RUN_LOG_PATH, "r", encoding="utf-8") as f:
+            entries = json.load(f)
+    except (FileNotFoundError, ValueError):
+        entries = []
+    entries.append(entry)
+    with open(_DRY_RUN_LOG_PATH, "w", encoding="utf-8") as f:
+        json.dump(entries, f, indent=2, ensure_ascii=False)
+
+
+def _dry_run_response(path: str, body: Any) -> Any:
+    """A synthetic but shape-correct response per endpoint, just enough to
+    let the real business logic (PIN/PFR checks, tax-label resolution)
+    carry on as if the device said "OK", without ever touching the network."""
+    if path == "/api/v3/pin":
+        return "0100"
+    if path == "/api/v3/status":
+        return {
+            "isPinRequired": False,
+            # lastInvoiceNumber deliberately omitted - ensure_pfr_matches()
+            # treats that as "nothing to compare against" and skips its
+            # check, instead of comparing against a fake device identity.
+            "currentTaxRates": {
+                "taxCategories": [
+                    {"taxRates": [{"rate": 0.0, "label": "Г"}]},
+                    {"taxRates": [{"rate": 0.0, "label": "А"}]},
+                    {"taxRates": [{"rate": 20.0, "label": "Ђ"}]},
+                    {"taxRates": [{"rate": 10.0, "label": "Е"}]},
+                ],
+            },
+        }
+    if path == "/api/v3/invoices":
+        total = sum(item.get("totalAmount", 0) for item in (body or {}).get("items", []))
+        now = datetime.now().isoformat(timespec="seconds")
+        return {
+            "requestedBy": "DRYRUN",
+            "signedBy": "DRYRUN",
+            "sdcDateTime": now,
+            "invoiceNumber": f"DRYRUN-DRYRUN-{now.replace(':', '').replace('-', '')}",
+            "totalAmount": round(total, 2),
+            "journal": f"[DRY RUN - nije poslato na uređaj]\n{json.dumps(body, indent=2, ensure_ascii=False)}",
+            "messages": "DRY RUN - ništa nije zaista odštampano",
+        }
+    return {}
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +161,10 @@ class FiscalDeviceClient:
 
     def _request(self, method: str, path: str, **kwargs) -> Any:
         url = f"{self.base_url}{path}"
+        if os.environ.get("FISCAL_DEVICE_DRY_RUN"):
+            body = kwargs.get("json")
+            _dry_run_log(method, url, kwargs.get("headers"), body)
+            return _dry_run_response(path, body)
         try:
             response = requests.request(method, url, timeout=self.timeout, **kwargs)
         except requests.RequestException as exc:

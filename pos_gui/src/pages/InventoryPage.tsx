@@ -36,7 +36,7 @@ function ItemDialog({
   const { features } = useFeatures();
   const [form, setForm] = useState<ItemFormData>(
     initial
-      ? { item: initial.item, price: String(initial.price), quantity: String(initial.quantity), barcode: initial.barcode || "", category_id: String(initial.category_id || ""), vat_rate: String(initial.vat_rate || 20) }
+      ? { item: initial.item, price: String(initial.price), quantity: String(initial.quantity), barcode: initial.barcode || "", category_id: String(initial.category_id || ""), vat_rate: String((initial.vat_rate ?? 0.20) * 100) }
       : emptyForm
   );
   const [loading, setLoading] = useState(false);
@@ -60,7 +60,9 @@ function ItemDialog({
         // is simply left out.
         barcode: initial ? form.barcode : (form.barcode || undefined),
         category_id: form.category_id ? parseInt(form.category_id) : undefined,
-        vat_rate: parseFloat(form.vat_rate) || 20,
+        // Backend/DB store vat_rate as a fraction (0.20), but the select
+        // above works in whole percent (20/10/0) for the user - convert here.
+        vat_rate: (parseFloat(form.vat_rate) || 20) / 100,
       });
       onClose();
     } finally {
