@@ -140,7 +140,13 @@ function SaleDetailDrawer({ saleId, onClose }: { saleId: number; onClose: () => 
           className="w-full max-w-lg rounded-2xl border border-border bg-card shadow-card overflow-hidden max-h-[80vh] flex flex-col"
         >
           <div className="flex items-center justify-between border-b border-border px-6 py-4 shrink-0">
-            <h2 className="text-lg font-bold text-foreground font-display">Детаљи продаје #{saleId}</h2>
+            <h2 className="text-lg font-bold text-foreground font-display">
+              {/* The internal database id is meaningless to a cashier - show
+                  the real fiscal receipt number (same one the list and the
+                  printed receipt show), falling back to the id only for
+                  non-fiscal sales that never got one. */}
+              Детаљи продаје #{fiscalTail(data?.sale?.invoice_number) ?? saleId}
+            </h2>
             <button onClick={onClose} className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground transition-colors">
               <X className="h-5 w-5" />
             </button>
