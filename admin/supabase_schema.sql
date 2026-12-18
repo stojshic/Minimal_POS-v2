@@ -35,10 +35,20 @@ CREATE TABLE IF NOT EXISTS licenses (
   -- at: quantities, tables, multi_cashier, b2b. Missing/false = not included
   -- (an existing license with no features set defaults to the base tier).
   features    JSONB       NOT NULL DEFAULT '{}'::jsonb,
+  -- Which product the store bought - decided here, not editable by the
+  -- store itself (config.py's own store_type is only a local fallback, used
+  -- when this check hasn't run yet/fails - see check_license() below and
+  -- GET /api/settings in pos_api.py).
+  store_type  TEXT        NOT NULL DEFAULT 'shop' CHECK (store_type IN ('shop','restaurant')),
   notes       TEXT,
   created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Safe to re-run on a project that already has this table from before
+-- store_type existed - CREATE TABLE above is a no-op there, this adds the
+-- missing column (existing rows default to 'shop').
+ALTER TABLE licenses ADD COLUMN IF NOT EXISTS store_type TEXT NOT NULL DEFAULT 'shop' CHECK (store_type IN ('shop','restaurant'));
 
 -- ── CHECK LOG ─────────────────────────────────────────────────────────────────
 -- One row per daily check-in (not per sale) - lets you see which stores are
@@ -75,14 +85,14 @@ CREATE POLICY "admin_checks"    ON license_checks FOR ALL TO authenticated USING
 -- ── RPC: check_license ────────────────────────────────────────────────────────
 -- Called by LicenseService at most once per calendar day. Validates the PIB
 -- and logs the check-in as a side effect, in one round trip.
--- Returns { valid:true, type, expires_at, customer, features } or { valid:false, reason }
+-- Returns { valid:true, type, expires_at, customer, features, store_type } or { valid:false, reason }
 CREATE OR REPLACE FUNCTION check_license(pib_in TEXT, app_ver TEXT DEFAULT NULL)
 RETURNS JSON LANGUAGE plpgsql SECURITY DEFINER AS $$
 DECLARE
   lic RECORD;
   result JSON;
 BEGIN
-  SELECT l.type, l.expires_at, l.active, l.features,
+  SELECT l.type, l.expires_at, l.active, l.features, l.store_type,
          c.name AS customer_name, c.company AS customer_company
   INTO   lic
   FROM   licenses l
@@ -108,7 +118,8 @@ BEGIN
     'type',       lic.type,
     'expires_at', lic.expires_at,
     'customer',   COALESCE(lic.customer_company, lic.customer_name),
-    'features',   COALESCE(lic.features, '{}'::jsonb)
+    'features',   COALESCE(lic.features, '{}'::jsonb),
+    'store_type', lic.store_type
   );
 END;
 $$;

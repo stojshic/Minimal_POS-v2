@@ -15,6 +15,11 @@ export interface LicenseStatus {
   warning: string | null;
   expires_at: string | null;
   features: LicenseFeatures;
+  /** null until this store's first successful license check (new install,
+   * DEMO, or an old check still cached) - GET /api/settings's own
+   * store_type is what actually drives the UI, falling back to config.py
+   * until this is known. */
+  store_type: "shop" | "restaurant" | null;
 }
 
 export const licenseApi = {

@@ -718,6 +718,7 @@ def _license_status_response(license_service: LicenseService) -> dict:
         "warning": license_service.get_expiry_warning(),
         "expires_at": status.get("expires_at"),
         "features": license_service.get_features(),
+        "store_type": status.get("store_type"),
     }
 
 
@@ -2191,6 +2192,14 @@ def get_settings(token_data: dict = Depends(verify_token)):
     # Merge config.py defaults with any saved overrides from settings table
     result = dict(STORE_CONFIG)
     result.pop("cashier", None)
+    # Which product this store bought (shop vs. restaurant) is decided by the
+    # license, not locally - otherwise anyone could unlock restaurant mode
+    # for free by editing config.py themselves. config.py's own store_type
+    # above is only the fallback for before this ever checks in (new install,
+    # DEMO, offline) or an old schema/RPC that doesn't return one yet.
+    license_store_type = svc["license"].get_status().get("store_type")
+    if license_store_type in ("shop", "restaurant"):
+        result["store_type"] = license_store_type
     for key in ("name", "address", "pib", "mb", "pfr_number"):
         saved = svc["settings"].get(f"store_{key}")
         if saved is not None:
