@@ -2134,10 +2134,10 @@ def create_user(
 ):
     svc = get_services()
     _validate_pin(req.pin, req.role)
+    # No exception for a first/only cashier - a license without multi_cashier
+    # is a genuinely single-user (admin-only) install; see kiosk_login above.
     if req.role != "admin" and not svc["license"].has_feature("multi_cashier"):
-        existing_cashiers = [u for u in svc["user_repo"].get_all_users() if u["role"] != "admin"]
-        if existing_cashiers:
-            raise HTTPException(status_code=403, detail="Dodatak \"multi_cashier\" nije aktivan za ovu licencu")
+        raise HTTPException(status_code=403, detail="Dodatak \"multi_cashier\" nije aktivan za ovu licencu")
     try:
         user_id = svc["user_repo"].create_user(
             username=req.username,

@@ -53,6 +53,21 @@ function UserMenu() {
     navigate("/login", { replace: true });
   }
 
+  // A truly single-user install has no account to show, switch, or log out
+  // of, and nothing to manage on /users - just a plain link to Settings,
+  // not a dropdown pretending there's an identity or other accounts here.
+  if (isKiosk) {
+    return (
+      <Link
+        to="/settings"
+        className="flex items-center gap-2 rounded-md px-2 py-1.5 text-sm font-medium text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+      >
+        <Settings className="h-4 w-4" />
+        <span className="hidden md:inline">Подешавања</span>
+      </Link>
+    );
+  }
+
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -88,14 +103,10 @@ function UserMenu() {
             <Repeat className="h-4 w-4 mr-2" /> Промени корисника
           </DropdownMenuItem>
         )}
-        {!isKiosk && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => logout()} className="text-destructive focus:text-destructive">
-              <LogOut className="h-4 w-4 mr-2" /> Одјава
-            </DropdownMenuItem>
-          </>
-        )}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => logout()} className="text-destructive focus:text-destructive">
+          <LogOut className="h-4 w-4 mr-2" /> Одјава
+        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );

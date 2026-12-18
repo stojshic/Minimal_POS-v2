@@ -163,8 +163,9 @@ const UsersPage = () => {
     queryFn: () => usersApi.list(),
   });
 
-  const nonAdminCount = users.filter((u: any) => u.role !== "admin").length;
-  const canAddCashier = features.multi_cashier || nonAdminCount === 0;
+  // No free first cashier - a license without multi_cashier is genuinely
+  // single-user (admin-only), matching the backend's own check.
+  const canAddCashier = features.multi_cashier;
 
   const createMutation = useMutation({
     mutationFn: (d: any) => usersApi.create(d),
