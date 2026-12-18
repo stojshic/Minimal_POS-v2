@@ -162,7 +162,7 @@ class FiscalDeviceClient:
     def _request(self, method: str, path: str, **kwargs) -> Any:
         url = f"{self.base_url}{path}"
         if os.environ.get("FISCAL_DEVICE_DRY_RUN"):
-            body = kwargs.get("json")
+            body = kwargs["json"] if "json" in kwargs else kwargs.get("data")
             _dry_run_log(method, url, kwargs.get("headers"), body)
             return _dry_run_response(path, body)
         try:
@@ -201,11 +201,19 @@ class FiscalDeviceClient:
             return response.text
 
     def verify_pin(self, pin: str) -> str:
-        """POST /api/v3/pin - returns the general status code (e.g. "0100")."""
+        """POST /api/v3/pin - returns the general status code (e.g. "0100").
+
+        The body is the bare PIN digits as plain text (e.g. 1234), NOT a
+        JSON-quoted string ("1234") - confirmed against a real device: a
+        JSON-quoted body comes back "2100" (wrong PIN) even for the correct
+        PIN, because the device forwards the raw body straight to the smart
+        card for comparison rather than JSON-decoding it first. The
+        Content-Type header is still application/json regardless, per the
+        manual."""
         result = self._request(
             "POST", "/api/v3/pin",
             headers={"Accept": "application/json", "Content-Type": "application/json"},
-            json=pin,
+            data=pin,
         )
         return result if isinstance(result, str) else str(result)
 

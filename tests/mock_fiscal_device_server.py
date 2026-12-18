@@ -49,6 +49,11 @@ class _Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length) if length else b""
         return json.loads(raw) if raw else None
 
+    def _read_raw(self):
+        length = int(self.headers.get("Content-Length", 0))
+        raw = self.rfile.read(length) if length else b""
+        return raw.decode("utf-8")
+
     def do_GET(self):  # noqa: N802 (BaseHTTPRequestHandler's naming convention)
         state = self.state
         if self.path == "/api/v3/status":
@@ -85,7 +90,9 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         state = self.state
         if self.path == "/api/v3/pin":
-            pin = self._read_json()
+            # Bare digits as plain text, NOT a JSON-quoted string - matches
+            # the real device, confirmed against actual hardware.
+            pin = self._read_raw()
             if pin == state.correct_pin:
                 state.pin_verified = True
                 self._send_json(200, "0100")
