@@ -193,7 +193,11 @@ export function Layout({ children }: { children: ReactNode }) {
   const visibleAdminNav = isAdmin
     ? adminNav.filter((item) =>
         (!item.feature || features[item.feature]) &&
-        (item.path !== "/categories" || settings?.use_categories !== false)
+        (item.path !== "/categories" || settings?.use_categories !== false) &&
+        // Tables are a restaurant-only concept - hide the nav item in shop
+        // mode even if the license's "tables" feature happens to be on
+        // (e.g. a full-package shop customer).
+        (item.path !== "/tables" || settings?.store_type === "restaurant")
       )
     : [];
   const navItems = isAdmin

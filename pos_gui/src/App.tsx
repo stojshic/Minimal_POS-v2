@@ -83,6 +83,17 @@ function FeatureRoute({ feature, children }: { feature: keyof LicenseFeatures; c
   return <>{children}</>;
 }
 
+function RestaurantOnlyRoute({ children }: { children: ReactNode }) {
+  const { data: settings, isLoading } = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => settingsApi.get(),
+    staleTime: 5 * 60_000,
+  });
+  if (isLoading) return null;
+  if (settings?.store_type !== "restaurant") return <Navigate to="/" replace />;
+  return <>{children}</>;
+}
+
 function AppRoutes() {
   const { token } = useAuth();
 
@@ -108,7 +119,7 @@ function AppRoutes() {
                   <Route path="/sales" element={<SalesHistoryPage />} />
                   <Route path="/customers" element={<AdminRoute><FeatureRoute feature="b2b"><CustomersPage /></FeatureRoute></AdminRoute>} />
                   <Route path="/suppliers" element={<AdminRoute><FeatureRoute feature="quantities"><SuppliersPage /></FeatureRoute></AdminRoute>} />
-                  <Route path="/tables" element={<AdminRoute><FeatureRoute feature="tables"><TableSetupPage /></FeatureRoute></AdminRoute>} />
+                  <Route path="/tables" element={<AdminRoute><RestaurantOnlyRoute><FeatureRoute feature="tables"><TableSetupPage /></FeatureRoute></RestaurantOnlyRoute></AdminRoute>} />
                   <Route path="*" element={<NotFound />} />
                 </Routes>
               </Suspense>
