@@ -67,13 +67,16 @@ try {
     $needsNodeModules = -not (Test-Path "pos_gui\node_modules")
     $needsBuild = -not (Test-Path "pos_gui\dist\index.html")
 
-    if ($needsNodeModules -or $needsBuild) {
+    # node_modules alone being absent doesn't matter if dist is already built -
+    # a customer package ships dist\ without node_modules on purpose, to skip
+    # npm entirely. Only actually needing to build should require npm.
+    if ($needsBuild) {
         if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
             Fail "Node.js/npm was not found on PATH, and pos_gui\dist isn't already built. Install Node.js from https://nodejs.org, then try again."
         }
     }
 
-    if ($needsNodeModules) {
+    if ($needsNodeModules -and $needsBuild) {
         Write-Host "Installing frontend dependencies (npm install, this can take a few minutes)..."
         Push-Location pos_gui
         npm install
