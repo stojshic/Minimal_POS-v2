@@ -422,7 +422,7 @@ class StoreSettingsUpdate(BaseModel):
     printer_bar_ip: Optional[str] = None
     touch_screen_mode: Optional[bool] = None
     use_categories: Optional[bool] = None
-    on_screen_keyboard: Optional[bool] = None
+    on_screen_keyboard: Optional[str] = None  # "off" | "under_search" | "bottom"
 
 
 class FiscalConnectionTestRequest(BaseModel):
@@ -2265,9 +2265,15 @@ def get_settings(token_data: dict = Depends(verify_token)):
     result["use_categories"] = bool(svc["settings"].get_int(
         "store_use_categories", int(STORE_CONFIG.get("use_categories", True))
     ))
-    result["on_screen_keyboard"] = bool(svc["settings"].get_int(
-        "store_on_screen_keyboard", int(STORE_CONFIG.get("on_screen_keyboard", False))
-    ))
+    raw_on_screen_keyboard = svc["settings"].get("store_on_screen_keyboard")
+    if raw_on_screen_keyboard in ("off", "under_search", "bottom"):
+        result["on_screen_keyboard"] = raw_on_screen_keyboard
+    elif raw_on_screen_keyboard is not None:
+        # Migrates the old on/off storage ("1"/"0") from before this was a
+        # 3-way choice - "on" meant "under_search", the only mode back then.
+        result["on_screen_keyboard"] = "under_search" if raw_on_screen_keyboard == "1" else "off"
+    else:
+        result["on_screen_keyboard"] = STORE_CONFIG.get("on_screen_keyboard", "off")
     return result
 
 

@@ -1,6 +1,7 @@
 import api from "./api";
 
 export type PrinterMode = "dual" | "single" | "fiscal";
+export type OnScreenKeyboardMode = "off" | "under_search" | "bottom";
 
 export interface StoreSettings {
   store_type: "shop" | "restaurant";
@@ -23,9 +24,11 @@ export interface StoreSettings {
   touch_screen_mode: boolean;
   /** Whether category tabs/filters are shown at all, or everything is one flat list. */
   use_categories: boolean;
-  /** Shows a tap keyboard (letters, numbers, backspace, enter) under
-   * Pretraga, for terminals with no physical keyboard attached. */
-  on_screen_keyboard: boolean;
+  /** Shows a tap keyboard (letters, numbers, backspace, enter) for
+   * terminals with no physical keyboard attached - "off", docked under
+   * Pretraga ("under_search"), or pinned to the bottom of the screen
+   * ("bottom"). */
+  on_screen_keyboard: OnScreenKeyboardMode;
 }
 
 export const settingsApi = {
@@ -44,7 +47,7 @@ export const settingsApi = {
     printer_bar_ip: string;
     touch_screen_mode: boolean;
     use_categories: boolean;
-    on_screen_keyboard: boolean;
+    on_screen_keyboard: OnScreenKeyboardMode;
   }>) =>
     api.put("/settings", data).then((r) => r.data),
   getTheme: (): Promise<{ theme_id: string }> =>

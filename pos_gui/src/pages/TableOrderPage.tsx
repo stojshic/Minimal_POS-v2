@@ -369,7 +369,7 @@ const TableOrderPage = () => {
           onKeyDown={handleSearchKey}
           onFocusChange={setSearchFocused}
         />
-        {settings?.on_screen_keyboard && searchFocused && (
+        {settings?.on_screen_keyboard === "under_search" && searchFocused && (
           <OnScreenKeyboard
             value={search}
             onChange={setSearch}
@@ -656,6 +656,16 @@ const TableOrderPage = () => {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {settings?.on_screen_keyboard === "bottom" && searchFocused && (
+        <div className="fixed inset-x-0 bottom-0 z-40 border-t border-border bg-card/95 backdrop-blur-sm p-3">
+          <OnScreenKeyboard
+            value={search}
+            onChange={setSearch}
+            onEnter={() => handleSearchKey({ key: "Enter", preventDefault: () => {} } as React.KeyboardEvent<HTMLInputElement>)}
+          />
+        </div>
+      )}
     </div>
   );
 };

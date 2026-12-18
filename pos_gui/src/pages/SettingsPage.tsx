@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { motion } from "framer-motion";
 import { Save, Store, Receipt, ShieldCheck, KeyRound, RefreshCw, Cpu, Printer, Smartphone, Tags, Keyboard } from "lucide-react";
-import { settingsApi, PosPreferences, DEFAULT_POS_PREFERENCES, PrinterMode, ShortcutBindings, DEFAULT_SHORTCUTS } from "@/api/settings";
+import { settingsApi, PosPreferences, DEFAULT_POS_PREFERENCES, PrinterMode, ShortcutBindings, DEFAULT_SHORTCUTS, OnScreenKeyboardMode } from "@/api/settings";
 import { authApi } from "@/api/auth";
 import { licenseApi } from "@/api/license";
 import { useToast } from "@/hooks/use-toast";
@@ -345,7 +345,7 @@ const SettingsPage = () => {
   });
 
   const onScreenKeyboardMutation = useMutation({
-    mutationFn: (value: boolean) => settingsApi.update({ on_screen_keyboard: value }),
+    mutationFn: (value: OnScreenKeyboardMode) => settingsApi.update({ on_screen_keyboard: value }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["settings"] });
       toast({ description: "Подешавање сачувано" });
@@ -953,11 +953,12 @@ const SettingsPage = () => {
                     </label>
                     <div className="grid grid-cols-1 gap-2">
                       {([
-                        { value: true, label: "Укључено (приказује се испод Претраге)" },
-                        { value: false, label: "Искључено (користи се физичка тастатура)" },
+                        { value: "under_search" as OnScreenKeyboardMode, label: "Укључено (испод претраге)" },
+                        { value: "bottom" as OnScreenKeyboardMode, label: "Укључено (доњи део екрана)" },
+                        { value: "off" as OnScreenKeyboardMode, label: "Искључено (користи се физичка тастатура)" },
                       ]).map(({ value, label }) => (
                         <button
-                          key={String(value)}
+                          key={value}
                           onClick={() => onScreenKeyboardMutation.mutate(value)}
                           disabled={onScreenKeyboardMutation.isPending}
                           className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target disabled:opacity-50 ${
