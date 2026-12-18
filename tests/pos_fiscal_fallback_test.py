@@ -1,7 +1,11 @@
 """
-POSService._print_fiscal_receipt must never block a sale on a fiscal-device
-failure, and must prefer the real device's own journal text when it
-succeeds. These are pure unit tests - no repos/DB/network involved.
+POSService._print_fiscal_receipt falls back to the text-only simulation
+only when no real device is configured at all (or in DEMO mode); when a
+real device IS configured, a failed call must raise FiscalDeviceError
+straight up rather than silently simulating a receipt, so sell_items() can
+abort the sale instead of recording one the device never confirmed. Also
+must prefer the real device's own journal text when it succeeds. These are
+pure unit tests - no repos/DB/network involved.
 """
 import pytest
 
@@ -47,10 +51,10 @@ class _RaisingFiscalDevice:
         raise FiscalDeviceError("device unreachable")
 
 
-def test_falls_back_to_simulation_when_device_call_fails():
+def test_raises_when_real_device_is_configured_and_call_fails():
     pos = _make_pos_service(fiscal_device_service=_RaisingFiscalDevice())
-    text = pos._print_fiscal_receipt(_sale_data())
-    assert "Pepsi" in text  # simulation path still produced a usable receipt
+    with pytest.raises(FiscalDeviceError):
+        pos._print_fiscal_receipt(_sale_data())
 
 
 class _SucceedingFiscalDevice:

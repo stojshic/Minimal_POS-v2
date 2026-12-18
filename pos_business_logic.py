@@ -371,11 +371,16 @@ class POSService:
     def _print_fiscal_receipt(self, sale_data: dict) -> str:
         """
         Creates a real fiscal invoice on a configured device (see
-        FISCAL_DEVICE_CONFIG) when available; falls back to
-        FiscalReceipt's text-only simulation otherwise, or if the device
-        call fails for any reason. The sale itself is never blocked by a
-        device failure either way. DEMO mode - Broj PFR explicitly set to
-        "DEMO", or the real license invalid/expired - skips the real
+        FISCAL_DEVICE_CONFIG) when available. Falls back to FiscalReceipt's
+        text-only simulation only when no real device is configured at
+        all (or in DEMO mode - see below) - if a real device IS configured
+        and its call fails, this raises FiscalDeviceError straight to the
+        caller instead of silently simulating a receipt, since a sale must
+        never be recorded as fiscally completed when the device never
+        actually confirmed it. sell_items() relies on this to abort the
+        whole sale (nothing written to Istorija) before the device gives a
+        real "0100"/invoice response. DEMO mode - Broj PFR explicitly set
+        to "DEMO", or the real license invalid/expired - skips the real
         device/license check entirely and always synthesizes a receipt
         instead - see LicenseService.is_demo_mode and _print_demo_receipt.
         """
@@ -383,18 +388,13 @@ class POSService:
             return self._print_demo_receipt(sale_data)
         fiscal_mode = self._is_fiscal_mode()
         if self.fiscal_device:
-            try:
-                result = self.fiscal_device.print_sale_receipt(sale_data, fiscal_mode=fiscal_mode)
-                sale_data['fiscal_result'] = result
-                text = result.get('journal') or ''
-                if result.get('verificationUrl'):
-                    text = f"{text}\n{result['verificationUrl']}\n"
-                if text:
-                    return text
-            except FiscalDeviceError as exc:
-                logger.error(
-                    "Fiskalni uređaj nije uspeo da odštampa račun, prelazim na simulaciju: %s", exc
-                )
+            result = self.fiscal_device.print_sale_receipt(sale_data, fiscal_mode=fiscal_mode)
+            sale_data['fiscal_result'] = result
+            text = result.get('journal') or ''
+            if result.get('verificationUrl'):
+                text = f"{text}\n{result['verificationUrl']}\n"
+            if text:
+                return text
         return self.fiscal_printer.generate_receipt(sale_data, fiscal_mode=fiscal_mode)
 
     def _save_fiscal_result(self, sale_id: int, sale_data: dict, kind: str = 'sale') -> None:
@@ -520,7 +520,15 @@ class POSService:
                     },
                     'customer_info': customer_info
                 }
-                receipt_text = self._print_fiscal_receipt(sale_data)
+                try:
+                    receipt_text = self._print_fiscal_receipt(sale_data)
+                except FiscalDeviceError as exc:
+                    # Device never confirmed this sale - nothing gets
+                    # written (no unified_sales row, no inventory deduction,
+                    # no fiscal_invoices row), and the cashier sees the
+                    # device's own error message instead of a silently
+                    # simulated receipt.
+                    return SaleResult(success=False, message=f"Fiskalni uređaj: {exc}")
             else:
                 # Non-fiscal settlement or sponsor consumption: no fiscal
                 # receipt, no fiscal receipt-number consumed.
