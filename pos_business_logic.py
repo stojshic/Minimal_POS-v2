@@ -172,7 +172,7 @@ class LicenseService:
             return True
         return self.get_status().get("demo", False) or not self.is_fiscal_mode()
 
-    FEATURE_NAMES = ("quantities", "tables", "multi_cashier", "b2b")
+    FEATURE_NAMES = ("quantities", "tables", "multi_cashier", "b2b", "hidden_mode")
 
     def has_feature(self, name: str) -> bool:
         """Whether a paid add-on is active for this store. Fails closed:

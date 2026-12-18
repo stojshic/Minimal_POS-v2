@@ -441,9 +441,12 @@ class PosPreferences(BaseModel):
 
 class ShortcutBindings(BaseModel):
     """Per-cashier keyboard bindings for the keyboard-oriented shop Kasa
-    screen. Stored as KeyboardEvent.code strings (e.g. "NumpadAdd",
-    "Slash", "F9") rather than .key, so a binding is layout-independent and
-    distinguishes e.g. the numpad + from other keys that also produce "+"."""
+    screen (plus reveal_hidden_mode, which applies everywhere). Stored as
+    KeyboardEvent.code strings (e.g. "NumpadAdd", "Slash", "F9") rather than
+    .key, so a binding is layout-independent and distinguishes e.g. the
+    numpad + from other keys that also produce "+", optionally prefixed with
+    one or more modifiers joined by "+" (e.g. "Ctrl+Slash", "Ctrl+Alt+F12") -
+    see pos_gui's useShortcuts.ts for the matching parser."""
     checkout: str = "NumpadAdd"
     confirm_payment: str = "NumpadAdd"
     toggle_cart_slot: str = "Slash"
@@ -453,6 +456,11 @@ class ShortcutBindings(BaseModel):
     payment_card: str = "F6"
     payment_combo: str = "F7"
     payment_wire_transfer: str = "F8"
+    # Only ever shown/editable in the GUI when the store's license includes
+    # the hidden_mode add-on (see LicenseService.FEATURE_NAMES) - otherwise
+    # HiddenModeContext never attaches a listener at all, so this binding
+    # does nothing regardless of its value.
+    reveal_hidden_mode: str = "Ctrl+F12"
 
 
 class PaymentTypeEditPermission(BaseModel):

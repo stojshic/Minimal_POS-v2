@@ -32,8 +32,9 @@ CREATE TABLE IF NOT EXISTS licenses (
   expires_at  TIMESTAMPTZ,
   active      BOOLEAN     NOT NULL DEFAULT TRUE,
   -- Paid add-ons for this store, on top of the base POS. Keys the app looks
-  -- at: quantities, tables, multi_cashier, b2b. Missing/false = not included
-  -- (an existing license with no features set defaults to the base tier).
+  -- at: quantities, tables, multi_cashier, b2b, hidden_mode. Missing/false =
+  -- not included (an existing license with no features set defaults to the
+  -- base tier).
   features    JSONB       NOT NULL DEFAULT '{}'::jsonb,
   -- Which product the store bought - decided here, not editable by the
   -- store itself (config.py's own store_type is only a local fallback, used

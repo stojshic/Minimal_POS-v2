@@ -6,6 +6,7 @@ const DEFAULT_FEATURES: LicenseFeatures = {
   tables: false,
   multi_cashier: false,
   b2b: false,
+  hidden_mode: false,
 };
 
 export function useFeatures() {

@@ -531,6 +531,9 @@
           <label style="display:flex;align-items:center;gap:6px;font-size:13px;font-weight:400">
             <input type="checkbox" id="feat-b2b"> B2B (kupci, eFaktura)
           </label>
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;font-weight:400">
+            <input type="checkbox" id="feat-hidden_mode"> Skriveni režim (Ctrl+F12)
+          </label>
         </div>
         <div class="field-hint">Bez ovoga, firma ima samo osnovni POS (prodaja, fiskalni računi, jedan nalog).</div>
       </div>
@@ -844,7 +847,7 @@ function renderLicenseRows(list) {
   }).join('');
 }
 
-const FEATURE_KEYS = ['quantities', 'tables', 'multi_cashier', 'b2b'];
+const FEATURE_KEYS = ['quantities', 'tables', 'multi_cashier', 'b2b', 'hidden_mode'];
 
 function setFeatureCheckboxes(features) {
   const f = features || {};
@@ -1140,7 +1143,7 @@ function licTypeLabel(type) {
   return { monthly: 'Mesečna', yearly: 'Godišnja' }[type] || type;
 }
 
-const FEATURE_LABELS = { quantities: 'Količine', tables: 'Stolovi', multi_cashier: 'Više kasira', b2b: 'B2B' };
+const FEATURE_LABELS = { quantities: 'Količine', tables: 'Stolovi', multi_cashier: 'Više kasira', b2b: 'B2B', hidden_mode: 'Skriveni režim' };
 
 function featureBadges(features) {
   const f = features || {};

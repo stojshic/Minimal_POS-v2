@@ -23,6 +23,7 @@ const SHORTCUT_LABELS: Record<keyof ShortcutBindings, string> = {
   payment_card: "Начин плаћања: Картица",
   payment_combo: "Начин плаћања: Комбо",
   payment_wire_transfer: "Начин плаћања: Уплата",
+  reveal_hidden_mode: "Откриј скривени режим",
 };
 
 const CODE_DISPLAY: Record<string, string> = {
@@ -35,11 +36,36 @@ const CODE_DISPLAY: Record<string, string> = {
   Space: "Space",
 };
 
-function formatShortcutCode(code: string): string {
+/** KeyboardEvent.code values for the modifier keys themselves - held alone,
+ * these aren't a usable base key, so capture keeps waiting past them. */
+const MODIFIER_CODES = new Set([
+  "ControlLeft", "ControlRight", "AltLeft", "AltRight",
+  "ShiftLeft", "ShiftRight", "MetaLeft", "MetaRight",
+]);
+
+function formatBaseCode(code: string): string {
   if (CODE_DISPLAY[code]) return CODE_DISPLAY[code];
   if (code.startsWith("Key")) return code.slice(3);
   if (code.startsWith("Digit")) return code.slice(5);
   return code;
+}
+
+/** Renders a stored binding like "Ctrl+Alt+Slash" as "Ctrl + Alt + /". */
+function formatShortcutCode(binding: string): string {
+  const parts = binding.split("+");
+  const base = formatBaseCode(parts[parts.length - 1]);
+  const modifiers = parts.slice(0, -1);
+  return [...modifiers, base].join(" + ");
+}
+
+/** Encodes whichever of Ctrl/Alt/Shift were held during capture as a
+ * "Ctrl+Alt+Slash"-style prefix - see useShortcuts.ts's parser. */
+function encodeShortcutBinding(e: KeyboardEvent): string {
+  const modifiers: string[] = [];
+  if (e.ctrlKey) modifiers.push("Ctrl");
+  if (e.altKey) modifiers.push("Alt");
+  if (e.shiftKey) modifiers.push("Shift");
+  return [...modifiers, e.code].join("+");
 }
 
 const RECEIPT_CLOSE_OPTIONS = [
@@ -341,8 +367,12 @@ const SettingsPage = () => {
         setCapturingAction(null);
         return;
       }
+      // A lone Ctrl/Alt/Shift press isn't a usable binding by itself (it's
+      // meant to be held *with* a base key) - keep waiting for that key
+      // instead of saving something like "Ctrl+ControlLeft".
+      if (MODIFIER_CODES.has(e.code)) return;
       const current = shortcuts ?? DEFAULT_SHORTCUTS;
-      shortcutsMutation.mutate({ ...current, [capturingAction as keyof ShortcutBindings]: e.code });
+      shortcutsMutation.mutate({ ...current, [capturingAction as keyof ShortcutBindings]: encodeShortcutBinding(e) });
       setCapturingAction(null);
     }
     window.addEventListener("keydown", handler, true);
@@ -821,7 +851,9 @@ const SettingsPage = () => {
                   <Keyboard className="h-3.5 w-3.5" /> Кратки тастери тастатуре (лично, важи само за тебе)
                 </label>
                 <div className="space-y-1.5">
-                  {(Object.keys(SHORTCUT_LABELS) as (keyof ShortcutBindings)[]).map((action) => {
+                  {(Object.keys(SHORTCUT_LABELS) as (keyof ShortcutBindings)[])
+                    .filter((action) => action !== "reveal_hidden_mode" || features.hidden_mode)
+                    .map((action) => {
                     const current = shortcuts ?? DEFAULT_SHORTCUTS;
                     const isCapturing = capturingAction === action;
                     return (

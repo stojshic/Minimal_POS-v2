@@ -106,9 +106,12 @@ export const DEFAULT_POS_PREFERENCES: PosPreferences = {
 };
 
 /** Keyboard-shortcut actions available on the keyboard-oriented shop Kasa
- * screen. Values are `KeyboardEvent.code` strings (e.g. "NumpadAdd",
- * "Slash", "F9"), not `.key` - layout-independent, and distinguishes the
- * numpad + from other keys that also produce "+". */
+ * screen (plus reveal_hidden_mode, which applies everywhere, not just shop
+ * mode). Values are `KeyboardEvent.code` strings (e.g. "NumpadAdd", "Slash",
+ * "F9"), not `.key` - layout-independent, and distinguishes the numpad +
+ * from other keys that also produce "+" - optionally prefixed with one or
+ * more modifiers joined by "+" (e.g. "Ctrl+Slash", "Ctrl+Alt+F12"); see
+ * useShortcuts.ts's matches() for the parser. */
 export interface ShortcutBindings {
   checkout: string;
   confirm_payment: string;
@@ -119,6 +122,9 @@ export interface ShortcutBindings {
   payment_card: string;
   payment_combo: string;
   payment_wire_transfer: string;
+  /** Only shown/editable in Settings when the license's hidden_mode add-on
+   * is active - see useFeatures(). */
+  reveal_hidden_mode: string;
 }
 
 export const DEFAULT_SHORTCUTS: ShortcutBindings = {
@@ -131,4 +137,5 @@ export const DEFAULT_SHORTCUTS: ShortcutBindings = {
   payment_card: "F6",
   payment_combo: "F7",
   payment_wire_transfer: "F8",
+  reveal_hidden_mode: "Ctrl+F12",
 };

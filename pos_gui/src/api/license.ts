@@ -5,6 +5,9 @@ export interface LicenseFeatures {
   tables: boolean;
   multi_cashier: boolean;
   b2b: boolean;
+  /** Whether Ctrl+F12 (or a store-configured equivalent, see ShortcutBindings'
+   * reveal_hidden_mode) does anything at all - see HiddenModeContext. */
+  hidden_mode: boolean;
 }
 
 export interface LicenseStatus {
