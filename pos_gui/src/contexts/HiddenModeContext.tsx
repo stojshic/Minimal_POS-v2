@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, ReactNode } from "react";
 import { useLocation } from "react-router-dom";
+import { useAuth } from "@/contexts/AuthContext";
 import { useFeatures } from "@/hooks/useFeatures";
 import { useShortcuts } from "@/hooks/useShortcuts";
 
@@ -25,8 +26,12 @@ const HiddenModeContext = createContext<HiddenModeContextValue>({ revealed: fals
 export function HiddenModeProvider({ children }: { children: ReactNode }) {
   const [revealed, setRevealed] = useState(false);
   const location = useLocation();
-  const { features } = useFeatures();
-  const { matches } = useShortcuts();
+  const { token } = useAuth();
+  // This provider is mounted above the Router, so it's also active on
+  // /login with no session at all - these must never fire unauthenticated
+  // requests there (including right as a logout is clearing the token).
+  const { features } = useFeatures({ enabled: !!token });
+  const { matches } = useShortcuts({ enabled: !!token });
 
   useEffect(() => {
     // Without the hidden_mode add-on, this listener must not even attach -

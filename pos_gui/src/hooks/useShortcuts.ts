@@ -22,11 +22,12 @@ function parseBinding(binding: string): { modifiers: ModifierName[]; code: strin
   return { modifiers, code };
 }
 
-export function useShortcuts() {
+export function useShortcuts(options?: { enabled?: boolean }) {
   const { data } = useQuery({
     queryKey: ["shortcuts"],
     queryFn: () => settingsApi.getShortcuts(),
     staleTime: 5 * 60_000,
+    enabled: options?.enabled ?? true,
   });
   const bindings = data ?? DEFAULT_SHORTCUTS;
 
