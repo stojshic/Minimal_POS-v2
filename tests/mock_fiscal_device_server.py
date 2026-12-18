@@ -28,6 +28,7 @@ class MockDeviceState:
         ]
         self.invoices_received: List[dict] = []
         self.next_invoice_number = 1
+        self.auto_print_calls: List[bool] = []
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -130,8 +131,15 @@ class _Handler(BaseHTTPRequestHandler):
             })
             return
 
+        if self.path == "/api/datecs/post_settings":
+            body = self._read_json()
+            if body and "auto_print" in body:
+                state.auto_print_calls.append(bool(int(body["auto_print"])))
+            self._send_json(200, {"status": "ok"})
+            return
+
         if self.path in (
-            "/api/datecs/post_settings", "/api/datecs/post_free_text",
+            "/api/datecs/post_free_text",
             "/api/datecs/open_drawer", "/api/datecs/ex_disp_ctrl",
         ):
             self._read_json()

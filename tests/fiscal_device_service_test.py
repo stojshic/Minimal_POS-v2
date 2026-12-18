@@ -57,6 +57,30 @@ def test_create_invoice_happy_path(mock_device):
     assert sent["items"][1]["labels"] == ["Đ"]
 
 
+def test_create_invoice_restores_auto_print(mock_device):
+    """A prior free-text ticket may have left auto-print off - a real
+    invoice must always force it back on first, per the manual."""
+    state, base_url = mock_device
+    service = FiscalDeviceService(base_url, pin="1111")
+
+    service.create_invoice(_sale_data(), invoice_type=InvoiceType.NORMAL,
+                            transaction_type=TransactionType.SALE)
+
+    assert state.auto_print_calls[-1] is True
+
+
+def test_print_free_text_disables_auto_print_first(mock_device):
+    """Per the manual, free-text printing is silently ineffective unless
+    auto-print of the fiscal receipt is off first."""
+    state, base_url = mock_device
+    service = FiscalDeviceService(base_url, pin="1111")
+
+    ok, _ = service.print_free_text("=== KUHINJA ===\r\nPepsi x1\r\n")
+
+    assert ok
+    assert state.auto_print_calls[-1] is False
+
+
 def test_split_payment_builds_two_entries(mock_device):
     state, base_url = mock_device
     service = FiscalDeviceService(base_url, pin="1111")

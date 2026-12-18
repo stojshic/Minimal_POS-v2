@@ -185,6 +185,11 @@ class FiscalDeviceService:
         with self._lock:
             self.ensure_pin_verified()
             self.ensure_pfr_matches()
+            # A prior free-text kitchen/bill ticket (see print_free_text)
+            # may have left auto-print off on the device - restore it
+            # unconditionally so every real fiscal sale/refund still
+            # prints its own receipt automatically, per the manual.
+            self.client.set_auto_print(True)
 
             items = sale_data["items"]
             total_amount = sum(i.get("total", i["price"] * i["quantity"]) for i in items)
@@ -230,6 +235,9 @@ class FiscalDeviceService:
         try:
             with self._lock:
                 self.ensure_pin_verified()
+                # Per the manual: free-text printing is silently ineffective
+                # unless auto-print of the fiscal receipt is off first.
+                self.client.set_auto_print(False)
                 lines = text.replace("\r\n", "\n").split("\n")
                 self.client.post_free_text("".join(f"{line}\r\n" for line in lines))
                 return True, "Odštampano na fiskalnom uređaju"
