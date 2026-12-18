@@ -90,6 +90,9 @@ export const salesApi = {
   get: (id: number) =>
     api.get(`/sales/${id}`).then((r) => r.data),
 
+  getByInvoiceTail: (tail: string) =>
+    api.get(`/sales/by-invoice/${encodeURIComponent(tail)}`).then((r) => r.data),
+
   getRefundable: (id: number): Promise<{ sale_id: number; items: RefundableItem[] }> =>
     api.get(`/sales/${id}/refundable`).then((r) => r.data),
 

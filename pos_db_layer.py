@@ -1418,6 +1418,21 @@ class UnifiedSalesRepository:
             row = cursor.fetchone()
             return dict(row) if row else None
 
+    def find_by_invoice_tail(self, tail: str) -> Optional[Dict[str, Any]]:
+        """Finds a sale by the last segment of its invoice_number (e.g.
+        "17490" in "V3AC3FM4-V3AC3FM4-17490") - the device's own running
+        counter, which is what a cashier actually has on the customer's
+        printed receipt, unlike the internal sale id. invoice_number is
+        UNIQUE, so at most one row can match."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM sales WHERE invoice_number LIKE '%-' || ? LIMIT 1",
+                (tail,)
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
     def get_sales_by_date(self, date: str) -> List[Dict[str, Any]]:
         """Get all fiscal sales for a specific date (non-fiscal/sponsor sales
         are excluded - see get_non_fiscal_summary_between for those)"""

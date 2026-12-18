@@ -1166,6 +1166,19 @@ def process_internal_sale(
     }
 
 
+@app.get("/api/sales/by-invoice/{tail}")
+def get_sale_by_invoice_tail(tail: str, token_data: dict = Depends(verify_token)):
+    """Looks up a sale by the last segment of its real fiscal invoice
+    number (e.g. "17490" in "V3AC3FM4-V3AC3FM4-17490") - what a cashier
+    actually has on the customer's printed receipt, for the Povraćaj
+    lookup field. Same response shape as GET /api/sales/{sale_id}."""
+    svc = get_services()
+    sale = svc["unified_sales"].find_by_invoice_tail(tail.strip())
+    if not sale:
+        raise HTTPException(status_code=404, detail="Prodaja nije pronađena za ovaj broj računa")
+    return svc["unified_sales"].get_sale_with_items(sale["id"])
+
+
 @app.get("/api/sales/{sale_id}")
 def get_sale(sale_id: int, token_data: dict = Depends(verify_token)):
     svc = get_services()

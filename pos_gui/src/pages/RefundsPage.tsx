@@ -79,8 +79,10 @@ const RefundsPage = () => {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["refunds"] });
       toast({ description: "Повраћај успешно обрађен" });
-      // Refresh refundable quantities so the UI reflects the new state
-      if (saleId) fetchSale(parseInt(saleId));
+      // Refresh refundable quantities so the UI reflects the new state -
+      // by the already-resolved internal id, not by re-parsing the typed
+      // receipt number (which isn't that id at all).
+      if (saleData?.id) fetchSale(saleData.id);
     },
     onError: (e: any) =>
       toast({ variant: "destructive", description: e?.response?.data?.detail || "Грешка при повраћају" }),
@@ -88,16 +90,25 @@ const RefundsPage = () => {
 
   async function lookupSale() {
     if (!saleId.trim()) return;
-    await fetchSale(parseInt(saleId));
+    setLoadingSale(true);
+    try {
+      const found = await salesApi.getByInvoiceTail(saleId.trim());
+      await fetchSale(found.sale.id);
+    } catch {
+      toast({ variant: "destructive", description: "Продаја није пронађена за овај број рачуна" });
+      setSaleData(null);
+      setRefundableItems([]);
+      setLoadingSale(false);
+    }
   }
 
   function handleRefund(e: React.FormEvent) {
     e.preventDefault();
-    if (!saleId) return;
+    if (!saleData?.id) return;
     if (!wholeReceipt && !selectedItem) return;
 
     refundMutation.mutate({
-      sale_id: parseInt(saleId),
+      sale_id: saleData.id,
       whole_receipt: wholeReceipt,
       item_name: wholeReceipt ? undefined : selectedItem,
       quantity: wholeReceipt ? undefined : quantity,
@@ -161,14 +172,14 @@ const RefundsPage = () => {
           <form onSubmit={handleRefund} className="space-y-4">
             {/* Sale lookup */}
             <div>
-              <label className="text-xs text-muted-foreground mb-1 block">Број продаје (ID)</label>
+              <label className="text-xs text-muted-foreground mb-1 block">Број рачуна (са рачуна купца)</label>
               <div className="flex gap-2">
                 <input
                   type="number"
                   value={saleId}
                   onChange={(e) => setSaleId(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), lookupSale())}
-                  placeholder="нпр. 42"
+                  placeholder="нпр. 17490"
                   className="flex-1 rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors touch-target font-mono"
                 />
                 <button
