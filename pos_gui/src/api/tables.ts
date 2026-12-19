@@ -24,6 +24,12 @@ export interface TableInput {
   shape: "round" | "rectangle";
 }
 
+export interface MergeGroup {
+  primary_id: number;
+  member_ids: number[];
+  capacity: number;
+}
+
 export interface TableStatus extends RestaurantTable {
   session_id: number | null;
   session_status: string | null;
@@ -32,6 +38,7 @@ export interface TableStatus extends RestaurantTable {
   waiter_name: string | null;
   total: number;
   occupied: boolean;
+  merge_group: MergeGroup | null;
 }
 
 export interface TableOrderItem {
@@ -112,4 +119,10 @@ export const tablesApi = {
     api.post(`/tables/${tableId}/print-bill`).then((r) => r.data),
   settleInternal: (tableId: number, payment: TablePayment): Promise<{ success: boolean; sale_id: number; message: string; print_ok: boolean; ticket_text: string }> =>
     api.post(`/tables/${tableId}/settle-internal`, payment).then((r) => r.data),
+
+  // Merging
+  merge: (tableId: number, targetId: number): Promise<{ success: boolean; message: string }> =>
+    api.post(`/tables/${tableId}/merge`, { target_id: targetId }).then((r) => r.data),
+  unmerge: (tableId: number): Promise<{ success: boolean; message: string }> =>
+    api.post(`/tables/${tableId}/unmerge`).then((r) => r.data),
 };

@@ -1808,6 +1808,21 @@ class TableService:
         """Get all active tables with their current status (for grid display)"""
         tables = self.tables.get_tables_with_status()
 
+        # The underlying query LEFT JOINs each table's one open session - if
+        # a table ever ends up with more than one (a pre-existing data
+        # issue, not something this method should have to assume can't
+        # happen), dedupe to one row per table id here rather than letting a
+        # single real table appear twice (and, for a non-merged table,
+        # confuse it for a 2-member merge group below).
+        seen_ids = set()
+        deduped = []
+        for table in tables:
+            if table['id'] in seen_ids:
+                continue
+            seen_ids.add(table['id'])
+            deduped.append(table)
+        tables = deduped
+
         # Enhance with calculated totals from orders
         for table in tables:
             if table.get('session_id'):
@@ -1817,6 +1832,26 @@ class TableService:
             else:
                 table['total'] = 0.0
                 table['occupied'] = False
+
+        # Attach merge_group (primary_id, member_ids, combined capacity) to
+        # every table that's part of one - None otherwise. Computed in
+        # memory from this same list (already has merged_into per row), no
+        # extra queries needed.
+        by_primary: Dict[int, List[dict]] = {}
+        for table in tables:
+            primary_id = table['merged_into'] or table['id']
+            by_primary.setdefault(primary_id, []).append(table)
+        for table in tables:
+            primary_id = table['merged_into'] or table['id']
+            members = by_primary.get(primary_id, [])
+            if len(members) > 1:
+                table['merge_group'] = {
+                    "primary_id": primary_id,
+                    "member_ids": [m['id'] for m in members],
+                    "capacity": sum(m['capacity'] for m in members),
+                }
+            else:
+                table['merge_group'] = None
 
         return tables
 
@@ -1852,6 +1887,10 @@ class TableService:
     def update_table(self, table_id: int, name: str, row: int, col: int, capacity: int,
                       shape: str = 'rectangle') -> Tuple[bool, str]:
         """Update table info"""
+        existing = self.tables.get_by_id(table_id)
+        if existing and self._is_merged(existing):
+            return False, "Sto je spojen - razdvojite ga prvo"
+
         error = self._validate_placement(name, row, col, shape, exclude_id=table_id)
         if error:
             return False, error
@@ -1860,12 +1899,28 @@ class TableService:
             return True, f"Sto '{name}' ažuriran"
         return False, "Greška pri ažuriranju"
 
+    def _is_occupied(self, table_id: int) -> bool:
+        """An open session with no orders yet counts as empty - same
+        definition get_tables_with_status uses for the floor-plan display."""
+        session = self.sessions.get_open_session(table_id)
+        return bool(session and self.orders.get_session_total(session['id']) > 0)
+
+    def _is_merged(self, table: dict) -> bool:
+        """True if table is a merge group member, or hosts one as primary."""
+        if table.get('merged_into'):
+            return True
+        return len(self.tables.get_merge_group(table['id'])) > 1
+
     def delete_table(self, table_id: int) -> Tuple[bool, str]:
-        """Delete a table (only if not occupied). A table whose only open
-        session has no orders counts as empty - same definition as
-        get_tables_with_status uses for the floor-plan display - so that
-        leftover empty session is closed out first instead of silently
-        blocking deletion or being left as an orphaned row."""
+        """Delete a table (only if not occupied, and not part of a merge
+        group - unmerge it first). A table whose only open session has no
+        orders counts as empty - so that leftover empty session is closed
+        out first instead of silently blocking deletion or being left as an
+        orphaned row."""
+        table = self.tables.get_by_id(table_id)
+        if table and self._is_merged(table):
+            return False, "Sto je spojen - razdvojite ga prvo"
+
         session = self.sessions.get_open_session(table_id)
         if session:
             if self.orders.get_session_total(session['id']) > 0:
@@ -1883,12 +1938,12 @@ class TableService:
         if not table:
             return False, "Sto nije pronađen"
 
-        # Check if trying to deactivate occupied table (an open session with
-        # no orders counts as empty, same as get_tables_with_status)
-        if table['is_active']:
-            session = self.sessions.get_open_session(table_id)
-            if session and self.orders.get_session_total(session['id']) > 0:
-                return False, "Ne možete deaktivirati zauzet sto!"
+        if table['is_active'] and self._is_merged(table):
+            return False, "Sto je spojen - razdvojite ga prvo"
+
+        # Check if trying to deactivate occupied table
+        if table['is_active'] and self._is_occupied(table_id):
+            return False, "Ne možete deaktivirati zauzet sto!"
 
         new_status = not table['is_active']
         success = self.tables.set_active(table_id, new_status)
@@ -1896,6 +1951,75 @@ class TableService:
             status_text = "aktiviran" if new_status else "deaktiviran"
             return True, f"Sto {status_text}"
         return False, "Greška pri promeni statusa"
+
+    # ============================================================
+    # Merging tables
+    # ============================================================
+
+    @staticmethod
+    def _is_contiguous_line(positions: List[Tuple[int, int]]) -> bool:
+        """True iff every position is in the same row with a gap-free run
+        of columns, or the same column with a gap-free run of rows - the
+        only shape a merge group is allowed to form. Appending a table that
+        keeps this gap-free is automatically adjacent to the line's current
+        end, so no separate adjacency check is needed on top of this."""
+        rows = {r for r, c in positions}
+        cols = {c for r, c in positions}
+        if len(rows) == 1:
+            return (max(cols) - min(cols) + 1) == len(cols)
+        if len(cols) == 1:
+            return (max(rows) - min(rows) + 1) == len(rows)
+        return False
+
+    def merge_tables(self, dragged_id: int, target_id: int) -> Tuple[bool, str]:
+        """Merges dragged_id's table (and its own merge group, if it was
+        already hosting one) into target_id's group. The resulting group's
+        primary is always target_id's current primary - dragged_id (and
+        anything already merged into it) gets repointed at that primary.
+        Both sides must be active, unoccupied, and the combined group must
+        still form a single straight line (see _is_contiguous_line)."""
+        if dragged_id == target_id:
+            return False, "Isti sto"
+
+        dragged_group = self.tables.get_merge_group(dragged_id)
+        target_group = self.tables.get_merge_group(target_id)
+        if not dragged_group or not target_group:
+            return False, "Sto nije pronađen"
+
+        combined = {t['id']: t for t in dragged_group + target_group}
+        for t in combined.values():
+            if not t['is_active']:
+                return False, f"Sto '{t['name']}' nije aktivan"
+            if self._is_occupied(t['id']):
+                return False, f"Sto '{t['name']}' je zauzet"
+
+        positions = [(t['position_row'], t['position_col']) for t in combined.values()]
+        if not self._is_contiguous_line(positions):
+            return False, "Stolovi moraju biti u nizu, jedan do drugog"
+
+        primary_id = combined[target_id]['merged_into'] or target_id
+        for t in dragged_group:
+            self.tables.set_merged_into(t['id'], primary_id)
+        return True, "Stolovi spojeni"
+
+    def unmerge_table(self, table_id: int) -> Tuple[bool, str]:
+        """Fully splits table_id's merge group back into standalone tables.
+        Refused while the group's shared order isn't empty yet - the order
+        always lives on the group's primary, see merge_tables/sell_items."""
+        group = self.tables.get_merge_group(table_id)
+        if not group:
+            return False, "Sto nije pronađen"
+        if len(group) == 1:
+            return False, "Sto nije spojen"
+
+        primary = next((t for t in group if not t['merged_into']), group[0])
+        if self._is_occupied(primary['id']):
+            return False, "Ne možete razdvojiti zauzet sto - prvo naplatite ili ispraznite"
+
+        for t in group:
+            if t['merged_into']:
+                self.tables.set_merged_into(t['id'], None)
+        return True, "Stolovi razdvojeni"
 
     # ============================================================
     # Session Management

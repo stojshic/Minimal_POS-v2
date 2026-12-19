@@ -722,6 +722,12 @@ class Database:
             columns = [col[1] for col in cursor.fetchall()]
             if 'shape' not in columns:
                 cursor.execute("ALTER TABLE restaurant_tables ADD COLUMN shape TEXT DEFAULT 'rectangle'")
+            if 'merged_into' not in columns:
+                # NULL = standalone table, or the primary of a merged group.
+                # Non-NULL = merged into that table's id (always points
+                # straight at the ultimate primary, never chained) - see
+                # TableService.merge_tables/unmerge_table.
+                cursor.execute("ALTER TABLE restaurant_tables ADD COLUMN merged_into INTEGER REFERENCES restaurant_tables(id)")
 
             # Migration: Add supplier column to invoice if it doesn't exist
             cursor.execute("PRAGMA table_info(invoice)")
@@ -3192,6 +3198,35 @@ class TableRepository:
                 ORDER BY t.position_row, t.position_col
             """)
             return [dict(row) for row in cursor.fetchall()]
+
+    def get_merge_group(self, table_id: int) -> List[Dict[str, Any]]:
+        """All tables in table_id's merge group (itself included), resolved
+        to the group's primary first if table_id is itself a member -
+        ordered by position. A standalone table returns just itself."""
+        table = self.get_by_id(table_id)
+        if not table:
+            return []
+        primary_id = table['merged_into'] or table_id
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT * FROM restaurant_tables
+                   WHERE id = ? OR merged_into = ?
+                   ORDER BY position_row, position_col""",
+                (primary_id, primary_id)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def set_merged_into(self, table_id: int, primary_id: Optional[int]) -> bool:
+        """Points table_id at primary_id's merge group, or pass None to
+        make it standalone again (see TableService.merge_tables/unmerge_table)."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE restaurant_tables SET merged_into = ? WHERE id = ?",
+                (primary_id, table_id)
+            )
+            return cursor.rowcount > 0
 
 
 class TableSessionRepository:

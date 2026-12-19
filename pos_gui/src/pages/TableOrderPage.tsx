@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
-import { ArrowLeft, Minus, Plus, Trash2, Receipt, ShoppingCart, ChefHat, Printer, X, Crown, Send } from "lucide-react";
+import { ArrowLeft, Minus, Plus, Trash2, Receipt, ShoppingCart, ChefHat, Printer, X, Crown, Send, Split } from "lucide-react";
 import { SearchBar } from "@/components/pos/SearchBar";
 import { CategoryTabs } from "@/components/pos/CategoryTabs";
 import { ProductGrid } from "@/components/pos/ProductGrid";
@@ -93,7 +93,27 @@ const TableOrderPage = () => {
     queryKey: ["restaurant-tables-status"],
     queryFn: () => tablesApi.status(),
   });
-  const tableName = tableDisplayNumber(tables?.find((t) => t.id === id)?.name ?? String(id));
+  const currentTable = tables?.find((t) => t.id === id);
+  const mergeGroup = currentTable?.merge_group;
+  const isMergePrimary = mergeGroup?.primary_id === id;
+  const tableName = mergeGroup
+    ? mergeGroup.member_ids
+        .map((mid) => tables?.find((t) => t.id === mid))
+        .filter((t): t is NonNullable<typeof t> => !!t)
+        .sort((a, b) => a.position_row - b.position_row || a.position_col - b.position_col)
+        .map((t) => tableDisplayNumber(t.name))
+        .join(" + ")
+    : tableDisplayNumber(currentTable?.name ?? String(id));
+
+  const unmergeMutation = useMutation({
+    mutationFn: () => tablesApi.unmerge(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["restaurant-tables-status"] });
+      toast({ description: "Столови раздвојени" });
+    },
+    onError: (e: any) =>
+      toast({ variant: "destructive", description: e?.response?.data?.detail || "Грешка при раздвајању столова" }),
+  });
 
   const { data: order, isLoading: orderLoading } = useQuery({
     queryKey: ["table-order", id],
@@ -436,6 +456,17 @@ const TableOrderPage = () => {
               <Printer className="h-3.5 w-3.5" />
               Рачун
             </button>
+            {isMergePrimary && (
+              <button
+                onClick={() => unmergeMutation.mutate()}
+                disabled={unmergeMutation.isPending || items.length > 0}
+                title={items.length > 0 ? "Испразните или наплатите сто пре раздвајања" : "Раздвоји спојене столове"}
+                className="flex items-center gap-1 rounded-md bg-secondary px-2 py-1.5 text-xs font-medium text-secondary-foreground hover:bg-muted transition-colors touch-target disabled:opacity-30 disabled:cursor-not-allowed"
+              >
+                <Split className="h-3.5 w-3.5" />
+                Растави
+              </button>
+            )}
           </div>
         </div>
 

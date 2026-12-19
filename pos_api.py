@@ -604,6 +604,10 @@ class TableRequest(BaseModel):
     shape: str = "rectangle"
 
 
+class TableMergeRequest(BaseModel):
+    target_id: int
+
+
 class TableOrderAddRequest(BaseModel):
     item_id: int
     quantity: float = 1.0
@@ -2692,6 +2696,29 @@ def get_tables_status(token_data: dict = Depends(verify_token)):
     """Tables with live occupancy/total, for the restaurant-mode home screen."""
     svc = get_services()
     return svc["table"].get_tables_with_status()
+
+
+@app.post("/api/tables/{table_id}/merge")
+def merge_tables(table_id: int, req: TableMergeRequest, token_data: dict = Depends(verify_token)):
+    """Drag-to-merge on the floor plan - table_id is the table dragged onto
+    req.target_id's table/merged group. Any logged-in staff, not just
+    admin - this is an everyday operational action, same as opening/closing
+    a table."""
+    svc = get_services()
+    success, message = svc["table"].merge_tables(table_id, req.target_id)
+    if not success:
+        raise HTTPException(status_code=400, detail=message)
+    return {"success": True, "message": message}
+
+
+@app.post("/api/tables/{table_id}/unmerge")
+def unmerge_table(table_id: int, token_data: dict = Depends(verify_token)):
+    """Splits table_id's whole merge group back into standalone tables."""
+    svc = get_services()
+    success, message = svc["table"].unmerge_table(table_id)
+    if not success:
+        raise HTTPException(status_code=400, detail=message)
+    return {"success": True, "message": message}
 
 
 @app.get("/api/tables/{table_id}/order")
