@@ -8,6 +8,21 @@ import textwrap
 from io import BytesIO
 
 
+def table_display_number(table_name: str) -> str:
+    """Strips a leading "Sto"/"Сто" word (either script, any case) from a
+    table's own name, so a "Sto: {table_name}" ticket line doesn't read
+    "Sto: Sto 1" when the table was itself named "Sto 1" - callers that
+    prefix their own "Sto"/"Сто" label should use this instead of the raw
+    name."""
+    stripped = table_name.strip()
+    lowered = stripped.lower()
+    for prefix in ("sto", "сто"):
+        if lowered.startswith(prefix):
+            rest = stripped[len(prefix):].strip()
+            return rest if rest else stripped
+    return stripped
+
+
 class FiscalReceipt:
     """Generates Serbian fiscal receipts"""
 
@@ -261,7 +276,7 @@ class OrderTicketPrinter:
         ticket.append(header.center(self.width))
         ticket.append("=" * self.width)
         ticket.append("")
-        ticket.append(f"Sto: {table_name}".center(self.width))
+        ticket.append(f"Sto: {table_display_number(table_name)}".center(self.width))
         ticket.append(f"{datetime.now().strftime('%d.%m.%Y %H:%M:%S')}".center(self.width))
         if waiter_name:
             ticket.append(f"Konobar: {waiter_name}".center(self.width))
@@ -322,7 +337,7 @@ class OrderTicketPrinter:
         ticket.append(title.center(self.width))
         ticket.append("=" * self.width)
         ticket.append("")
-        ticket.append(f"Sto: {table_name}".center(self.width))
+        ticket.append(f"Sto: {table_display_number(table_name)}".center(self.width))
         ticket.append(f"{datetime.now().strftime('%d.%m.%Y %H:%M:%S')}".center(self.width))
         if waiter_name:
             ticket.append(f"Konobar: {waiter_name}".center(self.width))

@@ -23,6 +23,7 @@ import { useHiddenMode } from "@/contexts/HiddenModeContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { useGridCapacity } from "@/hooks/useGridCapacity";
 import { useFeatures } from "@/hooks/useFeatures";
+import { tableDisplayNumber } from "@/lib/tableLabel";
 
 function toProduct(item: InventoryItem, catIconMap: Record<number, string>): Product {
   return {
@@ -92,7 +93,7 @@ const TableOrderPage = () => {
     queryKey: ["restaurant-tables-status"],
     queryFn: () => tablesApi.status(),
   });
-  const tableName = tables?.find((t) => t.id === id)?.name ?? String(id);
+  const tableName = tableDisplayNumber(tables?.find((t) => t.id === id)?.name ?? String(id));
 
   const { data: order, isLoading: orderLoading } = useQuery({
     queryKey: ["table-order", id],
