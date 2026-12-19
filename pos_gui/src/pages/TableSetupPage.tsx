@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
 import { Plus, X, Check, Trash2, Power, Grid3x3, Armchair } from "lucide-react";
-import { tablesApi, RestaurantTable, TableInput } from "@/api/tables";
+import { tablesApi, RestaurantTable, TableStatus, TableInput } from "@/api/tables";
+import { tableDisplayNumber } from "@/lib/tableLabel";
 import { useToast } from "@/hooks/use-toast";
 
 const CELL_SIZE = 72; // px, fixed so large grids scroll rather than cram
@@ -191,30 +192,34 @@ const TableSetupPage = () => {
     | null
   >(null);
   const [gridForm, setGridForm] = useState<{ rows: string; cols: string } | null>(null);
-  const [draggedTable, setDraggedTable] = useState<RestaurantTable | null>(null);
+  const [draggedTable, setDraggedTable] = useState<TableStatus | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
 
   const { data: grid, isLoading: gridLoading } = useQuery({
     queryKey: ["restaurant-grid"],
     queryFn: () => tablesApi.getGrid(),
   });
+  // Status (not the plain list) so merged groups and live occupancy are
+  // known here too - dragging one table onto another merges them, and that
+  // must be refused while either side is occupied, same as RestaurantHome.
   const { data: tables = [], isLoading: tablesLoading } = useQuery({
-    queryKey: ["restaurant-tables"],
-    queryFn: () => tablesApi.list(),
+    queryKey: ["restaurant-tables-status"],
+    queryFn: () => tablesApi.status(),
   });
 
   const byCell = useMemo(() => {
-    const map = new Map<string, RestaurantTable>();
+    const map = new Map<string, TableStatus>();
     tables.forEach((t) => map.set(`${t.position_row}-${t.position_col}`, t));
+    return map;
+  }, [tables]);
+  const byId = useMemo(() => {
+    const map = new Map<number, TableStatus>();
+    tables.forEach((t) => map.set(t.id, t));
     return map;
   }, [tables]);
 
   const invalidate = () => {
-    qc.invalidateQueries({ queryKey: ["restaurant-tables"] });
     qc.invalidateQueries({ queryKey: ["restaurant-grid"] });
-    // Home screen tiles and the table order page both read this key -
-    // without invalidating it too, a rename wouldn't show there until its
-    // own 5s poll caught up.
     qc.invalidateQueries({ queryKey: ["restaurant-tables-status"] });
   };
   const onErr = (e: any, fallback: string) =>
@@ -245,6 +250,16 @@ const TableSetupPage = () => {
     onSuccess: () => { invalidate(); setDialogState(null); },
     onError: (e: any) => onErr(e, "Грешка при промени статуса"),
   });
+  const mergeMutation = useMutation({
+    mutationFn: ({ tableId, targetId }: { tableId: number; targetId: number }) => tablesApi.merge(tableId, targetId),
+    onSuccess: () => { invalidate(); toast({ description: "Столови спојени" }); },
+    onError: (e: any) => onErr(e, "Грешка при спајању столова"),
+  });
+  const unmergeMutation = useMutation({
+    mutationFn: (id: number) => tablesApi.unmerge(id),
+    onSuccess: () => { invalidate(); toast({ description: "Столови раздвојени" }); },
+    onError: (e: any) => onErr(e, "Грешка при раздвајању столова"),
+  });
 
   async function handleSave(data: TableInput) {
     if (dialogState?.mode === "edit") await updateMutation.mutateAsync({ id: dialogState.table.id, d: data });
@@ -257,6 +272,14 @@ const TableSetupPage = () => {
     const table = draggedTable;
     setDraggedTable(null);
     if (table.position_row === row && table.position_col === col) return; // dropped back where it started
+    const target = byCell.get(`${row}-${col}`);
+    if (target) {
+      // Dropping onto another table merges into it instead of the old
+      // "position occupied" rejection - both empty is enforced server-side.
+      if (target.id === table.id) return;
+      mergeMutation.mutate({ tableId: table.id, targetId: target.id });
+      return;
+    }
     updateMutation.mutate({
       id: table.id,
       d: { name: table.name, capacity: table.capacity, shape: table.shape, row, col },
@@ -273,7 +296,7 @@ const TableSetupPage = () => {
         <div>
           <h1 className="text-2xl font-bold text-foreground font-display">Столови</h1>
           <p className="text-sm text-muted-foreground">
-            {tables.length} стола &middot; мрежа {rows}x{cols} &middot; кликни на празно место да додаш сто &middot; превуци сто да га помериш
+            {tables.length} стола &middot; мрежа {rows}x{cols} &middot; кликни на празно место да додаш сто &middot; превуци сто да га помериш &middot; превуци сто на суседни да их спојиш, кликни на спојен сто да их раздвојиш
           </p>
         </div>
         {gridForm === null ? (
@@ -316,63 +339,110 @@ const TableSetupPage = () => {
               gridTemplateRows: `repeat(${rows}, ${CELL_SIZE}px)`,
             }}
           >
-            {Array.from({ length: rows }).map((_, r) =>
-              Array.from({ length: cols }).map((_, c) => {
-                const key = `${r}-${c}`;
-                const table = byCell.get(key);
-                const isDragSource = draggedTable?.id === table?.id;
-                const isDragOver = dragOverKey === key && draggedTable && !isDragSource;
-                const dragOverBlocked = isDragOver && !!table; // occupied by a different table - server will reject it anyway
+            {(() => {
+              // Every cell a table (or a merge group's bounding box) covers -
+              // groups are always a straight 1-wide line (see backend's
+              // contiguous-line check), so a member's own position is
+              // exactly the bounding box cell it occupies, nothing more.
+              const covered = new Set(tables.map((t) => `${t.position_row}-${t.position_col}`));
+              const visibleTables = tables.filter((t) => !t.merge_group || t.merge_group.primary_id === t.id);
 
-                if (table) {
-                  const inactive = !table.is_active;
-                  return (
-                    <motion.button
-                      key={key}
-                      whileTap={{ scale: 0.95 }}
-                      draggable
-                      onDragStart={() => setDraggedTable(table)}
-                      onDragEnd={() => { setDraggedTable(null); setDragOverKey(null); }}
-                      onDragOver={(e) => { e.preventDefault(); setDragOverKey(key); }}
-                      onDragLeave={() => setDragOverKey((k) => (k === key ? null : k))}
-                      onDrop={(e) => { e.preventDefault(); handleDrop(r, c); }}
-                      onClick={() => setDialogState({ mode: "edit", table })}
-                      className={`flex flex-col items-center justify-center border transition-colors cursor-grab active:cursor-grabbing ${
-                        table.shape === "round" ? "rounded-full" : "rounded-lg"
-                      } ${
-                        isDragSource
-                          ? "opacity-30 border-primary/40 bg-primary/10"
-                          : dragOverBlocked
-                          ? "border-destructive/60 bg-destructive/10 text-destructive"
-                          : inactive
-                          ? "border-border bg-muted/40 text-muted-foreground opacity-50"
-                          : "border-primary/40 bg-primary/10 text-foreground hover:border-primary hover:bg-primary/20"
-                      }`}
-                    >
-                      <Armchair className="h-4 w-4 mb-0.5" />
-                      <span className="text-xs font-semibold leading-tight text-center px-1">{table.name}</span>
-                      <span className="text-[10px] text-muted-foreground">{table.capacity}</span>
-                    </motion.button>
-                  );
-                }
-                return (
-                  <button
-                    key={key}
-                    onDragOver={(e) => { e.preventDefault(); setDragOverKey(key); }}
-                    onDragLeave={() => setDragOverKey((k) => (k === key ? null : k))}
-                    onDrop={(e) => { e.preventDefault(); handleDrop(r, c); }}
-                    onClick={() => setDialogState({ mode: "create", cell: { row: r, col: c } })}
-                    className={`group flex items-center justify-center rounded-lg border border-dashed transition-colors ${
-                      isDragOver
-                        ? "border-primary bg-primary/10 text-primary"
-                        : "border-border/60 text-transparent hover:border-primary/50 hover:text-muted-foreground"
-                    }`}
-                  >
-                    <Plus className="h-4 w-4" />
-                  </button>
-                );
-              })
-            )}
+              return (
+                <>
+                  {Array.from({ length: rows }).map((_, r) =>
+                    Array.from({ length: cols }).map((_, c) => {
+                      const key = `${r}-${c}`;
+                      if (covered.has(key)) return null;
+                      const isDragOver = dragOverKey === key && !!draggedTable;
+                      return (
+                        <button
+                          key={key}
+                          style={{ gridColumn: c + 1, gridRow: r + 1 }}
+                          onDragOver={(e) => { e.preventDefault(); setDragOverKey(key); }}
+                          onDragLeave={() => setDragOverKey((k) => (k === key ? null : k))}
+                          onDrop={(e) => { e.preventDefault(); handleDrop(r, c); }}
+                          onClick={() => setDialogState({ mode: "create", cell: { row: r, col: c } })}
+                          className={`group flex items-center justify-center rounded-lg border border-dashed transition-colors ${
+                            isDragOver
+                              ? "border-primary bg-primary/10 text-primary"
+                              : "border-border/60 text-transparent hover:border-primary/50 hover:text-muted-foreground"
+                          }`}
+                        >
+                          <Plus className="h-4 w-4" />
+                        </button>
+                      );
+                    })
+                  )}
+
+                  {visibleTables.map((table) => {
+                    const group = table.merge_group;
+                    const members = group
+                      ? group.member_ids.map((id) => byId.get(id)).filter((t): t is TableStatus => !!t)
+                      : [table];
+                    const minRow = Math.min(...members.map((t) => t.position_row));
+                    const maxRow = Math.max(...members.map((t) => t.position_row));
+                    const minCol = Math.min(...members.map((t) => t.position_col));
+                    const maxCol = Math.max(...members.map((t) => t.position_col));
+                    const displayName = group
+                      ? [...members]
+                          .sort((a, b) => a.position_row - b.position_row || a.position_col - b.position_col)
+                          .map((t) => tableDisplayNumber(t.name))
+                          .join(" + ")
+                      : table.name;
+                    const capacity = group ? group.capacity : table.capacity;
+                    const inactive = !table.is_active;
+                    const isDragSource = draggedTable?.id === table.id;
+                    const key = `${table.position_row}-${table.position_col}`;
+                    const isDragOver = dragOverKey === key && !!draggedTable && !isDragSource;
+                    const mergeValid = isDragOver && !!draggedTable && table.is_active === 1 && !table.occupied && !draggedTable.occupied;
+                    const mergeBlocked = isDragOver && !mergeValid;
+
+                    return (
+                      <motion.button
+                        key={table.id}
+                        whileTap={{ scale: 0.95 }}
+                        style={{
+                          gridColumn: `${minCol + 1} / ${maxCol + 2}`,
+                          gridRow: `${minRow + 1} / ${maxRow + 2}`,
+                        }}
+                        draggable={!group}
+                        onDragStart={() => setDraggedTable(table)}
+                        onDragEnd={() => { setDraggedTable(null); setDragOverKey(null); }}
+                        onDragOver={(e) => { e.preventDefault(); setDragOverKey(key); }}
+                        onDragLeave={() => setDragOverKey((k) => (k === key ? null : k))}
+                        onDrop={(e) => { e.preventDefault(); handleDrop(table.position_row, table.position_col); }}
+                        onClick={() => {
+                          if (group) {
+                            if (confirm(`Раздвоји "${displayName}" на појединачне столове?`)) unmergeMutation.mutate(table.id);
+                            return;
+                          }
+                          setDialogState({ mode: "edit", table });
+                        }}
+                        className={`flex flex-col items-center justify-center border transition-colors ${
+                          group ? "" : "cursor-grab active:cursor-grabbing"
+                        } ${
+                          group || table.shape !== "round" ? "rounded-lg" : "rounded-full"
+                        } ${
+                          isDragSource
+                            ? "opacity-30 border-primary/40 bg-primary/10"
+                            : mergeValid
+                            ? "border-emerald-400 bg-emerald-400/10 text-emerald-300"
+                            : mergeBlocked
+                            ? "border-destructive/60 bg-destructive/10 text-destructive"
+                            : inactive
+                            ? "border-border bg-muted/40 text-muted-foreground opacity-50"
+                            : "border-primary/40 bg-primary/10 text-foreground hover:border-primary hover:bg-primary/20"
+                        }`}
+                      >
+                        <Armchair className="h-4 w-4 mb-0.5" />
+                        <span className="text-xs font-semibold leading-tight text-center px-1">{displayName}</span>
+                        <span className="text-[10px] text-muted-foreground">{capacity}</span>
+                      </motion.button>
+                    );
+                  })}
+                </>
+              );
+            })()}
           </div>
           </div>
         )}
