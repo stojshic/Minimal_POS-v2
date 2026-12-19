@@ -857,38 +857,6 @@ const SettingsPage = () => {
                 </div>
               </div>
 
-              <div className="pt-1 border-t border-border">
-                <label className="text-xs text-muted-foreground mb-2 mt-4 flex items-center gap-1.5">
-                  <Keyboard className="h-3.5 w-3.5" /> Кратки тастери тастатуре (лично, важи само за тебе)
-                </label>
-                <div className="space-y-1.5">
-                  {(Object.keys(SHORTCUT_LABELS) as (keyof ShortcutBindings)[])
-                    .filter((action) => action !== "reveal_hidden_mode" || hiddenModeRevealed)
-                    .map((action) => {
-                    const current = shortcuts ?? DEFAULT_SHORTCUTS;
-                    const isCapturing = capturingAction === action;
-                    return (
-                      <div
-                        key={action}
-                        className="flex items-center justify-between gap-3 rounded-lg border border-border bg-secondary/30 px-3 py-2"
-                      >
-                        <span className="text-sm text-foreground">{SHORTCUT_LABELS[action]}</span>
-                        <button
-                          onClick={() => setCapturingAction(action)}
-                          className={`rounded-md px-3 py-1.5 text-xs font-mono font-semibold transition-colors touch-target ${
-                            isCapturing
-                              ? "bg-primary text-primary-foreground animate-pulse"
-                              : "bg-muted text-foreground hover:bg-primary/15 hover:text-primary"
-                          }`}
-                        >
-                          {isCapturing ? "Притисни тастер..." : formatShortcutCode(current[action])}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
               {isAdmin && serverSettings && (
                 <>
                   <div className="pt-1 border-t border-border">
@@ -977,6 +945,40 @@ const SettingsPage = () => {
                   </div>
                 </>
               )}
+            </div>
+          </motion.div>
+
+          <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 }}
+            className="rounded-xl border border-border bg-card p-5 shadow-card">
+            <div className="flex items-center gap-2 mb-5">
+              <Keyboard className="h-4 w-4 text-primary" />
+              <h3 className="font-semibold text-foreground">Кратки тастери тастатуре</h3>
+            </div>
+            <div className="space-y-1.5">
+              {(Object.keys(SHORTCUT_LABELS) as (keyof ShortcutBindings)[])
+                .filter((action) => action !== "reveal_hidden_mode" || hiddenModeRevealed)
+                .map((action) => {
+                const current = shortcuts ?? DEFAULT_SHORTCUTS;
+                const isCapturing = capturingAction === action;
+                return (
+                  <div
+                    key={action}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-border bg-secondary/30 px-3 py-2"
+                  >
+                    <span className="text-sm text-foreground">{SHORTCUT_LABELS[action]}</span>
+                    <button
+                      onClick={() => setCapturingAction(action)}
+                      className={`rounded-md px-3 py-1.5 text-xs font-mono font-semibold transition-colors touch-target ${
+                        isCapturing
+                          ? "bg-primary text-primary-foreground animate-pulse"
+                          : "bg-muted text-foreground hover:bg-primary/15 hover:text-primary"
+                      }`}
+                    >
+                      {isCapturing ? "Притисни тастер..." : formatShortcutCode(current[action])}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </motion.div>
 
