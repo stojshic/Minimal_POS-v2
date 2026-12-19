@@ -34,7 +34,6 @@ EXCLUDE_ROOT_FILES = {
     "build_exe.bat",  # drives the PyInstaller build above
     "installer.iss",  # Inno Setup script for the separate installer/.exe pipeline
     "requirements-dev.txt",  # dev-only (pytest etc.)
-    "data.db",  # dev DB (symlink) - customer starts with a fresh one
     "mockup_sales.html",  # superseded static mockup
 }
 
@@ -45,6 +44,7 @@ EXCLUDE_ROOT_DIRS = {
     "tests",
     "exports",  # runtime-generated output
     "invoices",  # runtime-generated output
+    "backups",  # real local database backups - never ship another store's data
     "themes",  # legacy/unused JSON theme presets - the real UI themes are
     # pos_gui/public/themes/*.toml, already bundled into pos_gui/dist by the
     # frontend build
@@ -58,7 +58,7 @@ EXCLUDE_ROOT_DIRS = {
     "venv",
 }
 
-EXCLUDE_FILE_PATTERNS = ("*.md", "test_*.py", "*.pyc")
+EXCLUDE_FILE_PATTERNS = ("*.md", "test_*.py", "*.pyc", "*.db")
 
 
 def build_frontend() -> None:
