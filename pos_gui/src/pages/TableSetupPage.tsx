@@ -1,9 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
-import { Plus, X, Check, Trash2, Power, Grid3x3, Armchair } from "lucide-react";
+import { Plus, X, Check, Trash2, Power, Grid3x3, Armchair, Split } from "lucide-react";
 import { tablesApi, RestaurantTable, TableStatus, TableInput } from "@/api/tables";
-import { tableDisplayNumber } from "@/lib/tableLabel";
 import { useToast } from "@/hooks/use-toast";
 
 const CELL_SIZE = 72; // px, fixed so large grids scroll rather than cram
@@ -34,6 +33,7 @@ function TableDialog({
   onSave,
   onDelete,
   onToggleActive,
+  onUnmerge,
   initial,
   cell,
   tables,
@@ -43,6 +43,7 @@ function TableDialog({
   onSave: (data: TableInput) => Promise<void>;
   onDelete?: () => void;
   onToggleActive?: () => void;
+  onUnmerge?: () => void;
   initial?: RestaurantTable | null;
   cell: { row: number; col: number } | null;
   tables: RestaurantTable[];
@@ -156,6 +157,13 @@ function TableDialog({
                     {initial.is_active ? "Деактивирај" : "Активирај"}
                   </button>
                 )}
+                {onUnmerge && (
+                  <button type="button" onClick={onUnmerge}
+                    className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium text-muted-foreground hover:bg-muted transition-colors">
+                    <Split className="h-3.5 w-3.5" />
+                    Раздвоји
+                  </button>
+                )}
                 {onDelete && (
                   <button type="button" onClick={onDelete}
                     className="flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-xs font-medium text-destructive hover:bg-destructive/10 transition-colors">
@@ -188,7 +196,7 @@ const TableSetupPage = () => {
   const qc = useQueryClient();
   const [dialogState, setDialogState] = useState<
     | { mode: "create"; cell: { row: number; col: number } }
-    | { mode: "edit"; table: RestaurantTable }
+    | { mode: "edit"; table: TableStatus }
     | null
   >(null);
   const [gridForm, setGridForm] = useState<{ rows: string; cols: string } | null>(null);
@@ -257,7 +265,7 @@ const TableSetupPage = () => {
   });
   const unmergeMutation = useMutation({
     mutationFn: (id: number) => tablesApi.unmerge(id),
-    onSuccess: () => { invalidate(); toast({ description: "Столови раздвојени" }); },
+    onSuccess: () => { invalidate(); toast({ description: "Столови раздвојени" }); setDialogState(null); },
     onError: (e: any) => onErr(e, "Грешка при раздвајању столова"),
   });
 
@@ -296,7 +304,7 @@ const TableSetupPage = () => {
         <div>
           <h1 className="text-2xl font-bold text-foreground font-display">Столови</h1>
           <p className="text-sm text-muted-foreground">
-            {tables.length} стола &middot; мрежа {rows}x{cols} &middot; кликни на празно место да додаш сто &middot; превуци сто да га помериш &middot; превуци сто на суседни да их спојиш, кликни на спојен сто да их раздвојиш
+            {tables.length} стола &middot; мрежа {rows}x{cols} &middot; кликни на празно место да додаш сто &middot; превуци сто да га помериш &middot; превуци сто на суседни да их спојиш
           </p>
         </div>
         {gridForm === null ? (
@@ -383,12 +391,9 @@ const TableSetupPage = () => {
                     const maxRow = Math.max(...members.map((t) => t.position_row));
                     const minCol = Math.min(...members.map((t) => t.position_col));
                     const maxCol = Math.max(...members.map((t) => t.position_col));
-                    const displayName = group
-                      ? [...members]
-                          .sort((a, b) => a.position_row - b.position_row || a.position_col - b.position_col)
-                          .map((t) => tableDisplayNumber(t.name))
-                          .join(" + ")
-                      : table.name;
+                    // table is always the group's primary - keep its own
+                    // name rather than joining every member's.
+                    const displayName = table.name;
                     const capacity = group ? group.capacity : table.capacity;
                     const inactive = !table.is_active;
                     const isDragSource = draggedTable?.id === table.id;
@@ -411,13 +416,7 @@ const TableSetupPage = () => {
                         onDragOver={(e) => { e.preventDefault(); setDragOverKey(key); }}
                         onDragLeave={() => setDragOverKey((k) => (k === key ? null : k))}
                         onDrop={(e) => { e.preventDefault(); handleDrop(table.position_row, table.position_col); }}
-                        onClick={() => {
-                          if (group) {
-                            if (confirm(`Раздвоји "${displayName}" на појединачне столове?`)) unmergeMutation.mutate(table.id);
-                            return;
-                          }
-                          setDialogState({ mode: "edit", table });
-                        }}
+                        onClick={() => setDialogState({ mode: "edit", table })}
                         className={`flex flex-col items-center justify-center border transition-colors ${
                           group ? "" : "cursor-grab active:cursor-grabbing"
                         } ${
@@ -465,6 +464,11 @@ const TableSetupPage = () => {
         }
         onToggleActive={
           dialogState?.mode === "edit" ? () => toggleMutation.mutate(dialogState.table.id) : undefined
+        }
+        onUnmerge={
+          dialogState?.mode === "edit" && dialogState.table.merge_group
+            ? () => unmergeMutation.mutate(dialogState.table.id)
+            : undefined
         }
       />
     </div>

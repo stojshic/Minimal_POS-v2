@@ -4,7 +4,6 @@ import { useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Armchair, Users } from "lucide-react";
 import { tablesApi, TableStatus } from "@/api/tables";
-import { tableDisplayNumber } from "@/lib/tableLabel";
 
 const CELL_SIZE = 96;
 
@@ -68,12 +67,10 @@ const RestaurantHome = () => {
                 const maxRow = Math.max(...members.map((t) => t.position_row));
                 const minCol = Math.min(...members.map((t) => t.position_col));
                 const maxCol = Math.max(...members.map((t) => t.position_col));
-                const displayName = group
-                  ? [...members]
-                      .sort((a, b) => a.position_row - b.position_row || a.position_col - b.position_col)
-                      .map((t) => tableDisplayNumber(t.name))
-                      .join(" + ")
-                  : table.name;
+                // table is always the group's primary - keep its own name
+                // rather than joining every member's ("Sto 16 + 26" reads
+                // worse than just the primary's own name).
+                const displayName = table.name;
                 const capacity = group ? group.capacity : table.capacity;
                 const occupied = table.occupied;
 

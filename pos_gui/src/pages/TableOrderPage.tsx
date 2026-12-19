@@ -96,14 +96,10 @@ const TableOrderPage = () => {
   const currentTable = tables?.find((t) => t.id === id);
   const mergeGroup = currentTable?.merge_group;
   const isMergePrimary = mergeGroup?.primary_id === id;
-  const tableName = mergeGroup
-    ? mergeGroup.member_ids
-        .map((mid) => tables?.find((t) => t.id === mid))
-        .filter((t): t is NonNullable<typeof t> => !!t)
-        .sort((a, b) => a.position_row - b.position_row || a.position_col - b.position_col)
-        .map((t) => tableDisplayNumber(t.name))
-        .join(" + ")
-    : tableDisplayNumber(currentTable?.name ?? String(id));
+  // id is always the group's primary when merged - keep its own name
+  // rather than joining every member's ("Sto 16 + 26" reads worse than
+  // just the primary's own name).
+  const tableName = tableDisplayNumber(currentTable?.name ?? String(id));
 
   const unmergeMutation = useMutation({
     mutationFn: () => tablesApi.unmerge(id),
