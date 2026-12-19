@@ -4,14 +4,26 @@ export const reportsApi = {
   daily: (date: string) =>
     api.get("/reports/daily", { params: { date } }).then((r) => r.data),
 
+  printDaily: (date: string): Promise<ReportPrintResult> =>
+    api.post("/reports/daily/print", null, { params: { date } }).then((r) => r.data),
+
   weekly: (year: number, week: number) =>
     api.get("/reports/weekly", { params: { year, week } }).then((r) => r.data),
+
+  printWeekly: (year: number, week: number): Promise<ReportPrintResult> =>
+    api.post("/reports/weekly/print", null, { params: { year, week } }).then((r) => r.data),
 
   monthly: (year: number, month: number) =>
     api.get("/reports/monthly", { params: { year, month } }).then((r) => r.data),
 
+  printMonthly: (year: number, month: number): Promise<ReportPrintResult> =>
+    api.post("/reports/monthly/print", null, { params: { year, month } }).then((r) => r.data),
+
   topSellers: (days = 30, limit = 20) =>
     api.get("/reports/top-sellers", { params: { days, limit } }).then((r) => r.data),
+
+  printTopSellers: (days = 30, limit = 20): Promise<ReportPrintResult> =>
+    api.post("/reports/top-sellers/print", null, { params: { days, limit } }).then((r) => r.data),
 
   cashReconciliation: (date: string, actual_cash = 0) =>
     api
@@ -24,12 +36,21 @@ export const reportsApi = {
   period: (start: string, end: string) =>
     api.get("/reports/period", { params: { start, end } }).then((r) => r.data),
 
+  printPeriod: (start: string, end: string): Promise<ReportPrintResult> =>
+    api.post("/reports/period/print", null, { params: { start, end } }).then((r) => r.data),
+
   wireTransferSummary: (start: string, end: string): Promise<WireTransferSummary> =>
     api.get("/reports/wire-transfers", { params: { start, end } }).then((r) => r.data),
 
   cashierSummary: (start: string, end: string): Promise<CashierSummaryRow[]> =>
     api.get("/reports/cashiers", { params: { start, end } }).then((r) => r.data),
 };
+
+export interface ReportPrintResult {
+  printed: boolean;
+  message: string;
+  ticket_text: string;
+}
 
 export interface WireTransferSummary {
   count: number;

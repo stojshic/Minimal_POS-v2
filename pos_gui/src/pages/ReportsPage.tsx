@@ -1,12 +1,13 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
-import { TrendingUp, DollarSign, ShoppingBag, BarChart3, Calendar, RefreshCw, Clock, Wallet, EyeOff, Landmark, Users } from "lucide-react";
-import { reportsApi } from "@/api/reports";
+import { TrendingUp, DollarSign, ShoppingBag, BarChart3, Calendar, RefreshCw, Clock, Wallet, EyeOff, Landmark, Users, Printer } from "lucide-react";
+import { reportsApi, ReportPrintResult } from "@/api/reports";
 import { settingsApi } from "@/api/settings";
 import { useAuth } from "@/contexts/AuthContext";
 import { useFeatures } from "@/hooks/useFeatures";
 import { useHiddenMode } from "@/contexts/HiddenModeContext";
+import { useToast } from "@/hooks/use-toast";
 import { periodBounds } from "@/lib/reportPeriod";
 import { InternalSalesSection } from "@/components/reports/InternalSalesSection";
 import { DatePicker } from "@/components/ui/date-picker";
@@ -387,6 +388,23 @@ const ReportsPage = () => {
   const topItems = Array.isArray(topRaw) ? topRaw : topRaw?.items ?? [];
   const isPeriod = tab === "weekly" || tab === "monthly" || tab === "period";
 
+  const { toast } = useToast();
+  const printMutation = useMutation({
+    mutationFn: (): Promise<ReportPrintResult> => {
+      if (tab === "weekly") return reportsApi.printWeekly(year, week);
+      if (tab === "monthly") return reportsApi.printMonthly(year, month);
+      if (tab === "period") return reportsApi.printPeriod(periodStart, periodEnd);
+      if (tab === "top") return reportsApi.printTopSellers(topDays, 20);
+      return reportsApi.printDaily(date);
+    },
+    onSuccess: (result) => {
+      toast({ description: result.message, variant: result.printed ? "default" : "destructive" });
+    },
+    onError: () => {
+      toast({ description: "Грешка при штампању извештаја", variant: "destructive" });
+    },
+  });
+
   return (
     <div className="flex flex-col h-[calc(100vh-var(--topbar-h,48px))] overflow-auto p-4 lg:p-6 gap-6">
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
@@ -447,6 +465,15 @@ const ReportsPage = () => {
               ))}
             </div>
           )}
+          <button
+            type="button"
+            onClick={() => printMutation.mutate()}
+            disabled={printMutation.isPending}
+            className="flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-2 text-sm font-medium text-foreground hover:bg-muted transition-all disabled:opacity-50 touch-target"
+          >
+            <Printer className="h-4 w-4" />
+            Штампај
+          </button>
         </div>
       )}
 

@@ -63,6 +63,7 @@ from pos_business_logic import (
     LicenseService,
     TableService,
     TablePrintService,
+    ReportPrintService,
 )
 from thermal_printer import KitchenBarPrinter
 
@@ -195,6 +196,7 @@ def get_services() -> dict:
             "table_sessions": session_repo,
             "table_print":   TablePrintService(table_repo, session_repo, order_repo, table_service, printer, pos_service,
                                                 settings_repo=settings_repo, fiscal_device=fiscal_device),
+            "report_print":  ReportPrintService(printer, STORE_CONFIG, settings_repo=settings_repo, fiscal_device=fiscal_device),
             "refund":        RefundService(
                 sales_repo, inv_repo, refund_repo, unified_repo,
                 fiscal_device_service=fiscal_device,
@@ -1429,6 +1431,16 @@ def daily_report(
     return svc["report"].generate_daily_report(date)
 
 
+@app.post("/api/reports/daily/print")
+def print_daily_report(
+    date: str = Query(..., description="Date in YYYY-MM-DD format"),
+    token_data: dict = Depends(verify_token),
+):
+    svc = get_services()
+    report = svc["report"].generate_daily_report(date)
+    return svc["report_print"].print_sales_report(report, "DNEVNI IZVEŠTAJ")
+
+
 @app.get("/api/reports/weekly")
 def weekly_report(
     year: int = Query(...),
@@ -1437,6 +1449,17 @@ def weekly_report(
 ):
     svc = get_services()
     return svc["report"].generate_weekly_report(year, week)
+
+
+@app.post("/api/reports/weekly/print")
+def print_weekly_report(
+    year: int = Query(...),
+    week: int = Query(..., ge=1, le=53),
+    token_data: dict = Depends(verify_token),
+):
+    svc = get_services()
+    report = svc["report"].generate_weekly_report(year, week)
+    return svc["report_print"].print_sales_report(report, "NEDELJNI IZVEŠTAJ")
 
 
 @app.get("/api/reports/monthly")
@@ -1449,6 +1472,17 @@ def monthly_report(
     return svc["report"].generate_monthly_report(year, month)
 
 
+@app.post("/api/reports/monthly/print")
+def print_monthly_report(
+    year: int = Query(...),
+    month: int = Query(..., ge=1, le=12),
+    token_data: dict = Depends(verify_token),
+):
+    svc = get_services()
+    report = svc["report"].generate_monthly_report(year, month)
+    return svc["report_print"].print_sales_report(report, "MESEČNI IZVEŠTAJ")
+
+
 @app.get("/api/reports/period")
 def period_report(
     start: str = Query(..., description="Date in YYYY-MM-DD format"),
@@ -1457,6 +1491,17 @@ def period_report(
 ):
     svc = get_services()
     return svc["report"].generate_custom_report(start, end)
+
+
+@app.post("/api/reports/period/print")
+def print_period_report(
+    start: str = Query(..., description="Date in YYYY-MM-DD format"),
+    end: str = Query(..., description="Date in YYYY-MM-DD format"),
+    token_data: dict = Depends(verify_token),
+):
+    svc = get_services()
+    report = svc["report"].generate_custom_report(start, end)
+    return svc["report_print"].print_sales_report(report, "IZVEŠTAJ ZA PERIOD")
 
 
 @app.get("/api/reports/wire-transfers")
@@ -1487,6 +1532,17 @@ def top_sellers(
 ):
     svc = get_services()
     return svc["report_service"].top_sellers_report(days=days, limit=limit)
+
+
+@app.post("/api/reports/top-sellers/print")
+def print_top_sellers(
+    days: int = Query(30, ge=1, le=365),
+    limit: int = Query(20, ge=1, le=100),
+    token_data: dict = Depends(verify_token),
+):
+    svc = get_services()
+    items = svc["report_service"].top_sellers_report(days=days, limit=limit)
+    return svc["report_print"].print_top_sellers(items, days=days)
 
 
 @app.get("/api/reports/cash-reconciliation")

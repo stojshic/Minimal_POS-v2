@@ -4,6 +4,7 @@ Serbian fiscal receipt generator
 from datetime import datetime
 from typing import List, Dict
 import qrcode
+import textwrap
 from io import BytesIO
 
 
@@ -400,3 +401,124 @@ class OrderTicketPrinter:
             return self.generate_ticket(table_name, orders, "all", waiter_name)
 
         return "\n\n".join(tickets)
+
+
+class ReportTicketPrinter:
+    """Renders a sales-tax summary (generate_daily_report /
+    generate_weekly_report / generate_monthly_report / generate_custom_report)
+    or a top-sellers list as a fixed-width, printable ticket - the
+    ESIR-style "dnevni/periodični pazar" and "artikli prodati u periodu"
+    reports, for stores with no PDF/email path, just a till printer."""
+
+    def __init__(self, store_config: dict, width: int = 40):
+        self.config = store_config
+        self.width = width
+
+    def _lr(self, left: str, right: str) -> str:
+        """A line with `left` flush-left and `right` flush-right, padded to
+        self.width (truncates `left` if there isn't room for both)."""
+        space = self.width - len(right)
+        if space < 0:
+            return (left + right)[:self.width]
+        if len(left) > space:
+            left = left[:max(space - 1, 0)]
+        return left.ljust(space) + right
+
+    def _wrapped_center(self, text: str) -> List[str]:
+        """Word-wraps `text` to self.width and centers each resulting line -
+        for free-form messages (e.g. "no sales today"), unlike the labels
+        elsewhere in this class that are simply truncated."""
+        return [line.center(self.width) for line in textwrap.wrap(text, self.width)]
+
+    def _header(self, title: str) -> List[str]:
+        lines = ["=" * self.width, self.config.get('name', '').center(self.width)]
+        address = self.config.get('address')
+        if address:
+            lines.append(address.center(self.width))
+        lines.append("=" * self.width)
+        lines.append(title.center(self.width))
+        lines.append(datetime.now().strftime('%d.%m.%Y %H:%M:%S').center(self.width))
+        return lines
+
+    def generate_sales_report(self, report: dict, title: str) -> str:
+        """`report` is whatever generate_daily_report/generate_weekly_report/
+        generate_monthly_report/generate_custom_report returned."""
+        lines = self._header(title)
+        period = report.get('period') or report.get('date', '')
+        if period:
+            lines.append(str(period).center(self.width))
+        lines.append("-" * self.width)
+
+        if not report.get('has_sales'):
+            lines.append("")
+            lines.extend(self._wrapped_center(report.get('message') or 'Nema prodaje za ovaj period'))
+            lines.append("=" * self.width)
+            return "\n".join(lines)
+
+        summary = report.get('summary', {})
+        lines.append(self._lr("Promet:", f"{summary.get('total_revenue', 0):.2f} RSD"))
+        lines.append(self._lr("Broj transakcija:", str(summary.get('total_transactions', 0))))
+        lines.append(self._lr("Prodato artikala:", str(summary.get('total_items_sold', 0))))
+        lines.append(self._lr("Prosečan račun:", f"{summary.get('avg_transaction', 0):.2f} RSD"))
+        if 'avg_daily_revenue' in summary:
+            lines.append(self._lr("Dana sa prometom:", str(summary.get('days_with_sales', 0))))
+            lines.append(self._lr("Prosek po danu:", f"{summary.get('avg_daily_revenue', 0):.2f} RSD"))
+        if summary.get('total_refunds'):
+            lines.append(self._lr("Povraćaji:", f"-{summary['total_refunds']:.2f} RSD"))
+            lines.append(self._lr("Broj povraćaja:", str(summary.get('refund_count', 0))))
+
+        payments = report.get('payments') or {}
+        if payments.get('cash') or payments.get('card'):
+            lines.append("-" * self.width)
+            lines.append("NAČIN PLAĆANJA:".center(self.width))
+            if payments.get('cash'):
+                lines.append(self._lr("Gotovina:", f"{payments['cash']:.2f} RSD"))
+            if payments.get('card'):
+                lines.append(self._lr("Kartica:", f"{payments['card']:.2f} RSD"))
+
+        vat_breakdown = report.get('vat_breakdown') or {}
+        if vat_breakdown:
+            lines.append("-" * self.width)
+            lines.append("REKAPITULACIJA PDV:".center(self.width))
+            for vat_rate in sorted(vat_breakdown.keys()):
+                data = vat_breakdown[vat_rate]
+                pct = int(round(vat_rate * 100))
+                lines.append(f"{pct}%  osnovica/PDV/ukupno")
+                lines.append(self._lr(f"  {data['base']:.2f} / {data['vat']:.2f}", f"{data['total']:.2f}"))
+
+        top_items = report.get('top_items') or []
+        if top_items:
+            lines.append("-" * self.width)
+            lines.append("NAJPRODAVANIJI ARTIKLI:".center(self.width))
+            for rank, (name, data) in enumerate(top_items, start=1):
+                label = f"{rank}. {name}"
+                if len(label) > self.width:
+                    label = label[:self.width - 3] + "..."
+                lines.append(label)
+                lines.append(self._lr(f"   {data['quantity']:.0f} kom", f"{data['revenue']:.2f} RSD"))
+
+        lines.append("=" * self.width)
+        return "\n".join(lines)
+
+    def generate_top_sellers_report(self, items: List[dict], days: int) -> str:
+        """`items` is whatever ReportService.top_sellers_report() returned:
+        a list of {'item', 'quantity_sold', 'revenue', 'transactions'}."""
+        lines = self._header("ARTIKLI PRODATI U PERIODU")
+        lines.append(f"Poslednjih {days} dana".center(self.width))
+        lines.append("-" * self.width)
+
+        if not items:
+            lines.append("")
+            lines.extend(self._wrapped_center("Nema prodatih artikala za ovaj period"))
+            lines.append("=" * self.width)
+            return "\n".join(lines)
+
+        for rank, entry in enumerate(items, start=1):
+            label = f"{rank}. {entry['item']}"
+            if len(label) > self.width:
+                label = label[:self.width - 3] + "..."
+            lines.append(label)
+            lines.append(self._lr(f"   {entry['quantity_sold']:.0f} kom", f"{entry['revenue']:.2f} RSD"))
+
+        lines.append("=" * self.width)
+        return "\n".join(lines)

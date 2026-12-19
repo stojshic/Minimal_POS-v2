@@ -7,7 +7,7 @@ import logging
 from dataclasses import dataclass
 from typing import List, Optional, Tuple, Dict, Any
 from datetime import datetime, date
-from receipt_printer import FiscalReceipt, OrderTicketPrinter
+from receipt_printer import FiscalReceipt, OrderTicketPrinter, ReportTicketPrinter
 from fiscal_device import FiscalDeviceError
 from config import STORE_CONFIG
 
@@ -2125,18 +2125,60 @@ class TableService:
         return self.sessions.get_last_ticket(session_id)
 
 
+class TicketPrintRouter:
+    """Decides where a non-fiscal ticket physically prints, and at what
+    width, based on the admin-configured store_printer_mode setting
+    (Podešavanja): "dual"/"single" (default) send it to a thermal printer
+    entry in PRINTER_CONFIG; "fiscal" sends it as free text to the fiscal
+    device instead, for stores with no dedicated thermal printer at all.
+
+    Shared by TablePrintService (kitchen/bill tickets) and report printing -
+    one source of truth for the fiscal-vs-thermal decision so the two can't
+    drift apart."""
+
+    def __init__(self, printer, settings_repo=None, fiscal_device=None, printer_type: str = 'kitchen'):
+        self.printer = printer
+        self.settings = settings_repo
+        self.fiscal_device = fiscal_device
+        self.printer_type = printer_type
+
+    def mode(self) -> str:
+        value = self.settings.get("store_printer_mode") if self.settings else None
+        return value or "dual"
+
+    def ticket_width(self) -> int:
+        """Characters per line for a generated ticket. The fiscal device's
+        free-text printing uses its own roll-width convention (40 for a
+        58mm roll, 48 for 80mm/FP-700MX - see store_fiscal_printer_width,
+        Podešavanja), independent of PRINTER_CONFIG's thermal-printer
+        widths used otherwise."""
+        if self.mode() == "fiscal":
+            return self.settings.get_int("store_fiscal_printer_width", 40) if self.settings else 40
+        return self.printer.get_width(self.printer_type)
+
+    def destination_configured(self) -> bool:
+        if self.mode() == "fiscal":
+            return bool(self.fiscal_device)
+        return self.printer.is_enabled(self.printer_type)
+
+    def dispatch(self, ticket_text: str) -> Tuple[bool, str]:
+        """Routes ticket text to wherever the admin configured in
+        store_printer_mode: the fiscal device's free-text printing ("one
+        printer, the fiscal register" stores), or the thermal printer
+        otherwise ("single"/"dual" both print via self.printer_type)."""
+        if self.mode() == "fiscal" and self.fiscal_device:
+            return self.fiscal_device.print_free_text(ticket_text)
+        return self.printer.print_text(self.printer_type, ticket_text)
+
+
 class TablePrintService:
     """Prints kitchen/bill tickets for a restaurant table, and settles a
     table without going through a normal fiscal checkout (the hidden
     Ctrl+F12 action). Kept separate from TableService, which is already
     large and is about order/session CRUD rather than printing.
 
-    Where a ticket actually prints is admin-configurable (store_printer_mode
-    setting, Podešavanja): "dual"/"single" (default) send it to the thermal
-    "kitchen" printer entry in PRINTER_CONFIG (a lone shared printer in
-    "single" mode is just that same entry); "fiscal" sends it as free text
-    to the fiscal device instead, for stores with no dedicated thermal
-    printer at all - see _dispatch_ticket."""
+    Where a ticket actually prints is routed by TicketPrintRouter - see its
+    docstring."""
 
     def __init__(self, table_repo, session_repo, order_repo,
                  table_service: 'TableService', printer, pos_service=None,
@@ -2149,6 +2191,7 @@ class TablePrintService:
         self.pos = pos_service
         self.settings = settings_repo
         self.fiscal_device = fiscal_device
+        self._print_router = TicketPrintRouter(printer, settings_repo, fiscal_device, printer_type='kitchen')
 
     def _table_context(self, table_id: int) -> Tuple[Optional[dict], str]:
         session = self.sessions.get_open_session(table_id)
@@ -2158,34 +2201,14 @@ class TablePrintService:
         table_name = table['name'] if table else f"Sto {table_id}"
         return session, table_name
 
-    def _printer_mode(self) -> str:
-        value = self.settings.get("store_printer_mode") if self.settings else None
-        return value or "dual"
-
     def _ticket_width(self) -> int:
-        """Characters per line for a generated ticket. The fiscal device's
-        free-text printing uses its own roll-width convention (40 for a
-        58mm roll, 48 for 80mm/FP-700MX - see store_fiscal_printer_width,
-        Podešavanja), independent of PRINTER_CONFIG's thermal-printer
-        widths used otherwise."""
-        if self._printer_mode() == "fiscal":
-            return self.settings.get_int("store_fiscal_printer_width", 40) if self.settings else 40
-        return self.printer.get_width('kitchen')
+        return self._print_router.ticket_width()
 
     def _print_destination_configured(self) -> bool:
-        if self._printer_mode() == "fiscal":
-            return bool(self.fiscal_device)
-        return self.printer.is_enabled('kitchen')
+        return self._print_router.destination_configured()
 
     def _dispatch_ticket(self, ticket_text: str) -> Tuple[bool, str]:
-        """Routes a kitchen/bill ticket to wherever the admin configured in
-        store_printer_mode: the fiscal device's free-text printing ("one
-        printer, the fiscal register" stores), or the thermal printer(s)
-        otherwise ("single"/"dual" both print via the "kitchen" config
-        entry here - see TablePrintService docstring)."""
-        if self._printer_mode() == "fiscal" and self.fiscal_device:
-            return self.fiscal_device.print_free_text(ticket_text)
-        return self.printer.print_text('kitchen', ticket_text)
+        return self._print_router.dispatch(ticket_text)
 
     def print_kitchen_incremental(self, table_id: int, waiter_name: Optional[str] = None) -> Dict[str, Any]:
         """Send only not-yet-printed food items to the kitchen printer."""
@@ -2300,6 +2323,33 @@ class TablePrintService:
             "ticket_text": ticket_text,
             "journal": result.receipt_text,
         }
+
+
+class ReportPrintService:
+    """Prints a sales report or top-sellers list already generated by
+    DailyReportService/ReportService - builds the ticket text and routes it
+    to wherever store_printer_mode says, the same way TablePrintService
+    does for kitchen/bill tickets (see TicketPrintRouter). Doesn't generate
+    report data itself - the caller re-derives that server-side and hands
+    it over, same as every other report endpoint."""
+
+    def __init__(self, printer, store_config: dict, settings_repo=None, fiscal_device=None):
+        self.store_config = store_config
+        self._print_router = TicketPrintRouter(printer, settings_repo, fiscal_device, printer_type='kitchen')
+
+    def _print(self, ticket_text: str) -> Dict[str, Any]:
+        if not self._print_router.destination_configured():
+            return {"printed": False, "message": "Štampač nije podešen", "ticket_text": ticket_text}
+        success, msg = self._print_router.dispatch(ticket_text)
+        return {"printed": success, "message": msg, "ticket_text": ticket_text}
+
+    def print_sales_report(self, report: dict, title: str) -> Dict[str, Any]:
+        ticket_printer = ReportTicketPrinter(self.store_config, width=self._print_router.ticket_width())
+        return self._print(ticket_printer.generate_sales_report(report, title))
+
+    def print_top_sellers(self, items: list, days: int) -> Dict[str, Any]:
+        ticket_printer = ReportTicketPrinter(self.store_config, width=self._print_router.ticket_width())
+        return self._print(ticket_printer.generate_top_sellers_report(items, days))
 
 
 class CategoryService:
