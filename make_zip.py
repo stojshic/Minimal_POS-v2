@@ -17,6 +17,7 @@ import fnmatch
 import os
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -28,6 +29,7 @@ EXCLUDE_ROOT_FILES = {
     "pos_tui.py",  # TUI - customer PCs only run the web GUI
     "pos_cli_demo.py",  # dev/demo script for business-logic testing
     "make_zip.py",  # this script itself
+    "build_demo_db.py",  # generates the demo data.db written into the zip below
     "run_all.sh",  # dev launcher (npm run dev); run.sh replaces it for customers
     "run_bundled.py",  # PyInstaller-only entry point
     "run_bundled.spec",  # PyInstaller spec, built on Windows separately
@@ -95,6 +97,11 @@ def add_tree(zf: zipfile.ZipFile, src_dir: Path, arc_prefix: str) -> None:
         zf.write(path, arcname)
 
 
+def build_demo_db(demo_db_path: Path) -> None:
+    print("Building demo database (build_demo_db.py)...")
+    subprocess.run([sys.executable, "build_demo_db.py", str(demo_db_path)], cwd=SCRIPT_DIR, check=True)
+
+
 def make_zip(output_path: Path) -> None:
     build_frontend()
 
@@ -102,37 +109,43 @@ def make_zip(output_path: Path) -> None:
     if not (dist_dir / "index.html").exists():
         raise SystemExit(f"Frontend build didn't produce {dist_dir / 'index.html'}")
 
-    with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
-        for entry in sorted(SCRIPT_DIR.iterdir()):
-            if entry.name == output_path.name:
-                continue
-            if entry.is_dir():
-                if entry.name in EXCLUDE_ROOT_DIRS:
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        demo_db_path = Path(tmp_dir) / "demo.db"
+        build_demo_db(demo_db_path)
+
+        with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for entry in sorted(SCRIPT_DIR.iterdir()):
+                if entry.name == output_path.name:
                     continue
-                add_tree(zf, entry, f"{ZIP_ROOT_NAME}/{entry.name}")
-            else:
-                if is_excluded_file(entry.name):
-                    continue
-                if entry.name == "config.py":
-                    zf.writestr(f"{ZIP_ROOT_NAME}/config.py", git_show_clean("config.py"))
+                if entry.is_dir():
+                    if entry.name in EXCLUDE_ROOT_DIRS:
+                        continue
+                    add_tree(zf, entry, f"{ZIP_ROOT_NAME}/{entry.name}")
                 else:
-                    zf.write(entry, f"{ZIP_ROOT_NAME}/{entry.name}")
+                    if is_excluded_file(entry.name):
+                        continue
+                    if entry.name == "config.py":
+                        zf.writestr(f"{ZIP_ROOT_NAME}/config.py", git_show_clean("config.py"))
+                    else:
+                        zf.write(entry, f"{ZIP_ROOT_NAME}/{entry.name}")
 
-        add_tree(zf, dist_dir, f"{ZIP_ROOT_NAME}/pos_gui/dist")
+            zf.write(demo_db_path, f"{ZIP_ROOT_NAME}/data.db")
+            add_tree(zf, dist_dir, f"{ZIP_ROOT_NAME}/pos_gui/dist")
 
-        vendor_wheels = SCRIPT_DIR / "vendor_wheels"
-        if vendor_wheels.is_dir():
-            wheels = sorted(vendor_wheels.glob("*.whl"))
-            for wheel in wheels:
-                zf.write(wheel, f"{ZIP_ROOT_NAME}/vendor_wheels/{wheel.name}")
-            readme = vendor_wheels / "README.txt"
-            if wheels and readme.exists():
-                zf.write(readme, f"{ZIP_ROOT_NAME}/vendor_wheels/README.txt")
+            vendor_wheels = SCRIPT_DIR / "vendor_wheels"
+            if vendor_wheels.is_dir():
+                wheels = sorted(vendor_wheels.glob("*.whl"))
+                for wheel in wheels:
+                    zf.write(wheel, f"{ZIP_ROOT_NAME}/vendor_wheels/{wheel.name}")
+                readme = vendor_wheels / "README.txt"
+                if wheels and readme.exists():
+                    zf.write(readme, f"{ZIP_ROOT_NAME}/vendor_wheels/README.txt")
 
-        # zipfile doesn't preserve unix permissions by default - run.sh needs
-        # its executable bit set, or "./run.sh" won't work after unzipping.
-        run_sh_info = zf.getinfo(f"{ZIP_ROOT_NAME}/run.sh")
-        run_sh_info.external_attr = (0o755 & 0xFFFF) << 16
+            # zipfile doesn't preserve unix permissions by default - run.sh
+            # needs its executable bit set, or "./run.sh" won't work after
+            # unzipping.
+            run_sh_info = zf.getinfo(f"{ZIP_ROOT_NAME}/run.sh")
+            run_sh_info.external_attr = (0o755 & 0xFFFF) << 16
 
     size_mb = output_path.stat().st_size / (1024 * 1024)
     print(f"Wrote {output_path} ({size_mb:.1f} MB)")
