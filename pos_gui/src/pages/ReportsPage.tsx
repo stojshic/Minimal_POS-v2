@@ -90,7 +90,7 @@ function VatBreakdown({ vat_breakdown }: { vat_breakdown: Record<string, { base:
   if (entries.length === 0) return null;
   return (
     <div className="rounded-xl border border-border bg-card p-5 shadow-card">
-      <h3 className="font-semibold text-foreground mb-4">ПДВ разбивка</h3>
+      <h3 className="font-semibold text-foreground mb-4">ПДВ рекапитулација</h3>
       <div className="overflow-auto">
         <table className="w-full text-sm">
           <thead>
