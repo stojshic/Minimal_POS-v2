@@ -85,6 +85,15 @@ const TableOrderPage = () => {
     enabled: internalConfirmOpen,
   });
 
+  // Same key RestaurantHome's table tiles use, so this page's header shows
+  // the table's actual configured name instead of its raw database id, and
+  // stays in sync with the same cache entry after a rename.
+  const { data: tables } = useQuery({
+    queryKey: ["restaurant-tables-status"],
+    queryFn: () => tablesApi.status(),
+  });
+  const tableName = tables?.find((t) => t.id === id)?.name ?? String(id);
+
   const { data: order, isLoading: orderLoading } = useQuery({
     queryKey: ["table-order", id],
     queryFn: () => tablesApi.getOrder(id),
@@ -358,7 +367,7 @@ const TableOrderPage = () => {
               <ArrowLeft className="h-4 w-4" />
               Столови
             </button>
-            <h1 className="text-lg font-bold text-foreground font-display">Сто #{id}</h1>
+            <h1 className="text-lg font-bold text-foreground font-display">Сто {tableName}</h1>
           </div>
         )}
 

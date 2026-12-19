@@ -212,6 +212,10 @@ const TableSetupPage = () => {
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ["restaurant-tables"] });
     qc.invalidateQueries({ queryKey: ["restaurant-grid"] });
+    // Home screen tiles and the table order page both read this key -
+    // without invalidating it too, a rename wouldn't show there until its
+    // own 5s poll caught up.
+    qc.invalidateQueries({ queryKey: ["restaurant-tables-status"] });
   };
   const onErr = (e: any, fallback: string) =>
     toast({ variant: "destructive", description: e?.response?.data?.detail || fallback });
