@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
-import { ArrowLeft, Minus, Plus, Trash2, Receipt, ShoppingCart, ChefHat, Printer, X, Crown, Send, Split } from "lucide-react";
+import { ArrowLeft, Minus, Plus, Trash2, Receipt, ShoppingCart, ChefHat, Printer, X, Crown, Send } from "lucide-react";
 import { SearchBar } from "@/components/pos/SearchBar";
 import { CategoryTabs } from "@/components/pos/CategoryTabs";
 import { ProductGrid } from "@/components/pos/ProductGrid";
@@ -94,22 +94,10 @@ const TableOrderPage = () => {
     queryFn: () => tablesApi.status(),
   });
   const currentTable = tables?.find((t) => t.id === id);
-  const mergeGroup = currentTable?.merge_group;
-  const isMergePrimary = mergeGroup?.primary_id === id;
   // id is always the group's primary when merged - keep its own name
   // rather than joining every member's ("Sto 16 + 26" reads worse than
   // just the primary's own name).
   const tableName = tableDisplayNumber(currentTable?.name ?? String(id));
-
-  const unmergeMutation = useMutation({
-    mutationFn: () => tablesApi.unmerge(id),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["restaurant-tables-status"] });
-      toast({ description: "Столови раздвојени" });
-    },
-    onError: (e: any) =>
-      toast({ variant: "destructive", description: e?.response?.data?.detail || "Грешка при раздвајању столова" }),
-  });
 
   const { data: order, isLoading: orderLoading } = useQuery({
     queryKey: ["table-order", id],
@@ -452,17 +440,6 @@ const TableOrderPage = () => {
               <Printer className="h-3.5 w-3.5" />
               Рачун
             </button>
-            {isMergePrimary && (
-              <button
-                onClick={() => unmergeMutation.mutate()}
-                disabled={unmergeMutation.isPending || items.length > 0}
-                title={items.length > 0 ? "Испразните или наплатите сто пре раздвајања" : "Раздвоји спојене столове"}
-                className="flex items-center gap-1 rounded-md bg-secondary px-2 py-1.5 text-xs font-medium text-secondary-foreground hover:bg-muted transition-colors touch-target disabled:opacity-30 disabled:cursor-not-allowed"
-              >
-                <Split className="h-3.5 w-3.5" />
-                Растави
-              </button>
-            )}
           </div>
         </div>
 
