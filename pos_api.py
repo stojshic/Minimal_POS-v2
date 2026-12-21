@@ -819,6 +819,17 @@ def recheck_license(token_data: dict = Depends(require_admin)):
     return _license_status_response(license_service)
 
 
+@app.get("/api/updates/local-version")
+def get_local_version(token_data: dict = Depends(require_admin)):
+    """This install's own VERSION file - no outbound call, so it's safe to
+    load automatically whenever the Settings page opens (unlike
+    /api/updates/status below, which hits the GitHub API and should only
+    run on demand, to not burn through its unauthenticated rate limit)."""
+    import updater
+
+    return {"current_version": updater.local_version()}
+
+
 @app.get("/api/updates/status")
 def get_update_status(token_data: dict = Depends(require_admin)):
     """Checks this install's local VERSION against the latest GitHub

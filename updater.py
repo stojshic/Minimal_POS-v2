@@ -109,6 +109,14 @@ def download_and_extract(asset: dict, dest: Path) -> Path:
             f.write(chunk)
     with zipfile.ZipFile(zip_path) as zf:
         zf.extractall(dest)
+        # extractall() doesn't restore Unix permission bits - make_zip.py
+        # encodes run.sh's executable bit into its external_attr, but
+        # extraction never chmod()s with it, silently leaving run.sh
+        # non-executable (and relaunch() failing) after every update.
+        for info in zf.infolist():
+            mode = info.external_attr >> 16
+            if mode:
+                (dest / info.filename).chmod(mode)
     return next(p for p in dest.iterdir() if p.is_dir())  # the zip's single "MinimalPOS/" root
 
 

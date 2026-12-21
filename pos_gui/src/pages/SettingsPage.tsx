@@ -267,6 +267,13 @@ const SettingsPage = () => {
     onError: () => toast({ variant: "destructive", description: "Грешка при провери лиценце" }),
   });
 
+  const { data: localVersion } = useQuery({
+    queryKey: ["update-local-version"],
+    queryFn: () => updatesApi.getLocalVersion(),
+    enabled: isAdmin,
+    staleTime: Infinity, // only changes when the app itself updates/restarts
+  });
+
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
 
   const checkUpdatesMutation = useMutation({
@@ -858,7 +865,7 @@ const SettingsPage = () => {
               <div className="space-y-1.5 text-sm mb-4">
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Тренутна верзија</span>
-                  <span className="text-foreground font-mono text-xs">{updateStatus?.current_version ?? "—"}</span>
+                  <span className="text-foreground font-mono text-xs">{localVersion?.current_version ?? "—"}</span>
                 </div>
                 {updateStatus && (
                   <div className="flex justify-between">
