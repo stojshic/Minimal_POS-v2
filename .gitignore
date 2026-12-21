@@ -62,3 +62,7 @@ Thumbs.db
 
 # Claude Code
 .claude/
+
+# Customer package builds (make_zip.py output) - never committed, built by
+# CI on tag push and attached to the GitHub Release instead.
+*.zip

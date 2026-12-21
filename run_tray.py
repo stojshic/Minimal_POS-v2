@@ -15,6 +15,7 @@ subsystem at all, so nothing is shown, not even a brief flash. See
 "Start MinimalPOS.vbs" for a double-clickable launcher that does this.
 """
 import os
+import subprocess
 import sys
 import threading
 import traceback
@@ -74,6 +75,35 @@ def quit_app(icon, item):
     os._exit(0)
 
 
+def check_for_updates(icon, item):
+    def worker():
+        import updater
+
+        try:
+            is_newer, local, remote = updater.check()
+        except Exception as e:
+            icon.notify(f"Провера ажурирања није успела: {e}", "MinimalPOS")
+            return
+
+        if not is_newer:
+            icon.notify(f"Имате најновију верзију ({local}).", "MinimalPOS")
+            return
+
+        icon.notify(f"Преузимам ажурирање {remote}...", "MinimalPOS")
+        # updater.py overwrites this installation's own .py files, including
+        # the ones this process is currently running - start it as a separate
+        # process, then exit this one so nothing holds those files open.
+        subprocess.Popen(
+            [sys.executable, os.path.join(SCRIPT_DIR, "updater.py"), "--apply"],
+            cwd=SCRIPT_DIR,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+        icon.stop()
+        os._exit(0)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
 def main():
     threading.Thread(
         target=lambda: run_server_safely("Retail API (8001)", pos_api.run_server), daemon=True
@@ -86,6 +116,7 @@ def main():
     image = Image.open(icon_path)
     menu = pystray.Menu(
         pystray.MenuItem("Отвори MinimalPOS", open_app, default=True),
+        pystray.MenuItem("Провери ажурирања", check_for_updates),
         pystray.MenuItem("Излаз", quit_app),
     )
     pystray.Icon("MinimalPOS", image, "MinimalPOS", menu).run()

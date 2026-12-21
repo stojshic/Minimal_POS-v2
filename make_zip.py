@@ -6,13 +6,25 @@ node_modules. Both run_all.bat (Windows) and run.sh (Linux/macOS) are
 included, so the same zip works on either without the customer needing to
 know which one to pick - just the one for their OS.
 
+Builds two variants:
+  - full (default): includes vendor_wheels/ (~80MB of pre-downloaded Windows
+    pip wheels, for a first install with no internet access) and a freshly
+    generated demo data.db. For a brand-new customer PC.
+  - --update: everything else, minus vendor_wheels/ and the demo data.db -
+    an already-set-up PC already has those wheels installed in its .venv,
+    and updater.py always preserves the real local data.db anyway. This is
+    what shrinks a routine update from ~75MB down to ~1-2MB.
+
 Usage:
     python make_zip.py [output_path]
+    python make_zip.py --update [output_path]
 
-Defaults to MinimalPOS-customer-package.zip in this script's own directory.
+Defaults to MinimalPOS-customer-package.zip (or MinimalPOS-update.zip with
+--update) in this script's own directory.
 """
 from __future__ import annotations
 
+import argparse
 import fnmatch
 import os
 import subprocess
@@ -60,10 +72,15 @@ EXCLUDE_ROOT_DIRS = {
     "venv",
 }
 
-EXCLUDE_FILE_PATTERNS = ("*.md", "test_*.py", "*.pyc", "*.db")
+EXCLUDE_FILE_PATTERNS = ("*.md", "test_*.py", "*.pyc", "*.db", "*.zip")
 
 
 def build_frontend() -> None:
+    if (SCRIPT_DIR / "pos_gui" / "dist" / "index.html").exists():
+        # Lets CI build the full and update zip back-to-back without
+        # rebuilding the frontend (and re-running npm install) twice.
+        print("Frontend already built, skipping npm run build.")
+        return
     print("Building frontend (npm run build)...")
     subprocess.run(["npm", "run", "build"], cwd=SCRIPT_DIR / "pos_gui", check=True)
 
@@ -102,7 +119,7 @@ def build_demo_db(demo_db_path: Path) -> None:
     subprocess.run([sys.executable, "build_demo_db.py", str(demo_db_path)], cwd=SCRIPT_DIR, check=True)
 
 
-def make_zip(output_path: Path) -> None:
+def make_zip(output_path: Path, *, include_wheels: bool = True, include_demo_db: bool = True) -> None:
     build_frontend()
 
     dist_dir = SCRIPT_DIR / "pos_gui" / "dist"
@@ -110,9 +127,6 @@ def make_zip(output_path: Path) -> None:
         raise SystemExit(f"Frontend build didn't produce {dist_dir / 'index.html'}")
 
     with tempfile.TemporaryDirectory() as tmp_dir:
-        demo_db_path = Path(tmp_dir) / "demo.db"
-        build_demo_db(demo_db_path)
-
         with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
             for entry in sorted(SCRIPT_DIR.iterdir()):
                 if entry.name == output_path.name:
@@ -129,11 +143,15 @@ def make_zip(output_path: Path) -> None:
                     else:
                         zf.write(entry, f"{ZIP_ROOT_NAME}/{entry.name}")
 
-            zf.write(demo_db_path, f"{ZIP_ROOT_NAME}/data.db")
+            if include_demo_db:
+                demo_db_path = Path(tmp_dir) / "demo.db"
+                build_demo_db(demo_db_path)
+                zf.write(demo_db_path, f"{ZIP_ROOT_NAME}/data.db")
+
             add_tree(zf, dist_dir, f"{ZIP_ROOT_NAME}/pos_gui/dist")
 
             vendor_wheels = SCRIPT_DIR / "vendor_wheels"
-            if vendor_wheels.is_dir():
+            if include_wheels and vendor_wheels.is_dir():
                 wheels = sorted(vendor_wheels.glob("*.whl"))
                 for wheel in wheels:
                     zf.write(wheel, f"{ZIP_ROOT_NAME}/vendor_wheels/{wheel.name}")
@@ -152,5 +170,15 @@ def make_zip(output_path: Path) -> None:
 
 
 if __name__ == "__main__":
-    out = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else SCRIPT_DIR / "MinimalPOS-customer-package.zip"
-    make_zip(out)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("output", nargs="?", default=None)
+    parser.add_argument(
+        "--update",
+        action="store_true",
+        help="Build the lean update zip (no vendor_wheels, no demo data.db) instead of the full first-install zip",
+    )
+    args = parser.parse_args()
+
+    default_name = "MinimalPOS-update.zip" if args.update else "MinimalPOS-customer-package.zip"
+    out = Path(args.output).resolve() if args.output else SCRIPT_DIR / default_name
+    make_zip(out, include_wheels=not args.update, include_demo_db=not args.update)

@@ -1,0 +1,67 @@
+name: Release
+
+# Builds the customer packages and publishes them as GitHub Release assets
+# whenever a "vX.Y.Z" tag is pushed. Two zips per release:
+#   - ...-full.zip   : first install (includes vendor_wheels + demo data.db)
+#   - ...-update.zip : routine update (neither of those - much smaller)
+# updater.py (on customer PCs) polls this repo's "latest release" and
+# downloads the "-update.zip" asset.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write # needed to create the release and upload its assets
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: pos_gui/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: pos_gui
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Stamp VERSION from the tag
+        run: echo "${GITHUB_REF_NAME#v}" > VERSION
+
+      - name: Regenerate vendor_wheels (Windows offline-install wheels)
+        # vendor_wheels/*.whl is gitignored (see vendor_wheels/README.txt) -
+        # a fresh checkout only has the README, so the full zip's wheels have
+        # to be rebuilt here the same way a dev would locally.
+        run: |
+          pip install -q uv
+          uv pip compile requirements.txt --python-platform windows --python-version 3.12 -o /tmp/locked.txt
+          grep -v "^#" /tmp/locked.txt | grep -v "^ " > /tmp/pinned.txt
+          pip download --platform win_amd64 --python-version 3.12 \
+            --implementation cp --abi cp312 --only-binary=:all: --no-deps \
+            -r /tmp/pinned.txt -d vendor_wheels
+
+      - name: Build full customer package (first install)
+        run: python make_zip.py "MinimalPOS-${GITHUB_REF_NAME}-full.zip"
+
+      - name: Build update package (existing installs)
+        run: python make_zip.py --update "MinimalPOS-${GITHUB_REF_NAME}-update.zip"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            MinimalPOS-${{ github.ref_name }}-full.zip
+            MinimalPOS-${{ github.ref_name }}-update.zip
+          generate_release_notes: true
