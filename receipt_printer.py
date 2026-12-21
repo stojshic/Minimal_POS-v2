@@ -2,7 +2,7 @@
 Serbian fiscal receipt generator
 """
 from datetime import datetime
-from typing import List, Dict
+from typing import List, Dict, Optional, Any
 import qrcode
 import textwrap
 from io import BytesIO
@@ -462,9 +462,49 @@ class ReportTicketPrinter:
         lines.append(datetime.now().strftime('%d.%m.%Y %H:%M:%S').center(self.width))
         return lines
 
-    def generate_sales_report(self, report: dict, title: str) -> str:
+    def _internal_section_lines(self, internal: Dict[str, Any]) -> List[str]:
+        """Lines for the hidden non-fiscal/loyalty totals (Ctrl+F12 reveal
+        on the Reports page) - deliberately never mixed into the fiscal
+        summary above, only appended after it, and only when the caller has
+        already verified the admin/reveal-permission check (see
+        pos_api.py's /api/reports/internal and the print endpoints)."""
+        non_fiscal = internal.get('non_fiscal') or {}
+        sponsors = internal.get('sponsors') or []
+        if not non_fiscal.get('count') and not sponsors:
+            return []
+
+        lines = ["-" * self.width, "INTERNO (VAN FISKALNOG IZVEŠTAJA):".center(self.width)]
+
+        if non_fiscal.get('count'):
+            lines.append(self._lr("Zatvoreno interno:", f"{non_fiscal.get('total_amount', 0):.2f} RSD"))
+            lines.append(f"({non_fiscal['count']} zatvaranja stola bez računa)".center(self.width))
+            for it in non_fiscal.get('items', []):
+                label = f"  {it['item']} x {it['quantity']:.0f}"
+                if len(label) > self.width:
+                    label = label[:self.width - 3] + "..."
+                lines.append(self._lr(label, f"{it['total']:.2f} RSD"))
+
+        if sponsors:
+            if non_fiscal.get('count'):
+                lines.append("")
+            lines.append("Potrošnja lojaliti kupaca:".center(self.width))
+            for s in sponsors:
+                lines.append(self._lr(f"  {s['name']}", f"{s['total_value']:.2f} RSD"))
+                for it in s.get('items', []):
+                    label = f"    {it['item']} x {it['quantity']:.0f}"
+                    if len(label) > self.width:
+                        label = label[:self.width - 3] + "..."
+                    lines.append(self._lr(label, f"{it['total']:.2f} RSD"))
+
+        lines.append(self._lr("UKUPNO INTERNO:", f"{internal.get('grand_total_value', 0):.2f} RSD"))
+        return lines
+
+    def generate_sales_report(self, report: dict, title: str, internal: Optional[Dict[str, Any]] = None) -> str:
         """`report` is whatever generate_daily_report/generate_weekly_report/
-        generate_monthly_report/generate_custom_report returned."""
+        generate_monthly_report/generate_custom_report returned. `internal`,
+        when given, is generate_internal_report()'s result and gets appended
+        as its own clearly-marked section - only pass it once the caller has
+        verified the reveal permission (see pos_api.py)."""
         lines = self._header(title)
         period = report.get('period') or report.get('date', '')
         if period:
@@ -474,6 +514,8 @@ class ReportTicketPrinter:
         if not report.get('has_sales'):
             lines.append("")
             lines.extend(self._wrapped_center(report.get('message') or 'Nema prodaje za ovaj period'))
+            if internal:
+                lines.extend(self._internal_section_lines(internal))
             lines.append("=" * self.width)
             return "\n".join(lines)
 
@@ -518,6 +560,9 @@ class ReportTicketPrinter:
                     label = label[:self.width - 3] + "..."
                 lines.append(label)
                 lines.append(self._lr(f"   {data['quantity']:.0f} kom", f"{data['revenue']:.2f} RSD"))
+
+        if internal:
+            lines.extend(self._internal_section_lines(internal))
 
         lines.append("=" * self.width)
         return "\n".join(lines)

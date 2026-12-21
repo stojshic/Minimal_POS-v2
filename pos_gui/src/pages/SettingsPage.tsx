@@ -804,6 +804,12 @@ const SettingsPage = () => {
                       : "—"}
                   </span>
                 </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Врста</span>
+                  <span className="text-foreground text-xs text-right">
+                    {serverSettings?.store_type === "restaurant" ? "Ресторан" : serverSettings?.store_type === "shop" ? "Продавница" : "—"}
+                  </span>
+                </div>
               </div>
               <button
                 onClick={() => recheckLicenseMutation.mutate()}

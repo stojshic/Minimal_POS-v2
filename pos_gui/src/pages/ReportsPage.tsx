@@ -1,13 +1,15 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { motion } from "framer-motion";
-import { TrendingUp, DollarSign, ShoppingBag, BarChart3, Calendar, RefreshCw, Clock, Wallet, EyeOff, Landmark, Users, Printer, Undo2 } from "lucide-react";
+import { motion, AnimatePresence } from "framer-motion";
+import { TrendingUp, DollarSign, ShoppingBag, BarChart3, Calendar, RefreshCw, Clock, Wallet, EyeOff, Landmark, Users, Printer, Undo2, X } from "lucide-react";
 import { reportsApi, ReportPrintResult } from "@/api/reports";
 import { settingsApi } from "@/api/settings";
+import { licenseApi } from "@/api/license";
 import { useAuth } from "@/contexts/AuthContext";
 import { useFeatures } from "@/hooks/useFeatures";
 import { useHiddenMode } from "@/contexts/HiddenModeContext";
 import { useToast } from "@/hooks/use-toast";
+import { useEscapeToClose } from "@/hooks/useEscapeToClose";
 import { periodBounds, toISO } from "@/lib/reportPeriod";
 import { InternalSalesSection } from "@/components/reports/InternalSalesSection";
 import { DatePicker } from "@/components/ui/date-picker";
@@ -399,21 +401,47 @@ const ReportsPage = () => {
   const isPeriod = tab === "weekly" || tab === "monthly" || tab === "period";
 
   const { toast } = useToast();
+  const [preview, setPreview] = useState<{ text: string; title: string } | null>(null);
+
+  const { data: licenseStatus } = useQuery({
+    queryKey: ["license-status"],
+    queryFn: licenseApi.getStatus,
+    staleTime: 60 * 60 * 1000,
+  });
+
+  // DEMO mode never actually reaches a real printer/fiscal device (see
+  // TicketPrintRouter.dispatch) - show what would have been printed instead,
+  // same reasoning as TableOrderPage's kitchen/bill ticket preview and the
+  // on-screen sale receipt (SaleReceiptDialog). Outside demo mode, the
+  // preview is still the existing "no printer configured" fallback.
   const printMutation = useMutation({
     mutationFn: (): Promise<ReportPrintResult> => {
-      if (tab === "weekly") return reportsApi.printWeekly(year, week);
-      if (tab === "monthly") return reportsApi.printMonthly(year, month);
-      if (tab === "period") return reportsApi.printPeriod(periodStart, periodEnd);
+      // Same gate as the on-screen Интерно section above - only ask the
+      // ticket to include the hidden non-fiscal/loyalty totals when the
+      // Ctrl+F12 reveal is active and the viewer is allowed to see them;
+      // the server re-checks the permission itself regardless.
+      const includeInternal = revealed && canRevealInternal;
+      if (tab === "weekly") return reportsApi.printWeekly(year, week, includeInternal, bounds?.start, bounds?.end);
+      if (tab === "monthly") return reportsApi.printMonthly(year, month, includeInternal, bounds?.start, bounds?.end);
+      if (tab === "period") return reportsApi.printPeriod(periodStart, periodEnd, includeInternal);
       if (tab === "top") return reportsApi.printTopSellers(topDays, 20);
-      return reportsApi.printDaily(date);
+      return reportsApi.printDaily(date, includeInternal);
     },
     onSuccess: (result) => {
       toast({ description: result.message, variant: result.printed ? "default" : "destructive" });
+      if ((!result.printed || licenseStatus?.demo_mode) && result.ticket_text) {
+        setPreview({
+          text: result.ticket_text,
+          title: licenseStatus?.demo_mode ? "Преглед (DEMO режим)" : "Преглед (штампач није подешен)",
+        });
+      }
     },
     onError: () => {
       toast({ description: "Грешка при штампању извештаја", variant: "destructive" });
     },
   });
+
+  useEscapeToClose(!!preview, () => setPreview(null));
 
   return (
     <div className="flex flex-col h-[calc(100vh-var(--topbar-h,48px))] overflow-auto p-4 lg:p-6 gap-6">
@@ -514,8 +542,19 @@ const ReportsPage = () => {
                 icon={Landmark}
               />
             )}
+            {/* Off-the-books (Ctrl+F12) total - in the same grid, right next
+                to Безготовинско, instead of its own grid below. */}
+            {revealed && canRevealInternal && internal && (
+              <StatCard label="Интерно (нефискално)" value={`${fmt(internal.grand_total_value)} РСД`} icon={EyeOff} />
+            )}
           </div>
+        </>
+      )}
 
+      {revealed && canRevealInternal && internal && <InternalSalesSection data={internal} />}
+
+      {data && (
+        <>
           {cashierSummary?.is_admin && cashierSummary.rows.length > 0 && (
             <motion.div
               initial={{ opacity: 0, y: 20 }}
@@ -595,15 +634,6 @@ const ReportsPage = () => {
         </>
       )}
 
-      {/* Off-the-books (Ctrl+F12) totals - independent of whether there were
-          any fiscal sales that day, so they still show on a zero-fiscal day. */}
-      {revealed && canRevealInternal && internal && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <StatCard label="Интерно (нефискално)" value={`${fmt(internal.grand_total_value)} РСД`} icon={EyeOff} />
-        </div>
-      )}
-      {revealed && canRevealInternal && internal && <InternalSalesSection data={internal} />}
-
       {/* Admin-only: reductions/removals of already-sent table orders, with
           their typed reasons - see TablePrintService.update_order_quantity/
           remove_order. Independent of whether there were any fiscal sales
@@ -623,7 +653,7 @@ const ReportsPage = () => {
               <tr className="text-left text-xs text-muted-foreground">
                 <th className="pb-2 font-medium">Сто</th>
                 <th className="pb-2 font-medium">Артикал</th>
-                <th className="pb-2 font-medium text-right">Количина</th>
+                <th className="pb-2 pr-4 font-medium text-right">Количина</th>
                 <th className="pb-2 font-medium">Разлог</th>
                 <th className="pb-2 font-medium">Касир</th>
               </tr>
@@ -633,7 +663,7 @@ const ReportsPage = () => {
                 <tr key={adj.id} className="border-t border-border align-top">
                   <td className="py-2 text-foreground whitespace-nowrap">{adj.table_name ?? "-"}</td>
                   <td className="py-2 text-foreground">{adj.item}</td>
-                  <td className="py-2 text-right font-mono text-muted-foreground whitespace-nowrap">
+                  <td className="py-2 pr-4 text-right font-mono text-muted-foreground whitespace-nowrap">
                     {adj.old_quantity} → {adj.new_quantity}
                   </td>
                   <td className="py-2 text-muted-foreground">{adj.reason}</td>
@@ -647,6 +677,30 @@ const ReportsPage = () => {
 
       {/* Top sellers tab */}
       {tab === "top" && !l4 && <TopItems items={topItems} />}
+
+      <AnimatePresence>
+        {preview && (
+          <motion.div
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4"
+            onClick={() => setPreview(null)}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-2xl border border-border bg-card shadow-card overflow-hidden max-h-[85vh] flex flex-col"
+            >
+              <div className="flex items-center justify-between border-b border-border px-4 py-3 shrink-0">
+                <h3 className="text-sm font-bold text-foreground">{preview.title}</h3>
+                <button onClick={() => setPreview(null)} className="text-muted-foreground hover:text-foreground">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <pre className="flex-1 overflow-auto p-4 text-xs font-mono text-foreground whitespace-pre-wrap">{preview.text}</pre>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

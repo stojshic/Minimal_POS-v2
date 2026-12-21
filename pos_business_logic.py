@@ -2684,9 +2684,9 @@ class ReportPrintService:
         success, msg = self._print_router.dispatch(ticket_text)
         return {"printed": success, "message": msg, "ticket_text": ticket_text}
 
-    def print_sales_report(self, report: dict, title: str) -> Dict[str, Any]:
+    def print_sales_report(self, report: dict, title: str, internal: Optional[dict] = None) -> Dict[str, Any]:
         ticket_printer = ReportTicketPrinter(self.store_config, width=self._print_router.ticket_width())
-        return self._print(ticket_printer.generate_sales_report(report, title))
+        return self._print(ticket_printer.generate_sales_report(report, title, internal=internal))
 
     def print_top_sellers(self, items: list, days: int) -> Dict[str, Any]:
         ticket_printer = ReportTicketPrinter(self.store_config, width=self._print_router.ticket_width())

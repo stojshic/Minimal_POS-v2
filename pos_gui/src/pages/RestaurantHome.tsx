@@ -2,7 +2,7 @@ import { useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
-import { Armchair, Users } from "lucide-react";
+import { Armchair } from "lucide-react";
 import { tablesApi, TableStatus } from "@/api/tables";
 import { useAuth } from "@/contexts/AuthContext";
 import { useFeatures } from "@/hooks/useFeatures";
@@ -12,7 +12,7 @@ const IDLE_LOGOUT_MS = 15_000;
 
 const RestaurantHome = () => {
   const navigate = useNavigate();
-  const { logout } = useAuth();
+  const { logout, isAdmin } = useAuth();
   const { features } = useFeatures();
 
   // After 15s with no interaction on the floor plan, log out back to the
@@ -21,8 +21,11 @@ const RestaurantHome = () => {
   // single-cashier install, same reasoning as Layout's double-Escape
   // logout: there's no shift to hand off, and it would just strand the
   // one admin behind a login prompt kioskLogin isn't guaranteed to clear.
+  // Also skipped while an admin is logged in - admins need to be able to
+  // step away from the floor plan without being bounced to the login
+  // screen; only cashiers get auto-locked out.
   useEffect(() => {
-    if (!features.multi_cashier) return;
+    if (!features.multi_cashier || isAdmin) return;
     let timer: ReturnType<typeof setTimeout>;
     const reset = () => {
       clearTimeout(timer);
@@ -37,7 +40,7 @@ const RestaurantHome = () => {
       clearTimeout(timer);
       events.forEach((evt) => window.removeEventListener(evt, reset));
     };
-  }, [features.multi_cashier, logout, navigate]);
+  }, [features.multi_cashier, isAdmin, logout, navigate]);
 
   const { data: grid, isLoading: gridLoading } = useQuery({
     queryKey: ["restaurant-grid"],
@@ -100,7 +103,6 @@ const RestaurantHome = () => {
                 // rather than joining every member's ("Sto 16 + 26" reads
                 // worse than just the primary's own name).
                 const displayName = table.name;
-                const capacity = group ? group.capacity : table.capacity;
                 const occupied = table.occupied;
 
                 return (
@@ -122,12 +124,8 @@ const RestaurantHome = () => {
                   >
                     <Armchair className="h-5 w-5" />
                     <span className="text-sm font-semibold">{displayName}</span>
-                    <span className="flex items-center gap-1 text-[10px] text-muted-foreground">
-                      <Users className="h-3 w-3" />
-                      {capacity}
-                    </span>
                     {occupied && (
-                      <span className="text-xs font-bold text-primary font-mono">{fmt(table.total)} РСД</span>
+                      <span className="text-base font-bold text-primary font-mono">{fmt(table.total)}</span>
                     )}
                     {occupied && table.waiter_name && (
                       <span className="text-[10px] text-muted-foreground truncate max-w-full px-1">

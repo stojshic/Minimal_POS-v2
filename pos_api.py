@@ -1461,6 +1461,17 @@ def update_sale_payment_type(
 # Reports
 # ============================================================
 
+def _can_reveal_internal(svc: dict, token_data: dict) -> bool:
+    """Admin always may; a cashier only when reports_internal_reveal_permission
+    (Podešavanja > Dozvole) allows it - the same check /api/reports/internal
+    enforces, reused here so a print request can't get the hidden
+    non-fiscal/loyalty totals onto a ticket without that permission, no
+    matter what the client claims its own Ctrl+F12 reveal state is."""
+    if token_data.get("role") == "admin":
+        return True
+    return svc["settings"].get("reports_internal_reveal_permission", "everyone") == "everyone"
+
+
 @app.get("/api/reports/daily")
 def daily_report(
     date: str = Query(..., description="Date in YYYY-MM-DD format"),
@@ -1473,11 +1484,13 @@ def daily_report(
 @app.post("/api/reports/daily/print")
 def print_daily_report(
     date: str = Query(..., description="Date in YYYY-MM-DD format"),
+    include_internal: bool = Query(False, description="Also print hidden non-fiscal/loyalty totals (Ctrl+F12 reveal)"),
     token_data: dict = Depends(verify_token),
 ):
     svc = get_services()
     report = svc["report"].generate_daily_report(date)
-    return svc["report_print"].print_sales_report(report, "DNEVNI IZVEŠTAJ")
+    internal = svc["report"].generate_internal_report(date, date) if include_internal and _can_reveal_internal(svc, token_data) else None
+    return svc["report_print"].print_sales_report(report, "DNEVNI IZVEŠTAJ", internal=internal)
 
 
 @app.get("/api/reports/weekly")
@@ -1494,11 +1507,17 @@ def weekly_report(
 def print_weekly_report(
     year: int = Query(...),
     week: int = Query(..., ge=1, le=53),
+    include_internal: bool = Query(False, description="Also print hidden non-fiscal/loyalty totals (Ctrl+F12 reveal)"),
+    internal_start: Optional[str] = Query(None, description="Start date of this week, as computed client-side"),
+    internal_end: Optional[str] = Query(None, description="End date of this week, as computed client-side"),
     token_data: dict = Depends(verify_token),
 ):
     svc = get_services()
     report = svc["report"].generate_weekly_report(year, week)
-    return svc["report_print"].print_sales_report(report, "NEDELJNI IZVEŠTAJ")
+    internal = None
+    if include_internal and internal_start and internal_end and _can_reveal_internal(svc, token_data):
+        internal = svc["report"].generate_internal_report(internal_start, internal_end)
+    return svc["report_print"].print_sales_report(report, "NEDELJNI IZVEŠTAJ", internal=internal)
 
 
 @app.get("/api/reports/monthly")
@@ -1515,11 +1534,17 @@ def monthly_report(
 def print_monthly_report(
     year: int = Query(...),
     month: int = Query(..., ge=1, le=12),
+    include_internal: bool = Query(False, description="Also print hidden non-fiscal/loyalty totals (Ctrl+F12 reveal)"),
+    internal_start: Optional[str] = Query(None, description="Start date of this month, as computed client-side"),
+    internal_end: Optional[str] = Query(None, description="End date of this month, as computed client-side"),
     token_data: dict = Depends(verify_token),
 ):
     svc = get_services()
     report = svc["report"].generate_monthly_report(year, month)
-    return svc["report_print"].print_sales_report(report, "MESEČNI IZVEŠTAJ")
+    internal = None
+    if include_internal and internal_start and internal_end and _can_reveal_internal(svc, token_data):
+        internal = svc["report"].generate_internal_report(internal_start, internal_end)
+    return svc["report_print"].print_sales_report(report, "MESEČNI IZVEŠTAJ", internal=internal)
 
 
 @app.get("/api/reports/period")
@@ -1536,11 +1561,13 @@ def period_report(
 def print_period_report(
     start: str = Query(..., description="Date in YYYY-MM-DD format"),
     end: str = Query(..., description="Date in YYYY-MM-DD format"),
+    include_internal: bool = Query(False, description="Also print hidden non-fiscal/loyalty totals (Ctrl+F12 reveal)"),
     token_data: dict = Depends(verify_token),
 ):
     svc = get_services()
     report = svc["report"].generate_custom_report(start, end)
-    return svc["report_print"].print_sales_report(report, "IZVEŠTAJ ZA PERIOD")
+    internal = svc["report"].generate_internal_report(start, end) if include_internal and _can_reveal_internal(svc, token_data) else None
+    return svc["report_print"].print_sales_report(report, "IZVEŠTAJ ZA PERIOD", internal=internal)
 
 
 @app.get("/api/reports/wire-transfers")
@@ -1632,10 +1659,8 @@ def internal_report(
     allows it (Podešavanja > Dozvole) - same posture as
     payment_type_edit_permission etc."""
     svc = get_services()
-    if token_data.get("role") != "admin":
-        permission = svc["settings"].get("reports_internal_reveal_permission", "everyone")
-        if permission != "everyone":
-            raise HTTPException(status_code=403, detail="Admin access required")
+    if not _can_reveal_internal(svc, token_data):
+        raise HTTPException(status_code=403, detail="Admin access required")
     return svc["report"].generate_internal_report(start, end)
 
 
@@ -3031,14 +3056,32 @@ def settle_internal(table_id: int, req: PaymentRequest, token_data: dict = Depen
 _SCRIPT_DIR = app_paths.bundle_dir()
 _GUI_DIST   = os.path.join(_SCRIPT_DIR, "pos_gui", "dist")
 
+# index.html (and any other un-hashed file) must always be revalidated:
+# with no Cache-Control at all, browsers fall back to heuristic caching off
+# Last-Modified and can silently keep serving a stale build for a long time
+# after a redeploy, with no way to tell without a hard refresh - different
+# devices/browsers end up on different builds even against the same server.
+# Vite's hashed /assets/* files are the opposite: a new build gives them a
+# new filename, so the old ones are safe to cache forever.
+_NO_CACHE_HEADERS = {"Cache-Control": "no-cache, must-revalidate"}
+_IMMUTABLE_HEADERS = {"Cache-Control": "public, max-age=31536000, immutable"}
+
+
+class _ImmutableStaticFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = _IMMUTABLE_HEADERS["Cache-Control"]
+        return response
+
+
 if os.path.exists(_GUI_DIST):
     _assets_dir = os.path.join(_GUI_DIST, "assets")
     if os.path.exists(_assets_dir):
-        app.mount("/assets", StaticFiles(directory=_assets_dir), name="assets")
+        app.mount("/assets", _ImmutableStaticFiles(directory=_assets_dir), name="assets")
 
     @app.get("/")
     async def serve_root():
-        return FileResponse(os.path.join(_GUI_DIST, "index.html"))
+        return FileResponse(os.path.join(_GUI_DIST, "index.html"), headers=_NO_CACHE_HEADERS)
 
     @app.get("/{path:path}")
     async def spa_fallback(path: str):
@@ -3047,8 +3090,8 @@ if os.path.exists(_GUI_DIST):
             raise HTTPException(status_code=404, detail="Not found")
         file_path = os.path.join(_GUI_DIST, path)
         if os.path.isfile(file_path):
-            return FileResponse(file_path)
-        return FileResponse(os.path.join(_GUI_DIST, "index.html"))
+            return FileResponse(file_path, headers=_NO_CACHE_HEADERS)
+        return FileResponse(os.path.join(_GUI_DIST, "index.html"), headers=_NO_CACHE_HEADERS)
 
 
 # ============================================================
