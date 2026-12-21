@@ -7,6 +7,9 @@ interface CartPanelProps {
   total: number;
   itemCount: number;
   onUpdateQuantity: (productId: string, quantity: number) => void;
+  /** Tapping the quantity number opens a popup to type an exact (and
+   * possibly fractional, e.g. 0.5) value instead of stepping by 1. */
+  onEditQuantity?: (item: CartItem) => void;
   onRemoveItem: (productId: string) => void;
   onClearCart: () => void;
   onCheckout: () => void;
@@ -31,6 +34,7 @@ export function CartPanel({
   total,
   itemCount,
   onUpdateQuantity,
+  onEditQuantity,
   onRemoveItem,
   onClearCart,
   onCheckout,
@@ -133,9 +137,13 @@ export function CartPanel({
                     >
                       <Minus className="h-3.5 w-3.5" />
                     </button>
-                    <span className="w-8 text-center font-mono font-semibold text-foreground text-sm">
+                    <button
+                      onClick={() => onEditQuantity?.(item)}
+                      disabled={!onEditQuantity}
+                      className="w-8 text-center font-mono font-semibold text-foreground text-sm rounded-md hover:bg-muted transition-colors disabled:hover:bg-transparent"
+                    >
                       {item.quantity}
-                    </span>
+                    </button>
                     <button
                       onClick={() =>
                         onUpdateQuantity(item.product.id, item.quantity + 1)

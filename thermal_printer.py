@@ -48,20 +48,29 @@ class ThermalPrinter:
         success, message = printer.print_ticket(ticket_text)
     """
 
-    def __init__(self, ip: str, port: int = 9100, width: int = 32, timeout: float = 5.0):
+    def __init__(self, ip: str, port: int = 9100, width: int = 32, timeout: float = 5.0,
+                 connection: str = "lan", usb_path: str = ""):
         """
         Initialize printer connection settings.
 
         Args:
-            ip: Printer IP address
+            ip: Printer IP address (used when connection == "lan")
             port: Printer port (default 9100 for most thermal printers)
             width: Characters per line (32 for 58mm, 48 for 80mm printers)
             timeout: Socket timeout in seconds
+            connection: "lan" (TCP/ESC-POS over WiFi/Ethernet) or "usb" (a
+                plugged-in USB thermal printer exposed by the kernel's
+                usblp driver as a character device, e.g. /dev/usb/lp0 -
+                raw ESC/POS bytes are written to it directly, no vendor
+                driver or extra dependency needed)
+            usb_path: Device node path, used when connection == "usb"
         """
         self.ip = ip
         self.port = port
         self.width = width
         self.timeout = timeout
+        self.connection = connection
+        self.usb_path = usb_path
 
     def _connect(self) -> Tuple[bool, Optional[socket.socket], str]:
         """Establish TCP connection to printer."""
@@ -77,6 +86,35 @@ class ThermalPrinter:
         except OSError as e:
             return False, None, f"Network error: {e}"
 
+    def _send(self, data: bytes) -> Tuple[bool, str]:
+        """Sends a finished ESC/POS byte buffer to the configured
+        destination - a raw device-node write for USB, the existing TCP
+        socket for LAN - so print_ticket/print_formatted_ticket don't need
+        to know which transport is in use."""
+        if self.connection == "usb":
+            try:
+                with open(self.usb_path, "wb") as f:
+                    f.write(data)
+                return True, "Ticket printed successfully"
+            except OSError as e:
+                return False, f"USB printer error ({self.usb_path}): {e}"
+
+        success, sock, message = self._connect()
+        if not success:
+            return False, message
+        try:
+            sock.sendall(data)
+            return True, "Ticket printed successfully"
+        except socket.timeout:
+            return False, "Timeout while sending data to printer"
+        except OSError as e:
+            return False, f"Error sending to printer: {e}"
+        finally:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
     def print_ticket(self, text: str, cut: bool = True) -> Tuple[bool, str]:
         """
         Print a ticket to the thermal printer.
@@ -88,49 +126,30 @@ class ThermalPrinter:
         Returns:
             (success, message) tuple
         """
-        success, sock, message = self._connect()
-        if not success:
-            return False, message
+        # Build the print data
+        data = bytearray()
 
+        # Initialize printer
+        data.extend(ESCPOSCommands.INIT)
+        data.extend(ESCPOSCommands.DEFAULT_LINE_SPACING)
+        data.extend(ESCPOSCommands.CHARSET_PC852)
+
+        # Encode and send the text
+        # Try UTF-8 first, fall back to ASCII with replacements
         try:
-            # Build the print data
-            data = bytearray()
+            encoded_text = text.encode('cp852')  # Central European for Serbian
+        except UnicodeEncodeError:
+            # Fall back to ASCII, replacing non-ASCII chars
+            encoded_text = text.encode('ascii', errors='replace')
 
-            # Initialize printer
-            data.extend(ESCPOSCommands.INIT)
-            data.extend(ESCPOSCommands.DEFAULT_LINE_SPACING)
-            data.extend(ESCPOSCommands.CHARSET_PC852)
+        data.extend(encoded_text)
 
-            # Encode and send the text
-            # Try UTF-8 first, fall back to ASCII with replacements
-            try:
-                encoded_text = text.encode('cp852')  # Central European for Serbian
-            except UnicodeEncodeError:
-                # Fall back to ASCII, replacing non-ASCII chars
-                encoded_text = text.encode('ascii', errors='replace')
+        # Feed some lines and cut
+        if cut:
+            data.extend(b'\n\n\n')  # Feed 3 lines
+            data.extend(ESCPOSCommands.CUT_PAPER_PARTIAL)
 
-            data.extend(encoded_text)
-
-            # Feed some lines and cut
-            if cut:
-                data.extend(b'\n\n\n')  # Feed 3 lines
-                data.extend(ESCPOSCommands.CUT_PAPER_PARTIAL)
-
-            # Send to printer
-            sock.sendall(bytes(data))
-            sock.close()
-
-            return True, "Ticket printed successfully"
-
-        except socket.timeout:
-            return False, "Timeout while sending data to printer"
-        except OSError as e:
-            return False, f"Error sending to printer: {e}"
-        finally:
-            try:
-                sock.close()
-            except:
-                pass
+        return self._send(bytes(data))
 
     def print_formatted_ticket(
         self,
@@ -151,10 +170,6 @@ class ThermalPrinter:
         Returns:
             (success, message) tuple
         """
-        success, sock, message = self._connect()
-        if not success:
-            return False, message
-
         try:
             data = bytearray()
 
@@ -215,19 +230,10 @@ class ThermalPrinter:
                 data.extend(b'\n\n\n')
                 data.extend(ESCPOSCommands.CUT_PAPER_PARTIAL)
 
-            # Send
-            sock.sendall(bytes(data))
-            sock.close()
-
-            return True, "Ticket printed successfully"
+            return self._send(bytes(data))
 
         except Exception as e:
             return False, f"Print error: {e}"
-        finally:
-            try:
-                sock.close()
-            except:
-                pass
 
     def _encode(self, text: str) -> bytes:
         """Encode text for printer, handling Serbian characters."""
@@ -245,6 +251,16 @@ class ThermalPrinter:
 
     def test_connection(self) -> Tuple[bool, str]:
         """Test if printer is reachable."""
+        if self.connection == "usb":
+            import os
+            if not self.usb_path:
+                return False, "USB uređaj nije podešen"
+            if not os.path.exists(self.usb_path):
+                return False, f"USB uređaj {self.usb_path} nije pronađen"
+            if not os.access(self.usb_path, os.W_OK):
+                return False, f"USB uređaj {self.usb_path} nije dostupan za pisanje"
+            return True, f"USB uređaj {self.usb_path} je dostupan"
+
         success, sock, message = self._connect()
         if success:
             sock.close()
@@ -275,7 +291,9 @@ class KitchenBarPrinter:
         return ThermalPrinter(
             ip=cfg.get('ip', ''),
             port=cfg.get('port', 9100),
-            width=cfg.get('width', 32)
+            width=cfg.get('width', 32),
+            connection=cfg.get('connection', 'lan'),
+            usb_path=cfg.get('usb_path', ''),
         )
 
     def is_enabled(self, printer_type: str) -> bool:

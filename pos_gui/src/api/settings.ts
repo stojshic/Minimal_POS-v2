@@ -2,6 +2,7 @@ import api from "./api";
 
 export type PrinterMode = "dual" | "single" | "fiscal";
 export type OnScreenKeyboardMode = "off" | "under_search" | "bottom";
+export type PrinterConnection = "lan" | "usb";
 
 export interface StoreSettings {
   store_type: "shop" | "restaurant";
@@ -19,6 +20,10 @@ export interface StoreSettings {
   printer_mode: PrinterMode;
   printer_kitchen_ip: string;
   printer_bar_ip: string;
+  printer_kitchen_connection: PrinterConnection;
+  printer_kitchen_usb_path: string;
+  printer_bar_connection: PrinterConnection;
+  printer_bar_usb_path: string;
   /** UI tuned for tapping (big targets, no keyboard shortcuts) vs. a
    * keyboard/mouse-oriented layout. Applies to both shop and restaurant mode. */
   touch_screen_mode: boolean;
@@ -29,6 +34,9 @@ export interface StoreSettings {
    * Pretraga ("under_search"), or pinned to the bottom of the screen
    * ("bottom"). */
   on_screen_keyboard: OnScreenKeyboardMode;
+  /** Whether a sale can go through when the item's stock would go to 0 or
+   * below - applies to both fiscal and off-the-books sales. */
+  allow_negative_stock: boolean;
 }
 
 export const settingsApi = {
@@ -45,9 +53,14 @@ export const settingsApi = {
     printer_mode: PrinterMode;
     printer_kitchen_ip: string;
     printer_bar_ip: string;
+    printer_kitchen_connection: PrinterConnection;
+    printer_kitchen_usb_path: string;
+    printer_bar_connection: PrinterConnection;
+    printer_bar_usb_path: string;
     touch_screen_mode: boolean;
     use_categories: boolean;
     on_screen_keyboard: OnScreenKeyboardMode;
+    allow_negative_stock: boolean;
   }>) =>
     api.put("/settings", data).then((r) => r.data),
   getTheme: (): Promise<{ theme_id: string }> =>
@@ -60,10 +73,10 @@ export const settingsApi = {
   setPaymentTypeEditPermission: (value: "admin" | "everyone") =>
     api.put("/settings/payment-type-edit-permission", { value }).then((r) => r.data),
 
-  getReopenedOrderEditPermission: (): Promise<{ value: "allowed" | "disallowed" }> =>
-    api.get("/settings/reopened-order-edit-permission").then((r) => r.data),
-  setReopenedOrderEditPermission: (value: "allowed" | "disallowed") =>
-    api.put("/settings/reopened-order-edit-permission", { value }).then((r) => r.data),
+  getOrderEditPermission: (): Promise<{ value: "forbidden" | "allowed" | "allowed_with_reason" }> =>
+    api.get("/settings/order-edit-permission").then((r) => r.data),
+  setOrderEditPermission: (value: "forbidden" | "allowed" | "allowed_with_reason") =>
+    api.put("/settings/order-edit-permission", { value }).then((r) => r.data),
 
   getReportsInternalRevealPermission: (): Promise<{ value: "everyone" | "admin" }> =>
     api.get("/settings/reports-internal-reveal-permission").then((r) => r.data),

@@ -44,9 +44,12 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
   }, [open]);
 
   const isLoyalty = buyer?.kind === "customer" && isLoyaltyBuyer(buyer.customer);
-  // Wire transfer needs a real, known buyer to collect the bank transfer
-  // from - not a one-time PIB-only entry, and not the separate loyalty flow.
-  const canWireTransfer = !isLoyalty && buyer?.kind === "customer";
+  // Wire transfer needs at least a PIB to print on the receipt - a saved
+  // customer means this is unpaid debt tracked against their ledger; a
+  // one-time PIB-only buyer means the transfer already happened before this
+  // sale is rung up (see sell_items' `paid` flag) - either way, not the
+  // separate loyalty flow.
+  const canWireTransfer = !isLoyalty && buyer != null;
   const cashEmpty = cashAmount.trim() === "";
   const cashValue = parseFloat(cashAmount) || 0;
   const cardValue = parseFloat(cardAmount) || 0;
@@ -292,24 +295,39 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
                       <label className="text-sm text-muted-foreground mb-1 block">
                         {method === "combo" ? "Готовина (РСД)" : "Примљено (РСД)"}
                       </label>
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        value={cashAmount}
-                        onChange={(e) => {
-                          const value = sanitizeAmountInput(e.target.value);
-                          setCashAmount(value);
-                          if (method === "combo") {
-                            const cash = parseFloat(value) || 0;
-                            const card = Math.max(0, total - cash);
-                            setCardAmount(card > 0 ? card.toFixed(2) : "");
-                          }
-                        }}
-                        placeholder={total}
-                        autoFocus
-                        onKeyDown={handleAmountKeyDown}
-                        className="w-full touch-target rounded-lg border border-border bg-secondary px-4 py-3 font-mono text-xl text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary transition-all"
-                      />
+                      <div className="relative">
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          value={cashAmount}
+                          onChange={(e) => {
+                            const value = sanitizeAmountInput(e.target.value);
+                            setCashAmount(value);
+                            if (method === "combo") {
+                              const cash = parseFloat(value) || 0;
+                              const card = Math.max(0, total - cash);
+                              setCardAmount(card > 0 ? card.toFixed(2) : "");
+                            }
+                          }}
+                          placeholder={total}
+                          autoFocus
+                          onKeyDown={handleAmountKeyDown}
+                          className="w-full touch-target rounded-lg border border-border bg-secondary pl-4 pr-11 py-3 font-mono text-xl text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary transition-all"
+                        />
+                        {cashAmount !== "" && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCashAmount("");
+                              if (method === "combo") setCardAmount(total > 0 ? total.toFixed(2) : "");
+                            }}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-2 text-muted-foreground hover:text-foreground touch-target"
+                            aria-label="Обриши износ"
+                          >
+                            <X className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
                       {method === "cash" && quickAmounts.length > 0 && (() => {
                         const n = quickAmounts.length;
                         const row1Count = n > 4 ? Math.ceil(n / 2) : n;

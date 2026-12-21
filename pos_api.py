@@ -44,6 +44,7 @@ from pos_db_layer import (
     SupplierRepository,
     SupplierPaymentRepository,
     StockAdjustmentRepository,
+    OrderAdjustmentRepository,
     SettingsRepository,
     TableRepository,
     TableSessionRepository,
@@ -122,6 +123,7 @@ def get_services() -> dict:
         table_repo    = TableRepository(db)
         session_repo  = TableSessionRepository(db)
         order_repo    = TableOrderRepository(db)
+        order_adjustment_repo = OrderAdjustmentRepository(db)
         fiscal_invoice_repo = FiscalInvoiceRepository(db)
 
         # Kitchen/bar thermal printer IPs are admin-editable (Podešavanja >
@@ -138,6 +140,18 @@ def get_services() -> dict:
         if bar_ip:
             printer_config["bar"]["ip"] = bar_ip
             printer_config["bar"]["enabled"] = True
+        kitchen_connection = settings_repo.get("store_printer_kitchen_connection")
+        if kitchen_connection:
+            printer_config["kitchen"]["connection"] = kitchen_connection
+        kitchen_usb_path = settings_repo.get("store_printer_kitchen_usb_path")
+        if kitchen_usb_path is not None:
+            printer_config["kitchen"]["usb_path"] = kitchen_usb_path
+        bar_connection = settings_repo.get("store_printer_bar_connection")
+        if bar_connection:
+            printer_config["bar"]["connection"] = bar_connection
+        bar_usb_path = settings_repo.get("store_printer_bar_usb_path")
+        if bar_usb_path is not None:
+            printer_config["bar"]["usb_path"] = bar_usb_path
         printer = KitchenBarPrinter(printer_config)
 
         license_service = LicenseService(
@@ -195,8 +209,12 @@ def get_services() -> dict:
             "table":         table_service,
             "table_sessions": session_repo,
             "table_print":   TablePrintService(table_repo, session_repo, order_repo, table_service, printer, pos_service,
-                                                settings_repo=settings_repo, fiscal_device=fiscal_device),
-            "report_print":  ReportPrintService(printer, STORE_CONFIG, settings_repo=settings_repo, fiscal_device=fiscal_device),
+                                                settings_repo=settings_repo, fiscal_device=fiscal_device,
+                                                license_service=license_service,
+                                                order_adjustment_repo=order_adjustment_repo),
+            "order_adjustment": order_adjustment_repo,
+            "report_print":  ReportPrintService(printer, STORE_CONFIG, settings_repo=settings_repo, fiscal_device=fiscal_device,
+                                                 license_service=license_service),
             "refund":        RefundService(
                 sales_repo, inv_repo, refund_repo, unified_repo,
                 fiscal_device_service=fiscal_device,
@@ -422,9 +440,14 @@ class StoreSettingsUpdate(BaseModel):
     printer_mode: Optional[str] = None  # "dual" | "single" | "fiscal"
     printer_kitchen_ip: Optional[str] = None
     printer_bar_ip: Optional[str] = None
+    printer_kitchen_connection: Optional[str] = None  # "lan" | "usb"
+    printer_kitchen_usb_path: Optional[str] = None
+    printer_bar_connection: Optional[str] = None  # "lan" | "usb"
+    printer_bar_usb_path: Optional[str] = None
     touch_screen_mode: Optional[bool] = None
     use_categories: Optional[bool] = None
     on_screen_keyboard: Optional[str] = None  # "off" | "under_search" | "bottom"
+    allow_negative_stock: Optional[bool] = None
 
 
 class FiscalConnectionTestRequest(BaseModel):
@@ -470,8 +493,8 @@ class PaymentTypeEditPermission(BaseModel):
     value: Literal["admin", "everyone"]
 
 
-class ReopenedOrderEditPermission(BaseModel):
-    value: Literal["allowed", "disallowed"]
+class OrderEditPermission(BaseModel):
+    value: Literal["forbidden", "allowed", "allowed_with_reason"]
 
 
 class ReportsInternalRevealPermission(BaseModel):
@@ -526,6 +549,13 @@ class CustomerPaymentCreate(BaseModel):
     amount: float
     payment_date: str
     notes: str = ""
+
+
+class SponsorAdjustmentCreate(BaseModel):
+    sale_id: int
+    item_name: str
+    quantity: float
+    kind: str  # "return" | "settle"
 
 
 class SupplierPaymentCreate(BaseModel):
@@ -616,6 +646,11 @@ class TableOrderAddRequest(BaseModel):
 
 class TableOrderQuantityRequest(BaseModel):
     quantity: float
+    reason: str = ""
+
+
+class TableOrderRemoveRequest(BaseModel):
+    reason: str = ""
 
 
 # ============================================================
@@ -1157,7 +1192,7 @@ def process_sale(
     items = [{"id": i.id, "quantity": i.quantity} for i in req.items]
     result = svc["pos"].sell_items(
         items, payment,
-        allow_oversell=CONFIG.get("allow_oversell", True)
+        allow_oversell=bool(svc["settings"].get_int("store_allow_negative_stock", int(CONFIG.get("allow_oversell", True))))
     )
     if not result.success:
         raise HTTPException(status_code=400, detail=result.message)
@@ -1195,7 +1230,7 @@ def process_internal_sale(
     items = [{"id": i.id, "quantity": i.quantity} for i in req.items]
     result = svc["pos"].sell_items(
         items, payment, fiscal=False,
-        allow_oversell=CONFIG.get("allow_oversell", True)
+        allow_oversell=bool(svc["settings"].get_int("store_allow_negative_stock", int(CONFIG.get("allow_oversell", True))))
     )
     if not result.success:
         raise HTTPException(status_code=400, detail=result.message)
@@ -1518,14 +1553,36 @@ def wire_transfer_summary(
     return svc["report"].get_wire_transfer_summary(start, end)
 
 
-@app.get("/api/reports/cashiers")
-def cashier_summary(
+@app.get("/api/reports/order-adjustments")
+def order_adjustments_report(
     start: str = Query(..., description="Date in YYYY-MM-DD format"),
     end: str = Query(..., description="Date in YYYY-MM-DD format"),
     token_data: dict = Depends(require_admin),
 ):
+    """Admin-only: every table-order quantity reduction/removal in the
+    period, with its typed reason - see TablePrintService.update_order_quantity/remove_order."""
     svc = get_services()
-    return svc["report"].get_cashier_summary(start, end)
+    return svc["order_adjustment"].get_between(start, end)
+
+
+@app.get("/api/reports/cashiers")
+def cashier_summary(
+    start: str = Query(..., description="Date in YYYY-MM-DD format"),
+    end: str = Query(..., description="Date in YYYY-MM-DD format"),
+    token_data: dict = Depends(verify_token),
+):
+    svc = get_services()
+    rows = svc["report"].get_cashier_summary(start, end)
+    if token_data.get("role") == "admin":
+        return {"is_admin": True, "rows": rows}
+    # A cashier may see the grand total and their own row, never anyone
+    # else's individual numbers.
+    own = next((r for r in rows if r["cashier_id"] == token_data.get("user_id")), None)
+    grand_total = {
+        "transaction_count": sum(r["transaction_count"] for r in rows),
+        "total_revenue": sum(r["total_revenue"] for r in rows),
+    }
+    return {"is_admin": False, "grand_total": grand_total, "own": own}
 
 
 @app.get("/api/reports/top-sellers")
@@ -1754,6 +1811,31 @@ def _build_partner_ledger(svc, customer: Optional[dict], supplier: Optional[dict
                 "potrazuje": p["amount"],
             })
 
+        # Lojaliti (sponsor) sales - goods given away now, debt collected
+        # later. sponsor_buyer_id-linked, never customer_id-linked (see
+        # sell_items), so these need their own fetch rather than falling
+        # out of the wire-transfer loop above.
+        for row in svc["unified_sales"].get_sales_with_items_by_sponsor_buyer(customer["id"]):
+            sale = row["sale"]
+            entries.append({
+                "date": sale["created_at"][:10],
+                "ref": f"Lojaliti #{sale['id']}",
+                "kind": "sponsor_sale",
+                "items": row["items"],
+                "duguje": sale["total_amount"],
+                "potrazuje": 0.0,
+            })
+        for adj in svc["refund_repo"].get_sponsor_adjustments_for_buyer(customer["id"]):
+            entries.append({
+                "date": adj["created_at"][:10],
+                "ref": f"Prodaja #{adj['original_sale_id']}",
+                "kind": adj["reason"],  # 'sponsor_return' or 'sponsor_settle'
+                "notes": f"{adj['quantity']}x {adj['item']}",
+                "items": [],
+                "duguje": 0.0,
+                "potrazuje": adj["refund_amount"],
+            })
+
     if supplier:
         carried -= supplier.get("opening_balance") or 0
         for inv in svc["invoice"].get_invoices_for_supplier(supplier["name"]):
@@ -1858,6 +1940,65 @@ def create_customer_payment(
         created_by=token_data.get("user_id"),
     )
     return {"success": True, "id": payment_id}
+
+
+@app.get("/api/customers/{customer_id}/sponsor-purchases")
+def get_sponsor_purchases(
+    customer_id: int,
+    token_data: dict = Depends(verify_token),
+):
+    """What a loyalty buyer can still return or settle, per item of each of
+    their sponsor sales - feeds the Kartica kupca card's per-line Vrati/
+    Namiri actions."""
+    svc = get_services()
+    customer = svc["customer"].get_by_id(customer_id)
+    if not customer:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    if not svc["license"].has_feature("b2b"):
+        raise HTTPException(status_code=403, detail="Dodatak \"b2b\" nije aktivan za ovu licencu")
+
+    purchases = []
+    for row in svc["unified_sales"].get_sales_with_items_by_sponsor_buyer(customer_id):
+        sale = row["sale"]
+        already_adjusted = svc["refund_repo"].get_refunded_quantities_for_sale(sale["id"])
+        for item in row["items"]:
+            remaining = item["quantity"] - already_adjusted.get(item["item"], 0.0)
+            purchases.append({
+                "sale_id": sale["id"],
+                "date": sale["created_at"][:10],
+                "item": item["item"],
+                "quantity": item["quantity"],
+                "remaining": remaining,
+            })
+    return purchases
+
+
+@app.post("/api/customers/{customer_id}/sponsor-adjustments", status_code=201)
+def create_sponsor_adjustment(
+    customer_id: int,
+    body: SponsorAdjustmentCreate,
+    token_data: dict = Depends(verify_token),
+):
+    """Partial return (no money ever changed hands) or fiscal-settlement
+    restock (goods go back in stock so they can be properly re-sold and
+    fiscally paid for) against one of this loyalty buyer's sponsor sales -
+    see RefundService.process_sponsor_adjustment."""
+    svc = get_services()
+    if not svc["customer"].get_by_id(customer_id):
+        raise HTTPException(status_code=404, detail="Customer not found")
+    if not svc["license"].has_feature("b2b"):
+        raise HTTPException(status_code=403, detail="Dodatak \"b2b\" nije aktivan za ovu licencu")
+
+    success, message = svc["refund"].process_sponsor_adjustment(
+        sale_id=body.sale_id,
+        item_name=body.item_name,
+        quantity=body.quantity,
+        kind=body.kind,
+        user_id=token_data.get("user_id"),
+    )
+    if not success:
+        raise HTTPException(status_code=400, detail=message)
+    return {"success": True, "message": message}
 
 
 @app.get("/api/customers/{customer_id}/card/pdf")
@@ -2319,6 +2460,10 @@ def get_settings(token_data: dict = Depends(verify_token)):
     result["printer_mode"] = svc["settings"].get("store_printer_mode") or "dual"
     result["printer_kitchen_ip"] = svc["settings"].get("store_printer_kitchen_ip") or PRINTER_CONFIG.get("kitchen", {}).get("ip", "")
     result["printer_bar_ip"] = svc["settings"].get("store_printer_bar_ip") or PRINTER_CONFIG.get("bar", {}).get("ip", "")
+    result["printer_kitchen_connection"] = svc["settings"].get("store_printer_kitchen_connection") or PRINTER_CONFIG.get("kitchen", {}).get("connection", "lan")
+    result["printer_kitchen_usb_path"] = svc["settings"].get("store_printer_kitchen_usb_path") or PRINTER_CONFIG.get("kitchen", {}).get("usb_path", "")
+    result["printer_bar_connection"] = svc["settings"].get("store_printer_bar_connection") or PRINTER_CONFIG.get("bar", {}).get("connection", "lan")
+    result["printer_bar_usb_path"] = svc["settings"].get("store_printer_bar_usb_path") or PRINTER_CONFIG.get("bar", {}).get("usb_path", "")
     result["touch_screen_mode"] = bool(svc["settings"].get_int(
         "store_touch_screen_mode", int(STORE_CONFIG.get("touch_screen_mode", True))
     ))
@@ -2334,6 +2479,9 @@ def get_settings(token_data: dict = Depends(verify_token)):
         result["on_screen_keyboard"] = "under_search" if raw_on_screen_keyboard == "1" else "off"
     else:
         result["on_screen_keyboard"] = STORE_CONFIG.get("on_screen_keyboard", "off")
+    result["allow_negative_stock"] = bool(svc["settings"].get_int(
+        "store_allow_negative_stock", int(CONFIG.get("allow_oversell", True))
+    ))
     return result
 
 
@@ -2376,6 +2524,8 @@ def update_settings(
         ip = fields["fiscal_device_ip"]
         config_updates[("FISCAL_DEVICE_CONFIG", ("base_url",))] = f"http://{ip}:8086" if ip else ""
         config_updates[("FISCAL_DEVICE_CONFIG", ("enabled",))] = bool(ip)
+    if "allow_negative_stock" in fields:
+        config_updates[("CONFIG", ("allow_oversell",))] = fields["allow_negative_stock"]
     for key, dict_name, sub_key in (
         ("printer_kitchen_ip", "PRINTER_CONFIG", "kitchen"),
         ("printer_bar_ip", "PRINTER_CONFIG", "bar"),
@@ -2384,6 +2534,14 @@ def update_settings(
             ip = fields[key]
             config_updates[(dict_name, (sub_key, "ip"))] = ip
             config_updates[(dict_name, (sub_key, "enabled"))] = bool(ip)
+    for key, dict_name, sub_key, sub_field in (
+        ("printer_kitchen_connection", "PRINTER_CONFIG", "kitchen", "connection"),
+        ("printer_kitchen_usb_path", "PRINTER_CONFIG", "kitchen", "usb_path"),
+        ("printer_bar_connection", "PRINTER_CONFIG", "bar", "connection"),
+        ("printer_bar_usb_path", "PRINTER_CONFIG", "bar", "usb_path"),
+    ):
+        if key in fields:
+            config_updates[(dict_name, (sub_key, sub_field))] = fields[key]
     if config_updates:
         set_config_values(config_updates)
 
@@ -2534,22 +2692,26 @@ def set_payment_type_edit_permission(
     return {"success": True, "value": req.value}
 
 
-@app.get("/api/settings/reopened-order-edit-permission")
-def get_reopened_order_edit_permission(token_data: dict = Depends(verify_token)):
-    """Whether cashiers may decrease/remove a restaurant table order that was
-    already placed in a previous visit to the table (readable by any
-    logged-in user - a cashier needs to know whether to show the edit UI)."""
+@app.get("/api/settings/order-edit-permission")
+def get_order_edit_permission(token_data: dict = Depends(verify_token)):
+    """Whether cashiers may decrease/remove a restaurant table order line
+    that's locked - either because it was already placed in a previous
+    visit to the table, or because it's already been sent to the
+    kitchen/bar - readable by any logged-in user, a cashier needs to know
+    whether to show the edit UI / reason prompt, or block it outright. One
+    setting covers both lock reasons - see TableService._order_edit_permission
+    and TablePrintService._order_edit_permission."""
     svc = get_services()
-    return {"value": svc["settings"].get("restaurant_allow_reopened_order_edit", "disallowed")}
+    return {"value": svc["settings"].get("restaurant_order_edit_permission", "forbidden")}
 
 
-@app.put("/api/settings/reopened-order-edit-permission")
-def set_reopened_order_edit_permission(
-    req: ReopenedOrderEditPermission,
+@app.put("/api/settings/order-edit-permission")
+def set_order_edit_permission(
+    req: OrderEditPermission,
     token_data: dict = Depends(require_admin),
 ):
     svc = get_services()
-    svc["settings"].set("restaurant_allow_reopened_order_edit", req.value)
+    svc["settings"].set("restaurant_order_edit_permission", req.value)
     return {"success": True, "value": req.value}
 
 
@@ -2769,17 +2931,22 @@ def add_table_order_item(table_id: int, req: TableOrderAddRequest, token_data: d
 def update_table_order_item(order_id: int, req: TableOrderQuantityRequest, token_data: dict = Depends(verify_token)):
     svc = get_services()
     is_admin = token_data.get("role") == "admin"
-    success, message = svc["table"].update_order_quantity(order_id, req.quantity, is_admin=is_admin)
+    success, message = svc["table_print"].update_order_quantity(
+        order_id, req.quantity, is_admin=is_admin, reason=req.reason, changed_by=token_data.get("user_id")
+    )
     if not success:
         raise HTTPException(status_code=400, detail=message)
     return {"success": True, "message": message}
 
 
 @app.delete("/api/table-order-items/{order_id}", status_code=204)
-def delete_table_order_item(order_id: int, token_data: dict = Depends(verify_token)):
+def delete_table_order_item(order_id: int, req: TableOrderRemoveRequest = TableOrderRemoveRequest(),
+                             token_data: dict = Depends(verify_token)):
     svc = get_services()
     is_admin = token_data.get("role") == "admin"
-    success, message = svc["table"].remove_order(order_id, is_admin=is_admin)
+    success, message = svc["table_print"].remove_order(
+        order_id, is_admin=is_admin, reason=req.reason, changed_by=token_data.get("user_id")
+    )
     if not success:
         raise HTTPException(status_code=400, detail=message)
 

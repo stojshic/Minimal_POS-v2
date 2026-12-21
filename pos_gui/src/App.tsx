@@ -1,6 +1,8 @@
 import { Toaster } from "@/components/ui/toaster";
 import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { GlobalOnScreenKeyboard } from "@/components/pos/GlobalOnScreenKeyboard";
+import { BrowserShortcutGuard } from "@/components/pos/BrowserShortcutGuard";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { Layout } from "@/components/Layout";
@@ -136,7 +138,12 @@ const App = () => (
     <TooltipProvider>
       <Toaster />
       <Sonner />
+      <BrowserShortcutGuard />
       <AuthProvider>
+        {/* Inside AuthProvider (gated on its own `ready`) so this never
+            fires a request using a stale leftover token before the login
+            gate has had a chance to apply - see AuthContext.tsx. */}
+        <GlobalOnScreenKeyboard />
         <CartProvider>
           <ThemeProvider>
             <BrowserRouter>

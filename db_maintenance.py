@@ -26,6 +26,7 @@ from pos_db_layer import (
     SupplierRepository,
     SupplierPaymentRepository,
     InvoiceRepository,
+    RefundRepository,
     serbian_date_to_iso,
 )
 
@@ -232,7 +233,7 @@ def run_cleanup_menu(db: Database):
 # ============================================================
 
 def _customer_balance_delta(unified_repo: UnifiedSalesRepository, payment_repo: CustomerPaymentRepository,
-                             customer_id: int, cutoff: str) -> float:
+                             customer_id: int, cutoff: str, refund_repo: RefundRepository) -> float:
     """Net Duguje-Potrazuje across every entry dated on/before cutoff - the
     same entry math as pos_api.py's _build_partner_ledger uses for a
     customer, minus that function's own opening_balance carry-forward
@@ -249,6 +250,22 @@ def _customer_balance_delta(unified_repo: UnifiedSalesRepository, payment_repo: 
     for p in payment_repo.get_all(customer_id):
         if p["payment_date"][:10] <= cutoff:
             delta -= p["amount"]
+
+    # Loyalty/sponsor sales - goods given away now, debt collected later.
+    # sponsor_buyer_id-linked, never customer_id-linked (see sell_items),
+    # so these need their own fetch rather than falling out of the
+    # wire-transfer loop above - otherwise a loyalty buyer's outstanding
+    # debt would be silently dropped when run_rollover deletes these sales
+    # rows right after this delta is computed, instead of carried forward
+    # into opening_balance like wire-transfer debt is.
+    for row in unified_repo.get_sales_with_items_by_sponsor_buyer(customer_id):
+        sale = row["sale"]
+        if sale["created_at"][:10] <= cutoff:
+            delta += sale["total_amount"]
+    for adj in refund_repo.get_sponsor_adjustments_for_buyer(customer_id):
+        if adj["created_at"][:10] <= cutoff:
+            delta -= adj["refund_amount"]
+
     return delta
 
 
@@ -294,10 +311,11 @@ def run_rollover(db: Database):
     supplier_payment_repo = SupplierPaymentRepository(db)
     invoice_repo = InvoiceRepository(db)
     unified_repo = UnifiedSalesRepository(db)
+    refund_repo = RefundRepository(db)
 
     customer_updates = []
     for c in customer_repo.get_all(include_loyalty=True):
-        delta = _customer_balance_delta(unified_repo, customer_payment_repo, c["id"], cutoff)
+        delta = _customer_balance_delta(unified_repo, customer_payment_repo, c["id"], cutoff, refund_repo)
         customer_updates.append((c["id"], (c.get("opening_balance") or 0) + delta))
 
     supplier_updates = []

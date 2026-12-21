@@ -4,16 +4,16 @@ Store this info or load from settings file
 """
 
 STORE_CONFIG = {
-    "store_type": "shop",  # "shop" for retail POS, "restaurant" for table-based service
+    "store_type": "restaurant",  # "shop" for retail POS, "restaurant" for table-based service
     "name": "Moja Prodavnica",  # Your store name
     "address": "Dejana Brankova 26, Bela Crkva",  # Store address
-    "pib": "123123123",  # Your PIB
+    "pib": "115369643",  # Your PIB
     "mb": "",  # Your MB (matični broj)
-    "pfr_number": "PFR-001",  # Fiscal device number
+    "pfr_number": "V3AC3FM4-V3AC3FM4",  # Fiscal device number
     "cashier": "Kasir 1",
-    "touch_screen_mode": False,  # UI tuned for tapping (shop+restaurant); off = keyboard/mouse-oriented
-    "use_categories": False,  # show category tabs/filters; off = one flat item list
-    "on_screen_keyboard": "off",  # "off" | "under_search" (under Pretraga) | "bottom" (pinned to screen bottom)
+    "touch_screen_mode": True,  # UI tuned for tapping (shop+restaurant); off = keyboard/mouse-oriented
+    "use_categories": True,  # show category tabs/filters; off = one flat item list
+    "on_screen_keyboard": "bottom",  # "off" | "under_search" (under Pretraga) | "bottom" (pinned to screen bottom)
 }
 
 # Serbian VAT rates
@@ -102,8 +102,8 @@ LICENSE_CONFIG = {
 # dev-machine defaults used until the admin fills in those fields. The
 # device's own port is always 8086 (the admin only enters its IP).
 FISCAL_DEVICE_CONFIG = {
-    "enabled": False,
-    "base_url": "http://192.168.0.237:8086",  # device's own LAN IP:port - see its screen, mode 5-LPFR
+    "enabled": True,
+    "base_url": "http://192.168.0.137:8086",  # device's own LAN IP:port - see its screen, mode 5-LPFR
     "request_timeout": 5,
 }
 
@@ -118,15 +118,19 @@ FISCAL_DEVICE_CONFIG = {
 # values below are just the dev-machine defaults.
 PRINTER_CONFIG = {
     "kitchen": {
-        "enabled": False,
+        "enabled": True,
         "ip": "192.168.1.100",
         "port": 9100,
         "width": 32,
+        "connection": "lan",  # "lan" or "usb"
+        "usb_path": "",  # e.g. /dev/usb/lp0, used when connection == "usb"
     },
     "bar": {
-        "enabled": False,
+        "enabled": True,
         "ip": "192.168.1.101",
         "port": 9100,
         "width": 32,
+        "connection": "lan",
+        "usb_path": "",
     },
 }

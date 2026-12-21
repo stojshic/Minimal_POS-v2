@@ -306,6 +306,7 @@ const Index = () => {
   const [lastReceipt, setLastReceipt] = useState<SaleReceipt | null>(null);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [pendingQuantityProduct, setPendingQuantityProduct] = useState<Product | null>(null);
+  const [editingCartItem, setEditingCartItem] = useState<CartItem | null>(null);
   const [searchFocused, setSearchFocused] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const cart = useCartContext();
@@ -316,6 +317,11 @@ const Index = () => {
     queryKey: ["settings"],
     queryFn: () => settingsApi.get(),
     staleTime: 5 * 60_000,
+  });
+  const { data: licenseStatus } = useQuery({
+    queryKey: ["license-status"],
+    queryFn: licenseApi.getStatus,
+    staleTime: 60 * 60 * 1000,
   });
   const categoriesEnabled = settings?.use_categories !== false;
   const keyboardMode = settings?.touch_screen_mode === false;
@@ -414,6 +420,7 @@ const Index = () => {
   function handleCategorySelect(id: string) {
     setActiveTab(id);
     setCategoryId(id === "all" || id === TOP_SELLERS_TAB ? null : Number(id));
+    setSearch("");
   }
 
   useEffect(() => {
@@ -505,6 +512,12 @@ const Index = () => {
     searchRef.current?.focus();
   }
 
+  function confirmEditQuantity(quantity: number) {
+    if (!editingCartItem) return;
+    cart.updateQuantity(editingCartItem.product.id, quantity);
+    setEditingCartItem(null);
+  }
+
   const handleSearchKey = useCallback(
     async (e: React.KeyboardEvent<HTMLInputElement>) => {
       if (keyboardMode && products.length > 0 && (e.key === "ArrowDown" || e.key === "ArrowRight")) {
@@ -564,7 +577,11 @@ const Index = () => {
       // waiting out the query's staleTime.
       queryClient.invalidateQueries({ queryKey: ["top-sellers-items"] });
       const change = payment.change_given ?? 0;
-      setLastReceipt({ saleId: result.sale_id, items: cartSnapshot, total: totalSnapshot, payment, change, journal: result.journal });
+      if (licenseStatus?.demo_mode) {
+        setLastReceipt({ saleId: result.sale_id, items: cartSnapshot, total: totalSnapshot, payment, change, journal: result.journal });
+      } else {
+        toast({ description: "Prodaja uspešna" });
+      }
     } catch (err: any) {
       toast({
         variant: "destructive",
@@ -645,6 +662,7 @@ const Index = () => {
           total={cart.total}
           itemCount={cart.itemCount}
           onUpdateQuantity={cart.updateQuantity}
+          onEditQuantity={setEditingCartItem}
           onRemoveItem={cart.removeItem}
           onClearCart={cart.clearCart}
           onCheckout={() => setPaymentOpen(true)}
@@ -697,6 +715,7 @@ const Index = () => {
                 total={cart.total}
                 itemCount={cart.itemCount}
                 onUpdateQuantity={cart.updateQuantity}
+          onEditQuantity={setEditingCartItem}
                 onRemoveItem={cart.removeItem}
                 onClearCart={cart.clearCart}
                 onCheckout={() => { setMobileCartOpen(false); setPaymentOpen(true); }}
@@ -719,9 +738,13 @@ const Index = () => {
       />
 
       <QuantityPromptDialog
-        product={pendingQuantityProduct}
-        onConfirm={confirmQuantity}
-        onCancel={() => setPendingQuantityProduct(null)}
+        label={editingCartItem ? editingCartItem.product.name : pendingQuantityProduct?.name ?? null}
+        initialQuantity={editingCartItem ? editingCartItem.quantity : undefined}
+        onConfirm={editingCartItem ? confirmEditQuantity : confirmQuantity}
+        onCancel={() => {
+          setPendingQuantityProduct(null);
+          setEditingCartItem(null);
+        }}
       />
 
       <PaymentDialog

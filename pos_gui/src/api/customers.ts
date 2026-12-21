@@ -56,17 +56,31 @@ export interface CustomerPayment {
  * purchase (Duguje); "payment" = a logged Kartica kupca uplata (Potrazuje);
  * "settled" = a bill History's "mark paid" button settled directly, without
  * going through a logged payment (also Potrazuje, dated when that happened).
- * "invoice"/"supplier_payment" only appear when this customer's PIB also
- * matches a supplier - the backend merges that supplier's ledger in too. */
+ * "sponsor_sale" = a lojaliti sale, goods given away now, debt owed later
+ * (Duguje); "sponsor_return" = unused goods brought back, no money involved
+ * (Potrazuje); "sponsor_settle" = goods restocked so they can be properly
+ * re-sold and fiscally paid for (also Potrazuje - the debt is cleared the
+ * moment the goods are ready to be sold again, not when the later normal
+ * sale happens). "invoice"/"supplier_payment" only appear when this
+ * customer's PIB also matches a supplier - the backend merges that
+ * supplier's ledger in too. */
 export interface LedgerEntry {
   date: string;
   ref: string;
-  kind: "sale" | "payment" | "settled" | "invoice" | "supplier_payment";
+  kind: "sale" | "payment" | "settled" | "invoice" | "supplier_payment" | "sponsor_sale" | "sponsor_return" | "sponsor_settle";
   items?: CardSoldItem[];
   notes?: string;
   duguje: number;
   potrazuje: number;
   saldo: number;
+}
+
+export interface SponsorPurchase {
+  sale_id: number;
+  date: string;
+  item: string;
+  quantity: number;
+  remaining: number;
 }
 
 export interface CustomerCard {
@@ -124,4 +138,13 @@ export const customersApi = {
         responseType: "blob",
       })
       .then((r) => r.data),
+
+  getSponsorPurchases: (id: number): Promise<SponsorPurchase[]> =>
+    api.get(`/customers/${id}/sponsor-purchases`).then((r) => r.data),
+
+  adjustSponsorSale: (
+    id: number,
+    data: { sale_id: number; item_name: string; quantity: number; kind: "return" | "settle" }
+  ): Promise<{ success: boolean; message: string }> =>
+    api.post(`/customers/${id}/sponsor-adjustments`, data).then((r) => r.data),
 };

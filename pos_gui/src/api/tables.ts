@@ -108,9 +108,10 @@ export const tablesApi = {
     api.post(`/tables/${tableId}/open-visit`).then((r) => r.data),
   addOrderItem: (tableId: number, item_id: number, quantity = 1, notes = ""): Promise<TableOrder> =>
     api.post(`/tables/${tableId}/order-items`, { item_id, quantity, notes }).then((r) => r.data),
-  updateOrderItem: (orderId: number, quantity: number) =>
-    api.put(`/table-order-items/${orderId}`, { quantity }).then((r) => r.data),
-  removeOrderItem: (orderId: number) => api.delete(`/table-order-items/${orderId}`),
+  updateOrderItem: (orderId: number, quantity: number, reason = "") =>
+    api.put(`/table-order-items/${orderId}`, { quantity, reason }).then((r) => r.data),
+  removeOrderItem: (orderId: number, reason = "") =>
+    api.delete(`/table-order-items/${orderId}`, { data: { reason } }),
   close: (tableId: number, payment: TablePayment): Promise<{ success: boolean; sale_id: number; message: string; journal: string | null }> =>
     api.post(`/tables/${tableId}/close`, payment).then((r) => r.data),
   printKitchen: (tableId: number): Promise<PrintResult> =>

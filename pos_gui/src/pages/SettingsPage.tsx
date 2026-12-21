@@ -2,8 +2,8 @@ import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { motion } from "framer-motion";
-import { Save, Store, Receipt, ShieldCheck, KeyRound, RefreshCw, Cpu, Printer, Smartphone, Tags, Keyboard } from "lucide-react";
-import { settingsApi, PosPreferences, DEFAULT_POS_PREFERENCES, PrinterMode, ShortcutBindings, DEFAULT_SHORTCUTS, OnScreenKeyboardMode } from "@/api/settings";
+import { Save, Store, Receipt, ShieldCheck, KeyRound, RefreshCw, Cpu, Printer, Smartphone, Tags, Keyboard, PackageX } from "lucide-react";
+import { settingsApi, PosPreferences, DEFAULT_POS_PREFERENCES, PrinterMode, ShortcutBindings, DEFAULT_SHORTCUTS, OnScreenKeyboardMode, PrinterConnection } from "@/api/settings";
 import { authApi } from "@/api/auth";
 import { licenseApi } from "@/api/license";
 import { useToast } from "@/hooks/use-toast";
@@ -204,6 +204,8 @@ const SettingsPage = () => {
     name: "", address: "", pib: "", mb: "", pfr_number: "", pin: "",
     fiscal_device_ip: "", fiscal_printer_width: 40 as 40 | 48, printer_mode: "dual" as PrinterMode,
     printer_kitchen_ip: "", printer_bar_ip: "",
+    printer_kitchen_connection: "lan" as PrinterConnection, printer_kitchen_usb_path: "",
+    printer_bar_connection: "lan" as PrinterConnection, printer_bar_usb_path: "",
   });
   const [topSellersLimit, setTopSellersLimit] = useState<string>(String(DEFAULT_POS_PREFERENCES.top_sellers_limit));
   const [quickAmounts, setQuickAmounts] = useState<number[]>(DEFAULT_POS_PREFERENCES.quick_amounts);
@@ -279,16 +281,16 @@ const SettingsPage = () => {
     onError: () => toast({ variant: "destructive", description: "Грешка при чувању" }),
   });
 
-  const { data: reopenedOrderEditPermission } = useQuery({
-    queryKey: ["reopened-order-edit-permission"],
-    queryFn: () => settingsApi.getReopenedOrderEditPermission(),
+  const { data: orderEditPermission } = useQuery({
+    queryKey: ["order-edit-permission"],
+    queryFn: () => settingsApi.getOrderEditPermission(),
     enabled: isAdmin,
   });
 
-  const reopenedOrderEditPermissionMutation = useMutation({
-    mutationFn: (value: "allowed" | "disallowed") => settingsApi.setReopenedOrderEditPermission(value),
+  const orderEditPermissionMutation = useMutation({
+    mutationFn: (value: "forbidden" | "allowed" | "allowed_with_reason") => settingsApi.setOrderEditPermission(value),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["reopened-order-edit-permission"] });
+      qc.invalidateQueries({ queryKey: ["order-edit-permission"] });
       toast({ description: "Подешавање сачувано" });
     },
     onError: () => toast({ variant: "destructive", description: "Грешка при чувању" }),
@@ -339,6 +341,15 @@ const SettingsPage = () => {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["settings"] });
       qc.invalidateQueries({ queryKey: ["categories"] });
+      toast({ description: "Подешавање сачувано" });
+    },
+    onError: () => toast({ variant: "destructive", description: "Грешка при чувању" }),
+  });
+
+  const allowNegativeStockMutation = useMutation({
+    mutationFn: (value: boolean) => settingsApi.update({ allow_negative_stock: value }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["settings"] });
       toast({ description: "Подешавање сачувано" });
     },
     onError: () => toast({ variant: "destructive", description: "Грешка при чувању" }),
@@ -404,6 +415,10 @@ const SettingsPage = () => {
         printer_mode: serverSettings.printer_mode || "dual",
         printer_kitchen_ip: serverSettings.printer_kitchen_ip || "",
         printer_bar_ip: serverSettings.printer_bar_ip || "",
+        printer_kitchen_connection: serverSettings.printer_kitchen_connection || "lan",
+        printer_kitchen_usb_path: serverSettings.printer_kitchen_usb_path || "",
+        printer_bar_connection: serverSettings.printer_bar_connection || "lan",
+        printer_bar_usb_path: serverSettings.printer_bar_usb_path || "",
       });
     }
   }, [serverSettings]);
@@ -437,6 +452,50 @@ const SettingsPage = () => {
 
   function set(field: string, value: string) {
     setForm((prev) => ({ ...prev, [field]: value }));
+  }
+
+  function renderPrinterChannelFields(channel: "kitchen" | "bar", label: string) {
+    const connectionField = channel === "kitchen" ? "printer_kitchen_connection" : "printer_bar_connection";
+    const ipField = channel === "kitchen" ? "printer_kitchen_ip" : "printer_bar_ip";
+    const usbPathField = channel === "kitchen" ? "printer_kitchen_usb_path" : "printer_bar_usb_path";
+    const connection = form[connectionField];
+    return (
+      <div className="space-y-2">
+        <div className="grid grid-cols-2 gap-2">
+          {([
+            { value: "lan" as PrinterConnection, label: `${label} преко мреже (LAN)` },
+            { value: "usb" as PrinterConnection, label: `${label} преко USB-а` },
+          ]).map(({ value, label: optLabel }) => (
+            <button
+              key={value}
+              onClick={() => set(connectionField, value)}
+              className={`rounded-lg border px-3 py-2.5 text-xs font-medium transition-all touch-target ${
+                connection === value
+                  ? "border-primary bg-primary/10 text-primary"
+                  : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
+              }`}
+            >
+              {optLabel}
+            </button>
+          ))}
+        </div>
+        {connection === "usb" ? (
+          <input
+            value={form[usbPathField]}
+            onChange={(e) => set(usbPathField, e.target.value)}
+            placeholder="/dev/usb/lp0"
+            className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground font-mono focus:outline-none focus:border-primary transition-colors touch-target"
+          />
+        ) : (
+          <input
+            value={form[ipField]}
+            onChange={(e) => set(ipField, e.target.value)}
+            placeholder="192.168.1.100"
+            className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground font-mono focus:outline-none focus:border-primary transition-colors touch-target"
+          />
+        )}
+      </div>
+    );
   }
 
   function handleReceiptCloseChange(ms: number) {
@@ -670,35 +729,20 @@ const SettingsPage = () => {
 
                 {form.printer_mode === "single" && (
                   <div>
-                    <label className="text-xs text-muted-foreground mb-1 block">ИП адреса штампача</label>
-                    <input
-                      value={form.printer_kitchen_ip}
-                      onChange={(e) => set("printer_kitchen_ip", e.target.value)}
-                      placeholder="192.168.1.100"
-                      className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground font-mono focus:outline-none focus:border-primary transition-colors touch-target"
-                    />
+                    <label className="text-xs text-muted-foreground mb-1 block">Штампач</label>
+                    {renderPrinterChannelFields("kitchen", "Штампач")}
                   </div>
                 )}
 
                 {form.printer_mode === "dual" && (
                   <>
                     <div>
-                      <label className="text-xs text-muted-foreground mb-1 block">ИП адреса штампача (кухиња)</label>
-                      <input
-                        value={form.printer_kitchen_ip}
-                        onChange={(e) => set("printer_kitchen_ip", e.target.value)}
-                        placeholder="192.168.1.100"
-                        className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground font-mono focus:outline-none focus:border-primary transition-colors touch-target"
-                      />
+                      <label className="text-xs text-muted-foreground mb-1 block">Штампач (кухиња)</label>
+                      {renderPrinterChannelFields("kitchen", "Кухиња")}
                     </div>
                     <div>
-                      <label className="text-xs text-muted-foreground mb-1 block">ИП адреса штампача (шанк)</label>
-                      <input
-                        value={form.printer_bar_ip}
-                        onChange={(e) => set("printer_bar_ip", e.target.value)}
-                        placeholder="192.168.1.101"
-                        className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground font-mono focus:outline-none focus:border-primary transition-colors touch-target"
-                      />
+                      <label className="text-xs text-muted-foreground mb-1 block">Штампач (шанк)</label>
+                      {renderPrinterChannelFields("bar", "Шанк")}
                     </div>
                   </>
                 )}
@@ -889,6 +933,34 @@ const SettingsPage = () => {
 
                   <div>
                     <label className="text-xs text-muted-foreground mb-2 flex items-center gap-1.5">
+                      <PackageX className="h-3.5 w-3.5" /> Продаја на негативним залихама
+                    </label>
+                    <div className="grid grid-cols-1 gap-2">
+                      {([
+                        { value: true, label: "Дозвољено (продаја иде кроз и на 0 или мање залиха)" },
+                        { value: false, label: "Забрањено (продаја се одбија ако нема довољно залиха)" },
+                      ]).map(({ value, label }) => (
+                        <button
+                          key={String(value)}
+                          onClick={() => allowNegativeStockMutation.mutate(value)}
+                          disabled={allowNegativeStockMutation.isPending}
+                          className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target disabled:opacity-50 ${
+                            serverSettings.allow_negative_stock === value
+                              ? "border-primary bg-primary/10 text-primary"
+                              : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
+                          }`}
+                        >
+                          {label}
+                          {serverSettings.allow_negative_stock === value && (
+                            <span className="ml-auto text-xs text-primary font-normal">Активно</span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-xs text-muted-foreground mb-2 flex items-center gap-1.5">
                       <Tags className="h-3.5 w-3.5" /> Користи категорије
                     </label>
                     <div className="grid grid-cols-1 gap-2">
@@ -1050,25 +1122,26 @@ const SettingsPage = () => {
               {features.tables && (
                 <div className="mt-5">
                   <label className="text-xs text-muted-foreground mb-2 block">
-                    Смањивање/уклањање ставки наручених у претходној посети столу (ресторан режим)
+                    Смањивање/уклањање закључаних ставки наруџбине (наручено у претходној посети стола или већ послато у кухињу/шанк) - ресторан режим
                   </label>
                   <div className="grid grid-cols-1 gap-2">
                     {([
-                      { value: "disallowed" as const, label: "Забрањено касирима" },
+                      { value: "forbidden" as const, label: "Забрањено касирима" },
                       { value: "allowed" as const, label: "Дозвољено касирима" },
+                      { value: "allowed_with_reason" as const, label: "Дозвољено касирима (уз разлог)" },
                     ]).map(({ value, label }) => (
                       <button
                         key={value}
-                        onClick={() => reopenedOrderEditPermissionMutation.mutate(value)}
-                        disabled={reopenedOrderEditPermissionMutation.isPending}
+                        onClick={() => orderEditPermissionMutation.mutate(value)}
+                        disabled={orderEditPermissionMutation.isPending}
                         className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target disabled:opacity-50 ${
-                          (reopenedOrderEditPermission?.value ?? "disallowed") === value
+                          (orderEditPermission?.value ?? "forbidden") === value
                             ? "border-primary bg-primary/10 text-primary"
                             : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
                         }`}
                       >
                         {label}
-                        {(reopenedOrderEditPermission?.value ?? "disallowed") === value && (
+                        {(orderEditPermission?.value ?? "forbidden") === value && (
                           <span className="ml-auto text-xs text-primary font-normal">Активно</span>
                         )}
                       </button>

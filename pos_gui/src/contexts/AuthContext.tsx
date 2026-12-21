@@ -20,21 +20,16 @@ const AuthContext = createContext<AuthContextType>({
   logout: async () => {},
 });
 
-function loadUser(): User | null {
-  try {
-    return JSON.parse(localStorage.getItem("pos-user") || "null");
-  } catch {
-    return null;
-  }
-}
-
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(loadUser);
-  const [token, setToken] = useState<string | null>(() => localStorage.getItem("pos-token"));
-  // Nothing to check for a returning session that already has a token -
-  // only a fresh/logged-out one needs the kiosk-login attempt below to
-  // resolve first, so routes don't flash the login screen before it does.
-  const [ready, setReady] = useState(() => !!localStorage.getItem("pos-token"));
+  // Every fresh load of the app starts logged out, even on a terminal
+  // that still has a previous cashier's token sitting in localStorage -
+  // a shared/multi-cashier POS must always show the login screen on
+  // startup rather than silently resuming whoever used it last. The one
+  // exception is a genuine single-cashier install, which the kioskLogin
+  // attempt below re-establishes on its own, immediately, every time.
+  const [user, setUser] = useState<User | null>(null);
+  const [token, setToken] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
   const qc = useQueryClient();
 
   // Every cached query (pos preferences, pinned items, inventory, reports...)
@@ -84,6 +79,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // them again immediately, with no re-login needed.
   useEffect(() => {
     if (token) return;
+    // Nothing in React state claims a session, so a stale token left over
+    // in localStorage (e.g. from before a reload) must never reach the
+    // request interceptor either - otherwise a background request could
+    // still succeed as the previous cashier while the UI shows no one
+    // logged in.
+    localStorage.removeItem("pos-token");
+    localStorage.removeItem("pos-user");
     authApi.kioskLogin()
       .then((data) => { if (data.success) applyAuthResult(data); })
       .catch(() => {})

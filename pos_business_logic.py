@@ -434,10 +434,14 @@ class POSService:
         if sale_type != 'fiscal' and (payment_info.customer_id or payment_info.buyer_pib):
             return SaleResult(success=False, message="Nefiskalna prodaja ne može imati kupca sa PIB/JMBG")
 
-        if payment_info.payment_type == 'wire_transfer' and not payment_info.customer_id:
-            # Wire transfer is unpaid-until-confirmed and needs a known buyer
-            # to collect from - there's no one to chase otherwise.
-            return SaleResult(success=False, message="Bezgotovinsko plaćanje zahteva izabranog kupca")
+        if payment_info.payment_type == 'wire_transfer' and not payment_info.customer_id and not payment_info.buyer_pib:
+            # A registered customer makes this unpaid-until-confirmed debt,
+            # tracked and later marked paid against their ledger (see the
+            # `paid` flag below). A one-time PIB-only buyer has no ledger to
+            # track against, so for them "bezgotovinsko" instead means the
+            # transfer already happened before the sale is rung up - either
+            # way, there has to be at least a PIB to print on the receipt.
+            return SaleResult(success=False, message="Bezgotovinsko plaćanje zahteva izabranog kupca ili unetog PIB-a")
 
         if payment_info.sponsor_buyer_id:
             # "Lojaliti" buyers are just customers flagged is_loyalty_buyer=1
@@ -550,7 +554,14 @@ class POSService:
                 receipt_text=receipt_text,
                 sale_type=sale_type,
                 sponsor_buyer_id=payment_info.sponsor_buyer_id,
-                paid=payment_info.payment_type != 'wire_transfer',
+                # Sponsor sales take goods without collecting money at all -
+                # treat them as owed debt from the start, exactly like a
+                # wire transfer to a registered customer, so they can be
+                # tracked/settled the same way. A wire transfer with no
+                # customer_id (one-time PIB-only buyer) has no ledger to owe
+                # against, so it means the transfer already happened before
+                # the sale was rung up - already paid, not a debt to track.
+                paid=(payment_info.payment_type != 'wire_transfer' or not payment_info.customer_id) and sale_type != 'sponsor',
                 cashier_id=payment_info.cashier_id,
                 buyer_pib=payment_info.buyer_pib,
             )
@@ -1127,7 +1138,9 @@ class DailyReportService:
         return self.unified_sales.get_wire_transfer_summary(start_date, end_date)
 
     def get_cashier_summary(self, start_date: str, end_date: str) -> list:
-        """Per-cashier revenue breakdown for the Reports page (admin-only)."""
+        """Per-cashier revenue breakdown for the Reports page - full rows
+        for every cashier; the API layer reduces this to a single row for
+        a non-admin caller before it ever reaches the response."""
         if not self.unified_sales:
             return []
         return self.unified_sales.get_cashier_summary_between(start_date, end_date)
@@ -1658,6 +1671,66 @@ class RefundService:
         note = self._try_fiscal_refund(sale_id, refund_items, refund_method)
         return True, f"Povraćaj: {quantity}x {item_name} = {refund_amount:.2f} RSD{note}"
 
+    def process_sponsor_adjustment(
+        self,
+        sale_id: int,
+        item_name: str,
+        quantity: float,
+        kind: str,
+        user_id: Optional[int] = None,
+    ) -> Tuple[bool, str]:
+        """
+        Partial return or fiscal-settlement restock for a sponsor
+        ("lojaliti") sale - goods that left inventory for free, never
+        fiscally sold, now being either brought back unused (kind='return')
+        or put back in stock so they can be properly re-sold and fiscally
+        paid for (kind='settle'). Either way nothing was ever paid, so
+        there's no cash refund and no fiscal document to reference - just an
+        inventory restore and a refunds-table record the Kartica kupca
+        ledger reads back to compute the loyalty buyer's remaining debt.
+
+        Unlike process_refund, this is the only path that can touch a
+        sale_type='sponsor' sale at all (process_refund rejects anything
+        that isn't 'fiscal').
+        """
+        if self.unified_sales is None:
+            return False, "Servis nije pravilno konfiguran (nedostaje unified_sales_repo)"
+        if kind not in ('return', 'settle'):
+            return False, "Nepoznata vrsta akcije"
+
+        sale_data = self.unified_sales.get_sale_with_items(sale_id)
+        if not sale_data:
+            return False, f"Prodaja #{sale_id} nije pronađena"
+        if sale_data['sale'].get('sale_type') != 'sponsor':
+            return False, "Ova akcija je samo za lojaliti (sponsor) prodaje"
+
+        sold_item = next((i for i in sale_data['items'] if i['item'] == item_name), None)
+        if not sold_item:
+            return False, f"Artikal '{item_name}' nije prodat u prodaji #{sale_id}"
+
+        already_adjusted = self.refunds.get_refunded_quantities_for_sale(sale_id).get(item_name, 0.0)
+        remaining = sold_item['quantity'] - already_adjusted
+        if quantity > remaining:
+            return False, (
+                f"Nije moguće obraditi {quantity}x '{item_name}'. Preostalo: {remaining}"
+            )
+
+        price = sold_item['item_price']
+        amount = price * quantity
+        reason = 'sponsor_return' if kind == 'return' else 'sponsor_settle'
+        with self.inventory.db.get_connection() as conn:
+            cursor = conn.cursor()
+            self._record_refund_in_tx(
+                cursor, sale_id, item_name, quantity, amount, 'none', reason, user_id, restock=True
+            )
+            self._restore_inventory_in_tx(cursor, sold_item.get('item_id'), item_name, quantity)
+
+        if kind == 'return':
+            return True, f"Vraćeno u magacin: {quantity}x {item_name} (bez naplate)"
+        return True, (
+            f"Vraćeno u magacin: {quantity}x {item_name} - spremno za fiskalnu prodaju"
+        )
+
 
 class StockAdjustmentService:
     """Service for stock adjustments with audit trail"""
@@ -2124,10 +2197,14 @@ class TableService:
         floor (or decreasing down to it) is always allowed."""
         return new_quantity < (order.get('locked_quantity') or 0)
 
-    def _reopened_order_edit_allowed(self) -> bool:
+    def _order_edit_permission(self) -> str:
+        """The single admin-configured dial ("forbidden" / "allowed" /
+        "allowed_with_reason") covering both ways a table-order line can be
+        locked - see TablePrintService._order_edit_permission for the
+        already-sent-to-kitchen counterpart, which reads the same setting."""
         if not self.settings:
-            return False
-        return self.settings.get('restaurant_allow_reopened_order_edit', 'disallowed') == 'allowed'
+            return 'forbidden'
+        return self.settings.get('restaurant_order_edit_permission', 'forbidden')
 
     def remove_order(self, order_id: int, is_admin: bool = False) -> Tuple[bool, str]:
         """Remove an order from a table. An admin always bypasses the
@@ -2138,7 +2215,7 @@ class TableService:
         if not order:
             return False, "Porudžbina nije pronađena"
 
-        if self._is_order_locked(order, 0) and not is_admin and not self._reopened_order_edit_allowed():
+        if self._is_order_locked(order, 0) and not is_admin and self._order_edit_permission() == 'forbidden':
             return False, "Stavka je naručena u prethodnoj poseti stolu - samo administrator to može dozvoliti"
 
         session_id = order['session_id']
@@ -2159,7 +2236,7 @@ class TableService:
         if not order:
             return False, "Porudžbina nije pronađena"
 
-        if self._is_order_locked(order, new_quantity) and not is_admin and not self._reopened_order_edit_allowed():
+        if self._is_order_locked(order, new_quantity) and not is_admin and self._order_edit_permission() == 'forbidden':
             return False, "Stavka je naručena u prethodnoj poseti stolu - samo administrator to može dozvoliti"
 
         if new_quantity <= 0:
@@ -2260,15 +2337,20 @@ class TicketPrintRouter:
     one source of truth for the fiscal-vs-thermal decision so the two can't
     drift apart."""
 
-    def __init__(self, printer, settings_repo=None, fiscal_device=None, printer_type: str = 'kitchen'):
+    def __init__(self, printer, settings_repo=None, fiscal_device=None, printer_type: str = 'kitchen',
+                 license_service=None):
         self.printer = printer
         self.settings = settings_repo
         self.fiscal_device = fiscal_device
         self.printer_type = printer_type
+        self.license_service = license_service
 
     def mode(self) -> str:
         value = self.settings.get("store_printer_mode") if self.settings else None
         return value or "dual"
+
+    def _is_demo_mode(self) -> bool:
+        return bool(self.license_service and self.license_service.is_demo_mode())
 
     def ticket_width(self) -> int:
         """Characters per line for a generated ticket. The fiscal device's
@@ -2281,6 +2363,11 @@ class TicketPrintRouter:
         return self.printer.get_width(self.printer_type)
 
     def destination_configured(self) -> bool:
+        # DEMO mode never has a real device to talk to - of either kind -
+        # but printing is always simulated successfully, same reasoning as
+        # POSService._print_fiscal_receipt/_print_demo_receipt.
+        if self._is_demo_mode():
+            return True
         if self.mode() == "fiscal":
             return bool(self.fiscal_device)
         return self.printer.is_enabled(self.printer_type)
@@ -2289,9 +2376,15 @@ class TicketPrintRouter:
         """Routes ticket text to wherever the admin configured in
         store_printer_mode: the fiscal device's free-text printing ("one
         printer, the fiscal register" stores), or the thermal printer
-        otherwise ("single"/"dual" both print via self.printer_type)."""
-        if self.mode() == "fiscal" and self.fiscal_device:
-            return self.fiscal_device.print_free_text(ticket_text)
+        otherwise ("single"/"dual" both print via self.printer_type). In
+        DEMO mode, neither branch ever touches a real device - there may not
+        even be one configured, and if there is, it's not hardware this
+        software is actually licensed/paired with."""
+        if self._is_demo_mode():
+            return True, "DEMO režim - nije poslato na štampač"
+        if self.mode() == "fiscal":
+            if self.fiscal_device:
+                return self.fiscal_device.print_free_text(ticket_text)
         return self.printer.print_text(self.printer_type, ticket_text)
 
 
@@ -2306,7 +2399,8 @@ class TablePrintService:
 
     def __init__(self, table_repo, session_repo, order_repo,
                  table_service: 'TableService', printer, pos_service=None,
-                 settings_repo=None, fiscal_device=None):
+                 settings_repo=None, fiscal_device=None, license_service=None,
+                 order_adjustment_repo=None):
         self.tables = table_repo
         self.sessions = session_repo
         self.orders = order_repo
@@ -2315,7 +2409,9 @@ class TablePrintService:
         self.pos = pos_service
         self.settings = settings_repo
         self.fiscal_device = fiscal_device
-        self._print_router = TicketPrintRouter(printer, settings_repo, fiscal_device, printer_type='kitchen')
+        self.order_adjustments = order_adjustment_repo
+        self._print_router = TicketPrintRouter(printer, settings_repo, fiscal_device, printer_type='kitchen',
+                                                license_service=license_service)
 
     def _table_context(self, table_id: int) -> Tuple[Optional[dict], str]:
         session = self.sessions.get_open_session(table_id)
@@ -2333,6 +2429,120 @@ class TablePrintService:
 
     def _dispatch_ticket(self, ticket_text: str) -> Tuple[bool, str]:
         return self._print_router.dispatch(ticket_text)
+
+    def _order_edit_permission(self) -> str:
+        """Same single setting as TableService._order_edit_permission - this
+        copy just lives on the class that also needs the reason/audit/
+        reprint handling for the already-sent-to-kitchen case."""
+        if not self.settings:
+            return 'forbidden'
+        return self.settings.get('restaurant_order_edit_permission', 'forbidden')
+
+    def _reprint_reduction(self, order: dict, new_quantity: float, reason: str,
+                            changed_by: Optional[int]) -> None:
+        """Writes the audit row for a reduction below what's already been
+        sent to the kitchen, and - for a food item - voids the old sent
+        amount with a STORNO ticket, then (if anything's still wanted)
+        reprints a normal ticket for the corrected amount. Printing is
+        best-effort - a disconnected kitchen printer must never undo an
+        already-confirmed quantity correction."""
+        if self.order_adjustments:
+            session = self.sessions.get_by_id(order['session_id'])
+            table_id = session['table_id'] if session else None
+            self.order_adjustments.create(
+                order_id=order['id'], table_id=table_id, item=order['item_name'],
+                old_quantity=order['quantity'], new_quantity=new_quantity,
+                reason=reason, changed_by=changed_by,
+            )
+
+        sent_quantity = order.get('sent_quantity') or 0
+        if sent_quantity <= 0 or not self._print_destination_configured():
+            return
+        # item_type on the raw row is just a snapshot ('other' for any
+        # GUI-added item) - resolve it from the item's category instead,
+        # same as the normal kitchen-print path.
+        resolved = self.table_service.get_orders_for_print(order['session_id'])
+        resolved_order = next((o for o in resolved if o['id'] == order['id']), order)
+        if resolved_order.get('item_type') != 'food':
+            return
+
+        _, table_name = self._table_context_for_session(order['session_id'])
+        ticket_printer = OrderTicketPrinter(width=self._ticket_width())
+        storno_text = ticket_printer.generate_kitchen_ticket(
+            table_name, [{**resolved_order, 'quantity': sent_quantity}], title_prefix="STORNO"
+        )
+        if storno_text:
+            self._dispatch_ticket(storno_text)
+
+        if new_quantity > 0:
+            corrected_text = ticket_printer.generate_kitchen_ticket(
+                table_name, [{**resolved_order, 'quantity': new_quantity}]
+            )
+            if corrected_text:
+                self._dispatch_ticket(corrected_text)
+                self.orders.mark_sent([order['id']])
+
+    def _table_context_for_session(self, session_id: int) -> Tuple[Optional[dict], str]:
+        session = self.sessions.get_by_id(session_id)
+        table_id = session['table_id'] if session else None
+        table = self.tables.get_by_id(table_id) if table_id else None
+        table_name = table['name'] if table else f"Sto {table_id}"
+        return session, table_name
+
+    def update_order_quantity(self, order_id: int, new_quantity: float, is_admin: bool = False,
+                               reason: str = "", changed_by: Optional[int] = None) -> Tuple[bool, str]:
+        """Wraps TableService.update_order_quantity with the extra
+        permission/reason/audit/Storno-reprint handling that applies to
+        EITHER way a line can be locked - dropping below what's already
+        been sent to the kitchen, or below the previous-visit floor (see
+        TableService._is_order_locked) - both read the same single
+        restaurant_order_edit_permission setting (forbidden/allowed/
+        allowed_with_reason). TableService itself stays printer-agnostic."""
+        order = self.orders.get_by_id(order_id)
+        if not order:
+            return False, "Porudžbina nije pronađena"
+
+        locked_by_previous_visit = self.table_service._is_order_locked(order, new_quantity)
+        locked_by_sent = new_quantity < (order.get('sent_quantity') or 0)
+        being_regulated = locked_by_previous_visit or locked_by_sent
+        if being_regulated:
+            permission = self._order_edit_permission()
+            if not is_admin and permission == 'forbidden':
+                if locked_by_previous_visit:
+                    return False, "Stavka je naručena u prethodnoj poseti stolu - samo administrator to može dozvoliti"
+                return False, "Smanjenje već poslate porudžbine - samo administrator to može dozvoliti"
+            if permission == 'allowed_with_reason' and not reason.strip():
+                return False, "Potreban je razlog za ovu izmenu porudžbine"
+
+        success, message = self.table_service.update_order_quantity(order_id, new_quantity, is_admin=is_admin)
+        if success and being_regulated and reason.strip():
+            self._reprint_reduction(order, max(new_quantity, 0), reason.strip(), changed_by)
+        return success, message
+
+    def remove_order(self, order_id: int, is_admin: bool = False, reason: str = "",
+                      changed_by: Optional[int] = None) -> Tuple[bool, str]:
+        """Wraps TableService.remove_order with the same extra handling as
+        update_order_quantity above, for removing the line entirely."""
+        order = self.orders.get_by_id(order_id)
+        if not order:
+            return False, "Porudžbina nije pronađena"
+
+        locked_by_previous_visit = self.table_service._is_order_locked(order, 0)
+        locked_by_sent = (order.get('sent_quantity') or 0) > 0
+        being_regulated = locked_by_previous_visit or locked_by_sent
+        if being_regulated:
+            permission = self._order_edit_permission()
+            if not is_admin and permission == 'forbidden':
+                if locked_by_previous_visit:
+                    return False, "Stavka je naručena u prethodnoj poseti stolu - samo administrator to može dozvoliti"
+                return False, "Uklanjanje već poslate porudžbine - samo administrator to može dozvoliti"
+            if permission == 'allowed_with_reason' and not reason.strip():
+                return False, "Potreban je razlog za uklanjanje ove porudžbine"
+
+        success, message = self.table_service.remove_order(order_id, is_admin=is_admin)
+        if success and being_regulated and reason.strip():
+            self._reprint_reduction(order, 0, reason.strip(), changed_by)
+        return success, message
 
     def print_kitchen_incremental(self, table_id: int, waiter_name: Optional[str] = None) -> Dict[str, Any]:
         """Send only not-yet-printed food items to the kitchen printer."""
@@ -2415,6 +2625,11 @@ class TablePrintService:
         if not orders:
             return {"success": False, "message": "Sto nema porudžbina"}
 
+        # A loyalty/sponsor sale has no fiscal or paper trail by design (see
+        # POSService.sell_items' sponsor branch) - never print a pre-bill
+        # for one, regardless of what the caller asked for.
+        print_bill = print_bill and not payment.sponsor_buyer_id
+
         ticket_text = ""
         if print_bill:
             table = self.tables.get_by_id(table_id)
@@ -2426,7 +2641,8 @@ class TablePrintService:
             totals[o['item_id']] = totals.get(o['item_id'], 0) + o['quantity']
         items = [{"id": item_id, "quantity": qty} for item_id, qty in totals.items()]
 
-        result = self.pos.sell_items(items, payment, fiscal=fiscal)
+        allow_oversell = bool(self.settings.get_int("store_allow_negative_stock", 1)) if self.settings else True
+        result = self.pos.sell_items(items, payment, fiscal=fiscal, allow_oversell=allow_oversell)
         if not result.success:
             return {"success": False, "message": result.message}
 
@@ -2457,9 +2673,10 @@ class ReportPrintService:
     report data itself - the caller re-derives that server-side and hands
     it over, same as every other report endpoint."""
 
-    def __init__(self, printer, store_config: dict, settings_repo=None, fiscal_device=None):
+    def __init__(self, printer, store_config: dict, settings_repo=None, fiscal_device=None, license_service=None):
         self.store_config = store_config
-        self._print_router = TicketPrintRouter(printer, settings_repo, fiscal_device, printer_type='kitchen')
+        self._print_router = TicketPrintRouter(printer, settings_repo, fiscal_device, printer_type='kitchen',
+                                                license_service=license_service)
 
     def _print(self, ticket_text: str) -> Dict[str, Any]:
         if not self._print_router.destination_configured():

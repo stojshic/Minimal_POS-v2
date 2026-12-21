@@ -1,7 +1,14 @@
 export type ReportTab = "daily" | "weekly" | "monthly" | "period" | "top" | "cash";
 
-function toISO(d: Date): string {
-  return d.toISOString().slice(0, 10);
+// Local calendar date, not toISOString().slice(0, 10) - that converts to
+// UTC first, which silently shifts the date for any positive UTC offset
+// (e.g. Serbia's own UTC+1/+2) whenever local midnight falls on the
+// previous UTC day.
+export function toISO(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
 /** Start/end date (inclusive, YYYY-MM-DD) for a Reports page tab's current

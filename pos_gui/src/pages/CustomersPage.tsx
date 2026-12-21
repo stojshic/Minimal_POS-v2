@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
 import { UserPlus, Edit2, Trash2, X, Check, Users, Search, Building2, User, Crown, CreditCard, Printer } from "lucide-react";
-import { customersApi, Customer } from "@/api/customers";
+import { customersApi, Customer, SponsorPurchase } from "@/api/customers";
 import { useToast } from "@/hooks/use-toast";
 import { isBudgetUser, isLoyaltyBuyer } from "@/lib/customer";
 import { useHiddenMode } from "@/contexts/HiddenModeContext";
@@ -311,6 +311,35 @@ function CustomerCardDialog({ customer, onClose }: { customer: Customer | null; 
     addPaymentMutation.mutate();
   }
 
+  const loyalty = customer !== null && isLoyaltyBuyer(customer);
+
+  const { data: sponsorPurchases = [] } = useQuery({
+    queryKey: ["sponsor-purchases", customer?.id],
+    queryFn: () => customersApi.getSponsorPurchases(customer!.id),
+    enabled: customer !== null && loyalty,
+  });
+
+  const [adjustQty, setAdjustQty] = useState<Record<string, string>>({});
+
+  const adjustMutation = useMutation({
+    mutationFn: (p: { sale_id: number; item_name: string; quantity: number; kind: "return" | "settle" }) =>
+      customersApi.adjustSponsorSale(customer!.id, p),
+    onSuccess: (_res, vars) => {
+      qc.invalidateQueries({ queryKey: ["customer-card", customer?.id] });
+      qc.invalidateQueries({ queryKey: ["sponsor-purchases", customer?.id] });
+      setAdjustQty((prev) => ({ ...prev, [`${vars.sale_id}-${vars.item_name}`]: "" }));
+      toast({ description: vars.kind === "return" ? "Враћено у магацин" : "Спремно за фискалну продају" });
+    },
+    onError: (e: any) => toast({ variant: "destructive", description: e?.response?.data?.detail || "Грешка при обради" }),
+  });
+
+  function handleSponsorAdjust(p: SponsorPurchase, kind: "return" | "settle") {
+    const key = `${p.sale_id}-${p.item}`;
+    const qty = parseFloat(adjustQty[key] ?? String(p.remaining));
+    if (!(qty > 0) || qty > p.remaining) return;
+    adjustMutation.mutate({ sale_id: p.sale_id, item_name: p.item, quantity: qty, kind });
+  }
+
   async function handlePrint() {
     if (!customer) return;
     try {
@@ -388,9 +417,21 @@ function CustomerCardDialog({ customer, onClose }: { customer: Customer | null; 
             <form onSubmit={handleAddPayment} className="rounded-lg border border-border bg-secondary/20 p-3 space-y-2">
               <p className="text-xs font-medium text-foreground">Унеси уплату</p>
               <div className="grid grid-cols-3 gap-2">
-                <input type="number" step="0.01" min="0" value={paymentAmount} onChange={(e) => setPaymentAmount(e.target.value)}
-                  placeholder="Износ" required
-                  className="rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono" />
+                <div className="relative">
+                  <input type="number" step="0.01" min="0" value={paymentAmount} onChange={(e) => setPaymentAmount(e.target.value)}
+                    placeholder="Износ" required
+                    className="w-full rounded-lg border border-border bg-card pl-3 pr-8 py-2 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono" />
+                  {paymentAmount !== "" && (
+                    <button
+                      type="button"
+                      onClick={() => setPaymentAmount("")}
+                      className="absolute right-1 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:text-foreground"
+                      aria-label="Обриши износ"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
                 <DatePicker value={paymentDate} onChange={setPaymentDate} className="w-full" />
                 <input type="text" value={paymentNotes} onChange={(e) => setPaymentNotes(e.target.value)}
                   placeholder="Напомена (опционо)"
@@ -401,6 +442,40 @@ function CustomerCardDialog({ customer, onClose }: { customer: Customer | null; 
                 {addPaymentMutation.isPending ? "Чување..." : "Сачувај уплату"}
               </button>
             </form>
+
+            {loyalty && sponsorPurchases.some((p) => p.remaining > 0) && (
+              <div className="rounded-lg border border-border bg-secondary/20 p-3 space-y-2">
+                <p className="text-xs font-medium text-foreground">
+                  Лојалити ставке на дугу - врати неискоришћено
+                </p>
+                <div className="space-y-2">
+                  {sponsorPurchases.filter((p) => p.remaining > 0).map((p) => {
+                    const key = `${p.sale_id}-${p.item}`;
+                    return (
+                      <div key={key} className="flex items-center gap-2 flex-wrap text-xs">
+                        <span className="text-muted-foreground whitespace-nowrap">{fmtDate(p.date)}</span>
+                        <span className="text-foreground font-medium flex-1 min-w-[8rem]">{p.item}</span>
+                        <span className="text-muted-foreground whitespace-nowrap">преостало: {p.remaining}</span>
+                        <input type="number" step="any" min="0" max={p.remaining}
+                          placeholder={String(p.remaining)}
+                          value={adjustQty[key] ?? ""}
+                          onChange={(e) => setAdjustQty((prev) => ({ ...prev, [key]: e.target.value }))}
+                          className="w-20 rounded-lg border border-border bg-card px-2 py-1.5 text-xs text-foreground focus:outline-none focus:border-primary transition-colors font-mono" />
+                        <button type="button" disabled={adjustMutation.isPending}
+                          onClick={() => handleSponsorAdjust(p, "return")}
+                          title="Врати у магацин, без наплате"
+                          className="rounded-md px-2 py-1.5 text-xs font-medium bg-secondary text-secondary-foreground hover:bg-muted transition-colors disabled:opacity-50">
+                          Врати
+                        </button>
+                        {/* "Намири" (settle - restock so the item can be properly
+                            re-sold and fiscally paid for) is deliberately hidden
+                            for now - see project memory sponsor_settle_deferred. */}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="rounded-lg border border-border overflow-hidden">
               <table className="w-full text-sm">
@@ -433,10 +508,14 @@ function CustomerCardDialog({ customer, onClose }: { customer: Customer | null; 
                       <td className="px-3 py-2 text-xs text-muted-foreground whitespace-nowrap">{fmtDate(e.date)}</td>
                       <td className="px-3 py-2 text-xs text-muted-foreground whitespace-nowrap">{e.ref}</td>
                       <td className="px-3 py-2 text-xs text-foreground">
-                        {e.kind === "sale" || e.kind === "invoice"
+                        {e.kind === "sale" || e.kind === "invoice" || e.kind === "sponsor_sale"
                           ? e.items?.map((it) => `${it.item} x${it.quantity}`).join(", ") || "—"
                           : e.kind === "settled"
                           ? "Ручно означено плаћено"
+                          : e.kind === "sponsor_return"
+                          ? `Враћено (лојалити, без наплате): ${e.notes || ""}`
+                          : e.kind === "sponsor_settle"
+                          ? `Спремно за фискалну продају: ${e.notes || ""}`
                           : e.notes || "Уплата"}
                       </td>
                       <td className="px-3 py-2 text-right font-mono text-xs text-destructive">{e.duguje ? fmtMoney(e.duguje) : ""}</td>
@@ -570,8 +649,8 @@ const CustomersPage = () => {
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 transition={{ delay: idx * 0.02 }}
-                onClick={() => !isLoyaltyBuyer(c) && setCardCustomer(c)}
-                className={`border-t border-border hover:bg-secondary/30 transition-colors ${!isLoyaltyBuyer(c) ? "cursor-pointer" : ""}`}
+                onClick={() => setCardCustomer(c)}
+                className="border-t border-border hover:bg-secondary/30 transition-colors cursor-pointer"
               >
                 <td className="px-4 py-3">
                   <div className="flex items-center gap-2">

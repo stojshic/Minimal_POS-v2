@@ -1,18 +1,22 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { motion } from "framer-motion";
-import { TrendingUp, DollarSign, ShoppingBag, BarChart3, Calendar, RefreshCw, Clock, Wallet, EyeOff, Landmark, Users, Printer } from "lucide-react";
+import { TrendingUp, DollarSign, ShoppingBag, BarChart3, Calendar, RefreshCw, Clock, Wallet, EyeOff, Landmark, Users, Printer, Undo2 } from "lucide-react";
 import { reportsApi, ReportPrintResult } from "@/api/reports";
 import { settingsApi } from "@/api/settings";
 import { useAuth } from "@/contexts/AuthContext";
 import { useFeatures } from "@/hooks/useFeatures";
 import { useHiddenMode } from "@/contexts/HiddenModeContext";
 import { useToast } from "@/hooks/use-toast";
-import { periodBounds } from "@/lib/reportPeriod";
+import { periodBounds, toISO } from "@/lib/reportPeriod";
 import { InternalSalesSection } from "@/components/reports/InternalSalesSection";
 import { DatePicker } from "@/components/ui/date-picker";
 
-const today = () => new Date().toISOString().slice(0, 10);
+// The business day runs 05:00->05:00, not midnight->midnight - matches the
+// shared DATE(created_at, '-5 hours') boundary the backend's reports use
+// throughout (see pos_db_layer.py), so "today" still means last night's
+// still-open business day until 5am.
+const today = () => toISO(new Date(Date.now() - 5 * 60 * 60 * 1000));
 const thisYear = new Date().getFullYear();
 const thisMonth = new Date().getMonth() + 1;
 
@@ -339,7 +343,13 @@ const ReportsPage = () => {
   const { data: cashierSummary } = useQuery({
     queryKey: ["report-cashiers", bounds?.start, bounds?.end],
     queryFn: () => reportsApi.cashierSummary(bounds!.start, bounds!.end),
-    enabled: isAdmin && features.multi_cashier && bounds !== null,
+    enabled: features.multi_cashier && bounds !== null,
+  });
+
+  const { data: orderAdjustments } = useQuery({
+    queryKey: ["report-order-adjustments", bounds?.start, bounds?.end],
+    queryFn: () => reportsApi.orderAdjustments(bounds!.start, bounds!.end),
+    enabled: isAdmin && features.tables && bounds !== null,
   });
 
   const { data: internal } = useQuery({
@@ -504,14 +514,9 @@ const ReportsPage = () => {
                 icon={Landmark}
               />
             )}
-            {revealed && canRevealInternal && internal && (
-              <StatCard label="Интерно (нефискално)" value={`${fmt(internal.grand_total_value)} РСД`} icon={EyeOff} />
-            )}
           </div>
 
-          {revealed && canRevealInternal && internal && <InternalSalesSection data={internal} />}
-
-          {isAdmin && cashierSummary && cashierSummary.length > 0 && (
+          {cashierSummary?.is_admin && cashierSummary.rows.length > 0 && (
             <motion.div
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
@@ -530,7 +535,7 @@ const ReportsPage = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {cashierSummary.map((row) => (
+                  {cashierSummary.rows.map((row) => (
                     <tr key={row.cashier_id ?? "unknown"} className="border-t border-border">
                       <td className="py-2 text-foreground">{row.full_name}</td>
                       <td className="py-2 text-right font-mono text-muted-foreground">{row.transaction_count}</td>
@@ -539,6 +544,29 @@ const ReportsPage = () => {
                   ))}
                 </tbody>
               </table>
+            </motion.div>
+          )}
+
+          {cashierSummary && !cashierSummary.is_admin && (
+            <motion.div
+              initial={{ opacity: 0, y: 20 }}
+              animate={{ opacity: 1, y: 0 }}
+              className="rounded-xl border border-border bg-card p-5 shadow-card"
+            >
+              <div className="flex items-center gap-2 mb-4">
+                <Users className="h-4 w-4 text-primary" />
+                <h3 className="font-semibold text-foreground">По касиру</h3>
+              </div>
+              <div className="flex items-center justify-between text-sm">
+                <span className="text-muted-foreground">Укупно (сви касири)</span>
+                <span className="font-mono font-medium text-foreground">{fmt(cashierSummary.grand_total.total_revenue)} РСД</span>
+              </div>
+              <div className="flex items-center justify-between text-sm mt-2">
+                <span className="text-muted-foreground">Ваш износ</span>
+                <span className="font-mono font-medium text-primary">
+                  {fmt(cashierSummary.own?.total_revenue ?? 0)} РСД
+                </span>
+              </div>
             </motion.div>
           )}
 
@@ -565,6 +593,56 @@ const ReportsPage = () => {
           {/* Top items */}
           {data.top_items.length > 0 && <TopItems items={data.top_items} />}
         </>
+      )}
+
+      {/* Off-the-books (Ctrl+F12) totals - independent of whether there were
+          any fiscal sales that day, so they still show on a zero-fiscal day. */}
+      {revealed && canRevealInternal && internal && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <StatCard label="Интерно (нефискално)" value={`${fmt(internal.grand_total_value)} РСД`} icon={EyeOff} />
+        </div>
+      )}
+      {revealed && canRevealInternal && internal && <InternalSalesSection data={internal} />}
+
+      {/* Admin-only: reductions/removals of already-sent table orders, with
+          their typed reasons - see TablePrintService.update_order_quantity/
+          remove_order. Independent of whether there were any fiscal sales
+          that day, same reasoning as the off-the-books section above. */}
+      {orderAdjustments && orderAdjustments.length > 0 && (
+        <motion.div
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="rounded-xl border border-border bg-card p-5 shadow-card"
+        >
+          <div className="flex items-center gap-2 mb-4">
+            <Undo2 className="h-4 w-4 text-primary" />
+            <h3 className="font-semibold text-foreground">Умањења поруџбина (кухиња/шанк)</h3>
+          </div>
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-xs text-muted-foreground">
+                <th className="pb-2 font-medium">Сто</th>
+                <th className="pb-2 font-medium">Артикал</th>
+                <th className="pb-2 font-medium text-right">Количина</th>
+                <th className="pb-2 font-medium">Разлог</th>
+                <th className="pb-2 font-medium">Касир</th>
+              </tr>
+            </thead>
+            <tbody>
+              {orderAdjustments.map((adj) => (
+                <tr key={adj.id} className="border-t border-border align-top">
+                  <td className="py-2 text-foreground whitespace-nowrap">{adj.table_name ?? "-"}</td>
+                  <td className="py-2 text-foreground">{adj.item}</td>
+                  <td className="py-2 text-right font-mono text-muted-foreground whitespace-nowrap">
+                    {adj.old_quantity} → {adj.new_quantity}
+                  </td>
+                  <td className="py-2 text-muted-foreground">{adj.reason}</td>
+                  <td className="py-2 text-muted-foreground whitespace-nowrap">{adj.changed_by_name ?? "-"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </motion.div>
       )}
 
       {/* Top sellers tab */}

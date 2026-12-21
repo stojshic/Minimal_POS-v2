@@ -1,14 +1,43 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Armchair, Users } from "lucide-react";
 import { tablesApi, TableStatus } from "@/api/tables";
+import { useAuth } from "@/contexts/AuthContext";
+import { useFeatures } from "@/hooks/useFeatures";
 
 const CELL_SIZE = 96;
+const IDLE_LOGOUT_MS = 15_000;
 
 const RestaurantHome = () => {
   const navigate = useNavigate();
+  const { logout } = useAuth();
+  const { features } = useFeatures();
+
+  // After 15s with no interaction on the floor plan, log out back to the
+  // login screen - a shared terminal left untouched between visits
+  // shouldn't stay signed in as whoever last touched it. Skipped on a
+  // single-cashier install, same reasoning as Layout's double-Escape
+  // logout: there's no shift to hand off, and it would just strand the
+  // one admin behind a login prompt kioskLogin isn't guaranteed to clear.
+  useEffect(() => {
+    if (!features.multi_cashier) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const reset = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        logout().then(() => navigate("/login", { replace: true }));
+      }, IDLE_LOGOUT_MS);
+    };
+    const events: (keyof WindowEventMap)[] = ["pointerdown", "keydown", "wheel", "touchstart"];
+    events.forEach((evt) => window.addEventListener(evt, reset));
+    reset();
+    return () => {
+      clearTimeout(timer);
+      events.forEach((evt) => window.removeEventListener(evt, reset));
+    };
+  }, [features.multi_cashier, logout, navigate]);
 
   const { data: grid, isLoading: gridLoading } = useQuery({
     queryKey: ["restaurant-grid"],

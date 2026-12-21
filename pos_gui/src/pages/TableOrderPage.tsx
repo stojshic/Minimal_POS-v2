@@ -12,7 +12,7 @@ import { OnScreenKeyboard } from "@/components/pos/OnScreenKeyboard";
 import { useEscapeToClose } from "@/hooks/useEscapeToClose";
 import { PaymentDialog } from "@/components/pos/PaymentDialog";
 import { inventoryApi, Category, InventoryItem, TopSellerItem } from "@/api/inventory";
-import { tablesApi, TablePayment } from "@/api/tables";
+import { tablesApi, TablePayment, TableOrderItem } from "@/api/tables";
 import { customersApi } from "@/api/customers";
 import { settingsApi } from "@/api/settings";
 import { salesApi } from "@/api/sales";
@@ -23,6 +23,7 @@ import { useHiddenMode } from "@/contexts/HiddenModeContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { useGridCapacity } from "@/hooks/useGridCapacity";
 import { useFeatures } from "@/hooks/useFeatures";
+import { useShortcuts } from "@/hooks/useShortcuts";
 import { tableDisplayNumber } from "@/lib/tableLabel";
 
 function toProduct(item: InventoryItem, catIconMap: Record<number, string>): Product {
@@ -59,26 +60,33 @@ const TableOrderPage = () => {
   const [search, setSearch] = useState("");
   const [categoryId, setCategoryId] = useState<number | null>(null);
   const [paymentOpen, setPaymentOpen] = useState(false);
-  const [previewText, setPreviewText] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ text: string; title: string } | null>(null);
   const [receiptJournal, setReceiptJournal] = useState<string | null>(null);
   const [receiptSaleId, setReceiptSaleId] = useState<number | null>(null);
   const [internalConfirmOpen, setInternalConfirmOpen] = useState(false);
   const [loyaltyBuyerId, setLoyaltyBuyerId] = useState<number | null>(null);
   const [pendingQuantityProduct, setPendingQuantityProduct] = useState<Product | null>(null);
+  const [editingOrderItem, setEditingOrderItem] = useState<TableOrderItem | null>(null);
   const [searchFocused, setSearchFocused] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const { revealed, hide } = useHiddenMode();
-  const { isAdmin } = useAuth();
+  const { isAdmin, logout } = useAuth();
   const { features } = useFeatures();
+  const { matches } = useShortcuts();
 
-  // Admins can always decrease/remove a previous visit's orders; cashiers
-  // only if the admin-configured setting allows it.
-  const { data: reopenedOrderEditPermission } = useQuery({
-    queryKey: ["reopened-order-edit-permission"],
-    queryFn: () => settingsApi.getReopenedOrderEditPermission(),
-    enabled: !isAdmin,
+  // One admin-configured setting covers decreasing/removing a locked order
+  // line, whichever of the two reasons it's locked for: already placed in a
+  // previous visit to the table, or already sent to the kitchen/bar. A
+  // reason is required in the "allowed_with_reason" state regardless of
+  // role - an admin isn't exempt from typing one, only from "forbidden".
+  const { data: orderEditPermission } = useQuery({
+    queryKey: ["order-edit-permission"],
+    queryFn: () => settingsApi.getOrderEditPermission(),
   });
-  const canEditLockedOrders = isAdmin || reopenedOrderEditPermission?.value === "allowed";
+  const editPermission = orderEditPermission?.value ?? "forbidden";
+  const canEditLockedOrders = isAdmin || editPermission !== "forbidden";
+  const [reasonPrompt, setReasonPrompt] = useState<{ orderId: number; itemName: string; newQuantity: number } | null>(null);
+  const [reasonText, setReasonText] = useState("");
 
   const { data: loyaltyBuyers = [] } = useQuery({
     queryKey: ["loyalty-buyers"],
@@ -215,13 +223,14 @@ const TableOrderPage = () => {
     onError: (e: any) => onErr(e, "Грешка при додавању"),
   });
   const qtyMutation = useMutation({
-    mutationFn: ({ orderId, quantity }: { orderId: number; quantity: number }) =>
-      tablesApi.updateOrderItem(orderId, quantity),
+    mutationFn: ({ orderId, quantity, reason = "" }: { orderId: number; quantity: number; reason?: string }) =>
+      tablesApi.updateOrderItem(orderId, quantity, reason),
     onSuccess: invalidateOrder,
     onError: (e: any) => onErr(e, "Грешка при измени количине"),
   });
   const removeMutation = useMutation({
-    mutationFn: (orderId: number) => tablesApi.removeOrderItem(orderId),
+    mutationFn: ({ orderId, reason = "" }: { orderId: number; reason?: string }) =>
+      tablesApi.removeOrderItem(orderId, reason),
     onSuccess: invalidateOrder,
     onError: (e: any) => onErr(e, "Грешка при брисању"),
   });
@@ -241,7 +250,7 @@ const TableOrderPage = () => {
         setReceiptJournal(r.journal);
         setReceiptSaleId(r.sale_id);
       } else {
-        navigate("/");
+        finishTableSession();
       }
     },
     onError: (e: any) => onErr(e, "Грешка при наплати"),
@@ -263,11 +272,18 @@ const TableOrderPage = () => {
     onError: (e: any) => toast({ variant: "destructive", description: e?.response?.data?.detail || "Грешка при слању на уређај" }),
   });
 
+  // DEMO mode never actually reaches a real kitchen/fiscal printer (see
+  // TicketPrintRouter.dispatch), so there's nothing physical to check - show
+  // what would have been sent instead, same reasoning as the on-screen sale
+  // receipt (SaleReceiptDialog) being demo-only. Outside demo mode, the
+  // preview is still the existing "no printer configured" fallback.
   const printKitchenMutation = useMutation({
     mutationFn: () => tablesApi.printKitchen(id),
     onSuccess: (r) => {
       toast({ description: r.message });
-      if (!r.printed && r.ticket_text) setPreviewText(r.ticket_text);
+      if ((!r.printed || licenseStatus?.demo_mode) && r.ticket_text) {
+        setPreview({ text: r.ticket_text, title: licenseStatus?.demo_mode ? "Преглед (DEMO режим)" : "Преглед (штампач није подешен)" });
+      }
       invalidateOrder();
     },
     onError: (e: any) => onErr(e, "Грешка при штампању"),
@@ -276,7 +292,9 @@ const TableOrderPage = () => {
     mutationFn: () => tablesApi.printBill(id),
     onSuccess: (r) => {
       toast({ description: r.message });
-      if (!r.printed && r.ticket_text) setPreviewText(r.ticket_text);
+      if ((!r.printed || licenseStatus?.demo_mode) && r.ticket_text) {
+        setPreview({ text: r.ticket_text, title: licenseStatus?.demo_mode ? "Преглед (DEMO режим)" : "Преглед (штампач није подешен)" });
+      }
     },
     onError: (e: any) => onErr(e, "Грешка при штампању"),
   });
@@ -295,7 +313,7 @@ const TableOrderPage = () => {
       qc.invalidateQueries({ queryKey: ["table-order", id] });
       qc.invalidateQueries({ queryKey: ["top-sellers-items"] });
       hide();
-      navigate("/");
+      finishTableSession();
     },
     onError: (e: any) => onErr(e, "Грешка при затварању стола"),
   });
@@ -313,6 +331,7 @@ const TableOrderPage = () => {
     // Pressing the already-selected category again deselects it, back to
     // the favorites/top-sellers home view - same as clicking empty grid space.
     setCategoryId((prev) => (prev === id ? null : id));
+    setSearch("");
   }
 
   // Clicking empty space in the item grid (not on a product card/button)
@@ -320,6 +339,7 @@ const TableOrderPage = () => {
   function handleGridBackgroundClick(e: React.MouseEvent<HTMLDivElement>) {
     if (!(e.target as HTMLElement).closest("button")) {
       setCategoryId(null);
+      setSearch("");
     }
   }
 
@@ -346,6 +366,97 @@ const TableOrderPage = () => {
     searchRef.current?.focus();
   }
 
+  function confirmEditQuantity(quantity: number) {
+    if (!editingOrderItem) return;
+    const it = editingOrderItem;
+    setEditingOrderItem(null);
+    requestQuantityChange(it, quantity);
+  }
+
+  // A reduction that drops below the previous-visit floor OR below what's
+  // already been sent to the kitchen is "regulated" by the single
+  // order-edit-permission setting - see TablePrintService.
+  // update_order_quantity/remove_order, which enforces the same logic
+  // server-side. Anything else (increases, or a decrease that stays at/
+  // above both floors) goes through untouched.
+  function requestQuantityChange(it: TableOrderItem, newQuantity: number) {
+    const sentQuantity = it.sent_quantity || 0;
+    const lockedByPreviousVisit = newQuantity < (it.locked_quantity || 0);
+    const lockedBySent = newQuantity < sentQuantity;
+    if (!lockedByPreviousVisit && !lockedBySent) {
+      qtyMutation.mutate({ orderId: it.id, quantity: newQuantity });
+      return;
+    }
+    if (!isAdmin && editPermission === "forbidden") {
+      onErr(null, lockedByPreviousVisit
+        ? "Наручено у претходној посети - само администратор то може дозволити"
+        : "Смањење већ послате поруџбине - само администратор то може дозволити");
+      return;
+    }
+    if (editPermission === "allowed_with_reason") {
+      setReasonText("");
+      setReasonPrompt({ orderId: it.id, itemName: it.item_name, newQuantity });
+      return;
+    }
+    qtyMutation.mutate({ orderId: it.id, quantity: newQuantity });
+  }
+
+  function requestRemove(it: TableOrderItem) {
+    const lockedByPreviousVisit = (it.locked_quantity || 0) > 0;
+    const lockedBySent = (it.sent_quantity || 0) > 0;
+    if (!lockedByPreviousVisit && !lockedBySent) {
+      removeMutation.mutate({ orderId: it.id });
+      return;
+    }
+    if (!isAdmin && editPermission === "forbidden") {
+      onErr(null, lockedByPreviousVisit
+        ? "Наручено у претходној посети - само администратор то може дозволити"
+        : "Уклањање већ послате поруџбине - само администратор то може дозволити");
+      return;
+    }
+    if (editPermission === "allowed_with_reason") {
+      setReasonText("");
+      setReasonPrompt({ orderId: it.id, itemName: it.item_name, newQuantity: 0 });
+      return;
+    }
+    removeMutation.mutate({ orderId: it.id });
+  }
+
+  function confirmReasonPrompt() {
+    if (!reasonPrompt || !reasonText.trim()) return;
+    if (reasonPrompt.newQuantity <= 0) {
+      removeMutation.mutate({ orderId: reasonPrompt.orderId, reason: reasonText.trim() });
+    } else {
+      qtyMutation.mutate({ orderId: reasonPrompt.orderId, quantity: reasonPrompt.newQuantity, reason: reasonText.trim() });
+    }
+    setReasonPrompt(null);
+  }
+
+  // Clearing a table (fiscal checkout or off-the-books) ends the cashier's
+  // session too, rather than just returning to the floor plan - the next
+  // person to touch this terminal must log in fresh.
+  function finishTableSession() {
+    logout().then(() => navigate("/login", { replace: true }));
+  }
+
+  // Same "checkout" shortcut Index.tsx (shop) binds, mirrored here so it
+  // also opens payment on the table-order screen - toggle_cart_slot/
+  // clear_cart don't apply here (no A/B baskets or single "clear" action
+  // on a running table tab), so only checkout carries over. Suspended
+  // while the payment dialog is open so it owns the keyboard, same as shop.
+  useEffect(() => {
+    if (paymentOpen) return;
+    function handler(e: KeyboardEvent) {
+      if (matches(e, "checkout")) {
+        if (items.length === 0) return;
+        e.preventDefault();
+        setPaymentOpen(true);
+      }
+    }
+    window.addEventListener("keydown", handler);
+    return () => window.removeEventListener("keydown", handler);
+  }, [paymentOpen, matches, items.length]);
+
   async function handlePay(payment: TablePayment) {
     await closeMutation.mutateAsync(payment);
   }
@@ -356,9 +467,10 @@ const TableOrderPage = () => {
 
   const unsentFoodCount = items.filter((it) => it.status === "ordered" && it.item_type === "food").length;
 
-  useEscapeToClose(!!previewText, () => setPreviewText(null));
-  useEscapeToClose(!!receiptJournal, () => { setReceiptJournal(null); setReceiptSaleId(null); navigate("/"); });
+  useEscapeToClose(!!preview, () => setPreview(null));
+  useEscapeToClose(!!receiptJournal, () => { setReceiptJournal(null); setReceiptSaleId(null); finishTableSession(); });
   useEscapeToClose(internalConfirmOpen, () => setInternalConfirmOpen(false));
+  useEscapeToClose(!!reasonPrompt, () => setReasonPrompt(null));
 
   return (
     <div className="flex h-[calc(100vh-var(--topbar-h,48px))] overflow-hidden">
@@ -452,6 +564,21 @@ const TableOrderPage = () => {
             {items.map((it) => {
               const atFloor = canEditLockedOrders ? false : it.quantity <= it.locked_quantity;
               const removeBlocked = canEditLockedOrders ? false : it.locked_quantity > 0;
+              const sentQuantity = it.sent_quantity || 0;
+              const minusSentBlocked = !canEditLockedOrders && it.quantity - 1 < sentQuantity;
+              const removeSentBlocked = !canEditLockedOrders && sentQuantity > 0;
+              const minusDisabled = atFloor || minusSentBlocked;
+              const minusTitle = atFloor
+                ? "Наручено у претходној посети - само администратор то може дозволити"
+                : minusSentBlocked
+                ? "Смањење већ послате поруџбине - само администратор то може дозволити"
+                : undefined;
+              const trashDisabled = removeBlocked || removeSentBlocked;
+              const trashTitle = removeBlocked
+                ? "Наручено у претходној посети - само администратор то може дозволити"
+                : removeSentBlocked
+                ? "Уклањање већ послате поруџбине - само администратор то може дозволити"
+                : undefined;
               return (
               <motion.div
                 key={it.id}
@@ -471,9 +598,9 @@ const TableOrderPage = () => {
                     )}
                   </span>
                   <button
-                    onClick={() => removeMutation.mutate(it.id)}
-                    disabled={removeBlocked}
-                    title={removeBlocked ? "Наручено у претходној посети - само администратор то може дозволити" : undefined}
+                    onClick={() => requestRemove(it)}
+                    disabled={trashDisabled}
+                    title={trashTitle}
                     className="text-muted-foreground hover:text-destructive transition-colors shrink-0 disabled:opacity-30 disabled:cursor-not-allowed disabled:hover:text-muted-foreground"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -483,14 +610,21 @@ const TableOrderPage = () => {
                 <div className="flex items-center justify-between mt-1.5">
                   <div className="flex items-center gap-1.5">
                     <button
-                      onClick={() => qtyMutation.mutate({ orderId: it.id, quantity: it.quantity - 1 })}
-                      disabled={atFloor}
-                      title={atFloor ? "Наручено у претходној посети - само администратор то може дозволити" : undefined}
+                      onClick={() => requestQuantityChange(it, it.quantity - 1)}
+                      disabled={minusDisabled}
+                      title={minusTitle}
                       className="rounded-md bg-muted p-1 text-foreground hover:bg-muted/70 transition-colors touch-target disabled:opacity-30 disabled:cursor-not-allowed"
                     >
                       <Minus className="h-3 w-3" />
                     </button>
-                    <span className="w-6 text-center text-sm font-mono">{it.quantity}</span>
+                    <button
+                      onClick={() => setEditingOrderItem(it)}
+                      disabled={atFloor}
+                      title={atFloor ? "Наручено у претходној посети - само администратор то може дозволити" : undefined}
+                      className="w-6 text-center text-sm font-mono rounded hover:bg-muted transition-colors disabled:hover:bg-transparent disabled:cursor-not-allowed"
+                    >
+                      {it.quantity}
+                    </button>
                     <button
                       onClick={() => qtyMutation.mutate({ orderId: it.id, quantity: it.quantity + 1 })}
                       className="rounded-md bg-muted p-1 text-foreground hover:bg-muted/70 transition-colors touch-target"
@@ -535,19 +669,23 @@ const TableOrderPage = () => {
       </div>
 
       <QuantityPromptDialog
-        product={pendingQuantityProduct}
-        onConfirm={confirmQuantity}
-        onCancel={() => setPendingQuantityProduct(null)}
+        label={editingOrderItem ? editingOrderItem.item_name : pendingQuantityProduct?.name ?? null}
+        initialQuantity={editingOrderItem ? editingOrderItem.quantity : undefined}
+        onConfirm={editingOrderItem ? confirmEditQuantity : confirmQuantity}
+        onCancel={() => {
+          setPendingQuantityProduct(null);
+          setEditingOrderItem(null);
+        }}
       />
 
       <PaymentDialog open={paymentOpen} total={total} onClose={() => setPaymentOpen(false)} onConfirm={handlePay} />
 
       <AnimatePresence>
-        {previewText && (
+        {preview && (
           <motion.div
             initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4"
-            onClick={() => setPreviewText(null)}
+            onClick={() => setPreview(null)}
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }}
@@ -555,12 +693,12 @@ const TableOrderPage = () => {
               className="w-full max-w-sm rounded-2xl border border-border bg-card shadow-card overflow-hidden max-h-[85vh] flex flex-col"
             >
               <div className="flex items-center justify-between border-b border-border px-4 py-3 shrink-0">
-                <h3 className="text-sm font-bold text-foreground">Преглед (штампач није подешен)</h3>
-                <button onClick={() => setPreviewText(null)} className="text-muted-foreground hover:text-foreground">
+                <h3 className="text-sm font-bold text-foreground">{preview.title}</h3>
+                <button onClick={() => setPreview(null)} className="text-muted-foreground hover:text-foreground">
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <pre className="flex-1 overflow-auto p-4 text-xs font-mono text-foreground whitespace-pre-wrap">{previewText}</pre>
+              <pre className="flex-1 overflow-auto p-4 text-xs font-mono text-foreground whitespace-pre-wrap">{preview.text}</pre>
             </motion.div>
           </motion.div>
         )}
@@ -571,7 +709,7 @@ const TableOrderPage = () => {
           <motion.div
             initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4"
-            onClick={() => { setReceiptJournal(null); setReceiptSaleId(null); navigate("/"); }}
+            onClick={() => { setReceiptJournal(null); setReceiptSaleId(null); finishTableSession(); }}
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }}
@@ -580,7 +718,7 @@ const TableOrderPage = () => {
             >
               <div className="flex items-center justify-between border-b border-border px-4 py-3 shrink-0">
                 <h3 className="text-sm font-bold text-foreground">Фискални рачун</h3>
-                <button onClick={() => { setReceiptJournal(null); setReceiptSaleId(null); navigate("/"); }} className="text-muted-foreground hover:text-foreground">
+                <button onClick={() => { setReceiptJournal(null); setReceiptSaleId(null); finishTableSession(); }} className="text-muted-foreground hover:text-foreground">
                   <X className="h-4 w-4" />
                 </button>
               </div>
@@ -661,6 +799,51 @@ const TableOrderPage = () => {
                     settleInternalMutation.mutate();
                   }}
                   disabled={settleInternalMutation.isPending}
+                  className="flex-1 rounded-lg gradient-primary py-2.5 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all disabled:opacity-50 touch-target glow-primary"
+                >
+                  Потврди
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {reasonPrompt && (
+          <motion.div
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4"
+            onClick={() => setReasonPrompt(null)}
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-2xl border border-border bg-card shadow-card overflow-hidden p-6 space-y-4"
+            >
+              <h3 className="text-lg font-bold text-foreground font-display">Разлог измене</h3>
+              <p className="text-sm text-muted-foreground">
+                {reasonPrompt.newQuantity <= 0 ? "Уклањање" : `Смањење на ${reasonPrompt.newQuantity}`} већ послатог артикла{" "}
+                <span className="font-medium text-foreground">{reasonPrompt.itemName}</span> - потребан је разлог.
+              </p>
+              <input
+                autoFocus
+                value={reasonText}
+                onChange={(e) => setReasonText(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && confirmReasonPrompt()}
+                placeholder="Разлог..."
+                className="w-full rounded-lg border border-border bg-secondary/30 px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary transition-colors"
+              />
+              <div className="flex gap-3">
+                <button
+                  onClick={() => setReasonPrompt(null)}
+                  className="flex-1 rounded-lg border border-border py-2.5 text-sm font-medium text-muted-foreground hover:bg-muted transition-colors touch-target"
+                >
+                  Откажи
+                </button>
+                <button
+                  onClick={confirmReasonPrompt}
+                  disabled={!reasonText.trim()}
                   className="flex-1 rounded-lg gradient-primary py-2.5 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all disabled:opacity-50 touch-target glow-primary"
                 >
                   Потврди

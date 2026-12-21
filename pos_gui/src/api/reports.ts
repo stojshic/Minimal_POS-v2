@@ -42,9 +42,26 @@ export const reportsApi = {
   wireTransferSummary: (start: string, end: string): Promise<WireTransferSummary> =>
     api.get("/reports/wire-transfers", { params: { start, end } }).then((r) => r.data),
 
-  cashierSummary: (start: string, end: string): Promise<CashierSummaryRow[]> =>
+  cashierSummary: (start: string, end: string): Promise<CashierSummaryResponse> =>
     api.get("/reports/cashiers", { params: { start, end } }).then((r) => r.data),
+
+  orderAdjustments: (start: string, end: string): Promise<OrderAdjustment[]> =>
+    api.get("/reports/order-adjustments", { params: { start, end } }).then((r) => r.data),
 };
+
+export interface OrderAdjustment {
+  id: number;
+  order_id: number;
+  table_id: number | null;
+  table_name: string | null;
+  item: string;
+  old_quantity: number;
+  new_quantity: number;
+  reason: string;
+  changed_by: number | null;
+  changed_by_name: string | null;
+  created_at: string;
+}
 
 export interface ReportPrintResult {
   printed: boolean;
@@ -66,6 +83,21 @@ export interface CashierSummaryRow {
   transaction_count: number;
   total_revenue: number;
 }
+
+// Admins get every cashier's row; anyone else gets the grand total plus
+// just their own row, never another cashier's individual numbers.
+export interface CashierSummaryAdmin {
+  is_admin: true;
+  rows: CashierSummaryRow[];
+}
+
+export interface CashierSummaryOwn {
+  is_admin: false;
+  grand_total: { transaction_count: number; total_revenue: number };
+  own: CashierSummaryRow | null;
+}
+
+export type CashierSummaryResponse = CashierSummaryAdmin | CashierSummaryOwn;
 
 export interface InternalReportItem {
   item: string;

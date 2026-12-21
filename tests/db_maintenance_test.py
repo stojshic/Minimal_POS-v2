@@ -10,6 +10,7 @@ from pos_db_layer import (
     SupplierRepository,
     SupplierPaymentRepository,
     InvoiceRepository,
+    RefundRepository,
 )
 
 
@@ -40,6 +41,32 @@ def _insert_wire_sale(db, customer_id, total, created_at, paid=0, paid_at=None):
         return cursor.lastrowid
 
 
+def _insert_sponsor_sale(db, sponsor_buyer_id, total, created_at):
+    with db.get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """INSERT INTO sales (receipt_number, sponsor_buyer_id, sale_type, payment_type, total_amount,
+                                   vat_amount, created_at)
+               VALUES (1, ?, 'sponsor', 'cash', ?, 0, ?)""",
+            (sponsor_buyer_id, total, created_at),
+        )
+        sale_id = cursor.lastrowid
+        cursor.execute(
+            "INSERT INTO sold_items (sale_id, item, item_price, quantity, total) VALUES (?, 'Artikal', ?, 1, ?)",
+            (sale_id, total, total),
+        )
+        return sale_id
+
+
+def _insert_sponsor_adjustment(db, original_sale_id, amount, created_at, reason="sponsor_settle"):
+    with db.get_connection() as conn:
+        conn.execute(
+            """INSERT INTO refunds (original_sale_id, item, quantity, refund_amount, reason, refund_method, created_at)
+               VALUES (?, 'Artikal', 1, ?, ?, 'cash', ?)""",
+            (original_sale_id, amount, reason, created_at),
+        )
+
+
 def _insert_invoice(db, supplier_name, total, date_):
     """What we owe the supplier is purchase_price * quantity, not price *
     quantity (that's the resale value) - purchase_price=total, quantity=1
@@ -55,7 +82,8 @@ class TestCustomerBalanceDelta:
         customer_id = _insert_customer(db)
         _insert_wire_sale(db, customer_id, 1000, "2025-06-01 10:00:00")
         delta = dbm._customer_balance_delta(
-            UnifiedSalesRepository(db), CustomerPaymentRepository(db), customer_id, "2025-12-31"
+            UnifiedSalesRepository(db), CustomerPaymentRepository(db), customer_id, "2025-12-31",
+            RefundRepository(db),
         )
         assert delta == 1000
 
@@ -63,7 +91,8 @@ class TestCustomerBalanceDelta:
         customer_id = _insert_customer(db)
         _insert_wire_sale(db, customer_id, 1000, "2026-01-15 10:00:00")
         delta = dbm._customer_balance_delta(
-            UnifiedSalesRepository(db), CustomerPaymentRepository(db), customer_id, "2025-12-31"
+            UnifiedSalesRepository(db), CustomerPaymentRepository(db), customer_id, "2025-12-31",
+            RefundRepository(db),
         )
         assert delta == 0
 
@@ -73,11 +102,39 @@ class TestCustomerBalanceDelta:
         payment_repo = CustomerPaymentRepository(db)
         payment_repo.create(customer_id, amount=200, payment_date="2025-08-01")
         delta = dbm._customer_balance_delta(
-            UnifiedSalesRepository(db), payment_repo, customer_id, "2025-12-31"
+            UnifiedSalesRepository(db), payment_repo, customer_id, "2025-12-31", RefundRepository(db),
         )
         # 1000 debt - 1000 settled - 200 separately paid (test data, not realistic
         # double payment, just exercising both Potrazuje sources at once)
         assert delta == -200
+
+    def test_unpaid_sponsor_sale_before_cutoff_counts_as_loyalty_debt(self, db):
+        buyer_id = _insert_customer(db, name="Lojaliti kupac")
+        _insert_sponsor_sale(db, buyer_id, 300, "2025-06-01 10:00:00")
+        delta = dbm._customer_balance_delta(
+            UnifiedSalesRepository(db), CustomerPaymentRepository(db), buyer_id, "2025-12-31",
+            RefundRepository(db),
+        )
+        assert delta == 300
+
+    def test_sponsor_sale_after_cutoff_is_excluded(self, db):
+        buyer_id = _insert_customer(db, name="Lojaliti kupac")
+        _insert_sponsor_sale(db, buyer_id, 300, "2026-01-15 10:00:00")
+        delta = dbm._customer_balance_delta(
+            UnifiedSalesRepository(db), CustomerPaymentRepository(db), buyer_id, "2025-12-31",
+            RefundRepository(db),
+        )
+        assert delta == 0
+
+    def test_sponsor_settle_adjustment_before_cutoff_reduces_loyalty_debt(self, db):
+        buyer_id = _insert_customer(db, name="Lojaliti kupac")
+        sale_id = _insert_sponsor_sale(db, buyer_id, 300, "2025-06-01 10:00:00")
+        _insert_sponsor_adjustment(db, sale_id, 300, "2025-07-01 10:00:00", reason="sponsor_settle")
+        delta = dbm._customer_balance_delta(
+            UnifiedSalesRepository(db), CustomerPaymentRepository(db), buyer_id, "2025-12-31",
+            RefundRepository(db),
+        )
+        assert delta == 0
 
 
 class TestSupplierBalanceDelta:

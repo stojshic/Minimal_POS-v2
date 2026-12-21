@@ -866,6 +866,26 @@ class Database:
                 )
             """)
 
+            # ============================================================
+            # Order adjustments table (audit trail for reducing an
+            # already-sent table order's quantity - see TablePrintService
+            # .update_order_quantity/remove_order)
+            # ============================================================
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS order_adjustments (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    order_id INTEGER NOT NULL,
+                    table_id INTEGER,
+                    item TEXT NOT NULL,
+                    old_quantity REAL NOT NULL,
+                    new_quantity REAL NOT NULL,
+                    reason TEXT NOT NULL,
+                    changed_by INTEGER,
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                    FOREIGN KEY (changed_by) REFERENCES users(id)
+                )
+            """)
+
     def _ensure_store_categories(self, cursor: sqlite3.Cursor) -> None:
         """Deterministic, idempotent category seeding driven by
         STORE_CONFIG['store_type']. Never deletes or renames a user's own
@@ -1036,6 +1056,43 @@ class StockAdjustmentRepository:
                    ORDER BY sa.created_at DESC
                    LIMIT ?""",
                 (limit,)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+
+class OrderAdjustmentRepository:
+    """Audit trail for reducing an already-sent restaurant table order's
+    quantity (or removing it outright) - see TablePrintService's
+    update_order_quantity/remove_order, which are the only writers."""
+
+    def __init__(self, db: Database):
+        self.db = db
+
+    def create(self, order_id: int, table_id: Optional[int], item: str, old_quantity: float,
+               new_quantity: float, reason: str, changed_by: Optional[int] = None) -> int:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """INSERT INTO order_adjustments
+                   (order_id, table_id, item, old_quantity, new_quantity, reason, changed_by)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (order_id, table_id, item, old_quantity, new_quantity, reason, changed_by)
+            )
+            return cursor.lastrowid
+
+    def get_between(self, start_date: str, end_date: str) -> List[Dict[str, Any]]:
+        """Admin-only report of every reduction in the given period - same
+        05:00 business-day boundary as the rest of the Reports page."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT oa.*, t.name as table_name, u.full_name as changed_by_name
+                   FROM order_adjustments oa
+                   LEFT JOIN restaurant_tables t ON oa.table_id = t.id
+                   LEFT JOIN users u ON oa.changed_by = u.id
+                   WHERE DATE(oa.created_at, '-5 hours') BETWEEN ? AND ?
+                   ORDER BY oa.created_at DESC""",
+                (start_date, end_date)
             )
             return [dict(row) for row in cursor.fetchall()]
 
@@ -1432,7 +1489,7 @@ class SalesRepository:
             cursor = conn.cursor()
             cursor.execute(
                 """SELECT * FROM sold_items
-                   WHERE DATE(time) = ?
+                   WHERE DATE(time, '-5 hours') = ?
                    ORDER BY time""",
                 (date,)
             )
@@ -1474,7 +1531,7 @@ class UnifiedSalesRepository:
             cursor = conn.cursor()
             cursor.execute(
                 """SELECT * FROM sales
-                   WHERE DATE(created_at) = ? AND sale_type = 'fiscal'
+                   WHERE DATE(created_at, '-5 hours') = ? AND sale_type = 'fiscal'
                    ORDER BY created_at""",
                 (date,)
             )
@@ -1651,7 +1708,7 @@ class UnifiedSalesRepository:
             # Get all fiscal sales for the date
             cursor.execute(
                 """SELECT * FROM sales
-                   WHERE DATE(created_at) = ? AND sale_type = 'fiscal'
+                   WHERE DATE(created_at, '-5 hours') = ? AND sale_type = 'fiscal'
                    ORDER BY created_at""",
                 (date,)
             )
@@ -1686,10 +1743,10 @@ class UnifiedSalesRepository:
             where = ["customer_id = ?"]
             params: List[Any] = [customer_id]
             if start:
-                where.append("DATE(created_at) >= ?")
+                where.append("DATE(created_at, '-5 hours') >= ?")
                 params.append(start)
             if end:
-                where.append("DATE(created_at) <= ?")
+                where.append("DATE(created_at, '-5 hours') <= ?")
                 params.append(end)
             cursor.execute(
                 f"SELECT * FROM sales WHERE {' AND '.join(where)} ORDER BY created_at DESC",
@@ -1797,7 +1854,7 @@ class UnifiedSalesRepository:
                         SUM(card_amount) as card_total,
                         SUM(total_amount) as total
                    FROM sales
-                   WHERE DATE(created_at) = ? AND sale_type = 'fiscal'""",
+                   WHERE DATE(created_at, '-5 hours') = ? AND sale_type = 'fiscal'""",
                 (date,)
             )
 
@@ -1817,7 +1874,7 @@ class UnifiedSalesRepository:
             cursor.execute(
                 """SELECT refund_method, SUM(refund_amount) as refund_total
                    FROM refunds
-                   WHERE DATE(created_at) = ? AND restock = 1
+                   WHERE DATE(created_at, '-5 hours') = ? AND restock = 1
                    GROUP BY refund_method""",
                 (date,)
             )
@@ -1853,7 +1910,7 @@ class UnifiedSalesRepository:
 
             cursor.execute(
                 """SELECT * FROM sales
-                   WHERE DATE(created_at) BETWEEN ? AND ? AND sale_type = 'fiscal'
+                   WHERE DATE(created_at, '-5 hours') BETWEEN ? AND ? AND sale_type = 'fiscal'
                    ORDER BY created_at""",
                 (start_date, end_date)
             )
@@ -1897,7 +1954,7 @@ class UnifiedSalesRepository:
                         SUM(card_amount) as card_total,
                         SUM(total_amount) as total
                    FROM sales
-                   WHERE DATE(created_at) BETWEEN ? AND ? AND sale_type = 'fiscal'""",
+                   WHERE DATE(created_at, '-5 hours') BETWEEN ? AND ? AND sale_type = 'fiscal'""",
                 (start_date, end_date)
             )
 
@@ -1917,7 +1974,7 @@ class UnifiedSalesRepository:
             cursor.execute(
                 """SELECT refund_method, SUM(refund_amount) as refund_total
                    FROM refunds
-                   WHERE DATE(created_at) BETWEEN ? AND ? AND restock = 1
+                   WHERE DATE(created_at, '-5 hours') BETWEEN ? AND ? AND restock = 1
                    GROUP BY refund_method""",
                 (start_date, end_date)
             )
@@ -1952,14 +2009,14 @@ class UnifiedSalesRepository:
             cursor = conn.cursor()
             cursor.execute(
                 """SELECT
-                        DATE(created_at) as date,
+                        DATE(created_at, '-5 hours') as date,
                         COUNT(*) as transaction_count,
                         SUM(total_amount) as total_revenue,
                         SUM(cash_amount) as cash_total,
                         SUM(card_amount) as card_total
                    FROM sales
-                   WHERE DATE(created_at) BETWEEN ? AND ? AND sale_type = 'fiscal'
-                   GROUP BY DATE(created_at)
+                   WHERE DATE(created_at, '-5 hours') BETWEEN ? AND ? AND sale_type = 'fiscal'
+                   GROUP BY DATE(created_at, '-5 hours')
                    ORDER BY date""",
                 (start_date, end_date)
             )
@@ -1973,7 +2030,7 @@ class UnifiedSalesRepository:
             cursor.execute(
                 """SELECT COUNT(*) as count, COALESCE(SUM(total_amount), 0) as total_amount
                    FROM sales
-                   WHERE DATE(created_at) BETWEEN ? AND ? AND sale_type = 'non_fiscal'""",
+                   WHERE DATE(created_at, '-5 hours') BETWEEN ? AND ? AND sale_type = 'non_fiscal'""",
                 (start_date, end_date)
             )
             row = cursor.fetchone()
@@ -1981,7 +2038,7 @@ class UnifiedSalesRepository:
                 """SELECT si.item as item, SUM(si.quantity) as quantity, SUM(si.total) as total
                    FROM sold_items si
                    JOIN sales s ON si.sale_id = s.id
-                   WHERE DATE(s.created_at) BETWEEN ? AND ? AND s.sale_type = 'non_fiscal'
+                   WHERE DATE(s.created_at, '-5 hours') BETWEEN ? AND ? AND s.sale_type = 'non_fiscal'
                    GROUP BY si.item
                    ORDER BY total DESC""",
                 (start_date, end_date)
@@ -2006,7 +2063,7 @@ class UnifiedSalesRepository:
                    FROM sold_items si
                    JOIN sales s ON si.sale_id = s.id
                    LEFT JOIN customers b ON s.sponsor_buyer_id = b.id
-                   WHERE DATE(s.created_at) BETWEEN ? AND ? AND s.sale_type = 'sponsor'
+                   WHERE DATE(s.created_at, '-5 hours') BETWEEN ? AND ? AND s.sale_type = 'sponsor'
                    GROUP BY s.sponsor_buyer_id, si.item
                    ORDER BY sponsor_name, total DESC""",
                 (start_date, end_date)
@@ -2045,7 +2102,7 @@ class UnifiedSalesRepository:
                        COALESCE(SUM(CASE WHEN paid = 0 THEN total_amount ELSE 0 END), 0) as unpaid_total,
                        COALESCE(SUM(CASE WHEN paid = 0 THEN 1 ELSE 0 END), 0) as unpaid_count
                    FROM sales
-                   WHERE payment_type = 'wire_transfer' AND DATE(created_at) BETWEEN ? AND ?""",
+                   WHERE payment_type = 'wire_transfer' AND DATE(created_at, '-5 hours') BETWEEN ? AND ?""",
                 (start_date, end_date)
             )
             row = cursor.fetchone()
@@ -2054,10 +2111,11 @@ class UnifiedSalesRepository:
             }
 
     def get_cashier_summary_between(self, start_date: str, end_date: str) -> List[Dict[str, Any]]:
-        """Per-cashier revenue/transaction count for a period (fiscal sales
-        only, admin-only Reports breakdown). Sales from before cashier_id
-        was tracked, or any other NULL case, are grouped under 'Nepoznato'
-        rather than silently dropped."""
+        """Per-cashier revenue/transaction count for a period (fiscal and
+        off-the-books sales - a loyalty/sponsor sale is never paid for, so
+        it stays excluded by simply not being listed). Sales from before
+        cashier_id was tracked, or any other NULL case, are grouped under
+        'Nepoznato' rather than silently dropped."""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -2068,7 +2126,7 @@ class UnifiedSalesRepository:
                        COALESCE(SUM(s.total_amount), 0) as total_revenue
                    FROM sales s
                    LEFT JOIN users u ON s.cashier_id = u.id
-                   WHERE s.sale_type = 'fiscal' AND DATE(s.created_at) BETWEEN ? AND ?
+                   WHERE s.sale_type IN ('fiscal', 'non_fiscal') AND DATE(s.created_at, '-5 hours') BETWEEN ? AND ?
                    GROUP BY s.cashier_id
                    ORDER BY total_revenue DESC""",
                 (start_date, end_date)
@@ -2086,6 +2144,42 @@ class UnifiedSalesRepository:
                 (customer_id,)
             )
             return [dict(row) for row in cursor.fetchall()]
+
+    def get_unpaid_sponsor_sales(self, sponsor_buyer_id: int) -> List[Dict[str, Any]]:
+        """A loyalty buyer's sponsor sales not yet settled (fiscally resold,
+        returned in full, or paid off the books) - the sponsor-sale analog
+        of get_unpaid_wire_transfers."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT * FROM sales
+                   WHERE sponsor_buyer_id = ? AND sale_type = 'sponsor' AND paid = 0
+                   ORDER BY created_at DESC""",
+                (sponsor_buyer_id,)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_sales_with_items_by_sponsor_buyer(self, sponsor_buyer_id: int) -> List[Dict[str, Any]]:
+        """Every sponsor sale for this loyalty buyer, with items - the
+        sponsor-sale analog of get_sales_with_items_by_customer (sponsor
+        sales are sponsor_buyer_id-linked, never customer_id-linked)."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT * FROM sales WHERE sponsor_buyer_id = ? AND sale_type = 'sponsor'
+                   ORDER BY created_at DESC""",
+                (sponsor_buyer_id,)
+            )
+            sales = [dict(row) for row in cursor.fetchall()]
+
+            results = []
+            for sale in sales:
+                cursor.execute(
+                    "SELECT * FROM sold_items WHERE sale_id = ? ORDER BY id",
+                    (sale['id'],)
+                )
+                results.append({'sale': sale, 'items': [dict(row) for row in cursor.fetchall()]})
+            return results
 
     def get_refunds_for_sale(self, sale_id: int) -> List[Dict[str, Any]]:
         """Get all refunds for a specific sale"""
@@ -2700,7 +2794,7 @@ class RefundRepository:
             cursor = conn.cursor()
             cursor.execute(
                 """SELECT * FROM refunds
-                   WHERE DATE(created_at) = ?
+                   WHERE DATE(created_at, '-5 hours') = ?
                    ORDER BY created_at DESC""",
                 (date,)
             )
@@ -2728,6 +2822,22 @@ class RefundRepository:
                 (sale_id,)
             )
             return {row['item']: row['total_refunded'] for row in cursor.fetchall()}
+
+    def get_sponsor_adjustments_for_buyer(self, sponsor_buyer_id: int) -> List[Dict[str, Any]]:
+        """Every sponsor_return/sponsor_settle adjustment against this
+        loyalty buyer's sponsor sales - for the Kartica kupca ledger's
+        Potrazuje rows (goods returned unused, or restocked so they can be
+        properly re-sold and fiscally paid for)."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT r.* FROM refunds r
+                   JOIN sales s ON s.id = r.original_sale_id
+                   WHERE s.sponsor_buyer_id = ? AND r.reason IN ('sponsor_return', 'sponsor_settle')
+                   ORDER BY r.created_at DESC""",
+                (sponsor_buyer_id,)
+            )
+            return [dict(row) for row in cursor.fetchall()]
 
 
 class CustomerRepository:
@@ -2872,11 +2982,18 @@ class CustomerPaymentRepository:
         created_by: Optional[int] = None,
     ) -> int:
         """Records the payment, then settles it against this customer's
-        oldest unpaid wire-transfer bills first (FIFO), in the same
-        transaction. A bill only fully covered by the running total flips to
-        paid=1 (same flag/meaning as mark_paid); any leftover (a partial next
-        bill, or a plain overpayment) is parked in customers.credit_balance
-        for next time."""
+        oldest unpaid bills first (FIFO), in the same transaction - a
+        wire-transfer bill (customer_id-linked) or a sponsor/"lojaliti" sale
+        (sponsor_buyer_id-linked, this same customer row - this is the "off
+        the books" settlement path for loyalty-buyer debt). A bill only
+        fully covered by the running total flips to paid=1 (same flag/
+        meaning as mark_paid); any leftover (a partial next bill, or a plain
+        overpayment) is parked in customers.credit_balance for next time.
+
+        A sponsor sale's remaining debt is reduced by any sponsor_return/
+        sponsor_settle refunds already recorded against it (partial returns
+        and fiscal-resale settlements - see RefundService), unlike a
+        wire-transfer bill which has no such adjustment today."""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -2891,16 +3008,28 @@ class CustomerPaymentRepository:
             credit = (row['credit_balance'] or 0) + amount
 
             cursor.execute(
-                """SELECT id, total_amount FROM sales
-                   WHERE customer_id = ? AND payment_type = 'wire_transfer' AND paid = 0
+                """SELECT id, total_amount, sale_type FROM sales
+                   WHERE (customer_id = ? AND payment_type = 'wire_transfer' AND paid = 0)
+                      OR (sponsor_buyer_id = ? AND sale_type = 'sponsor' AND paid = 0)
                    ORDER BY created_at ASC""",
-                (customer_id,)
+                (customer_id, customer_id)
             )
             for bill in cursor.fetchall():
-                if credit < bill['total_amount']:
+                owed = bill['total_amount']
+                if bill['sale_type'] == 'sponsor':
+                    cursor.execute(
+                        """SELECT COALESCE(SUM(refund_amount), 0) AS adjusted FROM refunds
+                           WHERE original_sale_id = ? AND reason IN ('sponsor_return', 'sponsor_settle')""",
+                        (bill['id'],)
+                    )
+                    owed -= cursor.fetchone()['adjusted']
+                    if owed <= 0:
+                        cursor.execute("UPDATE sales SET paid = 1 WHERE id = ?", (bill['id'],))
+                        continue
+                if credit < owed:
                     break
                 cursor.execute("UPDATE sales SET paid = 1 WHERE id = ?", (bill['id'],))
-                credit -= bill['total_amount']
+                credit -= owed
 
             cursor.execute("UPDATE customers SET credit_balance = ? WHERE id = ?", (credit, customer_id))
             return payment_id
@@ -2911,10 +3040,10 @@ class CustomerPaymentRepository:
             where = ["customer_id = ?"]
             params: List[Any] = [customer_id]
             if start:
-                where.append("DATE(payment_date) >= ?")
+                where.append("DATE(payment_date, '-5 hours') >= ?")
                 params.append(start)
             if end:
-                where.append("DATE(payment_date) <= ?")
+                where.append("DATE(payment_date, '-5 hours') <= ?")
                 params.append(end)
             cursor.execute(
                 f"SELECT * FROM customer_payments WHERE {' AND '.join(where)} ORDER BY payment_date DESC, id DESC",
@@ -3056,10 +3185,10 @@ class SupplierPaymentRepository:
             where = ["supplier_id = ?"]
             params: List[Any] = [supplier_id]
             if start:
-                where.append("DATE(payment_date) >= ?")
+                where.append("DATE(payment_date, '-5 hours') >= ?")
                 params.append(start)
             if end:
-                where.append("DATE(payment_date) <= ?")
+                where.append("DATE(payment_date, '-5 hours') <= ?")
                 params.append(end)
             cursor.execute(
                 f"SELECT * FROM supplier_payments WHERE {' AND '.join(where)} ORDER BY payment_date DESC, id DESC",
@@ -3348,7 +3477,7 @@ class TableSessionRepository:
                 FROM table_sessions s
                 JOIN restaurant_tables t ON s.table_id = t.id
                 LEFT JOIN users u ON s.waiter_id = u.id
-                WHERE DATE(s.closed_at) = ? AND s.status = 'closed'
+                WHERE DATE(s.closed_at, '-5 hours') = ? AND s.status = 'closed'
                 ORDER BY s.closed_at
             """, (date,))
             return [dict(row) for row in cursor.fetchall()]
@@ -3370,7 +3499,7 @@ class TableSessionRepository:
                     ) as avg_duration_minutes
                 FROM restaurant_tables t
                 LEFT JOIN table_sessions s ON t.id = s.table_id
-                    AND DATE(s.closed_at) = ? AND s.status = 'closed'
+                    AND DATE(s.closed_at, '-5 hours') = ? AND s.status = 'closed'
                 WHERE t.is_active = 1
                 GROUP BY t.id, t.name
                 ORDER BY total_revenue DESC
@@ -3390,7 +3519,7 @@ class TableSessionRepository:
                     AVG(s.total_amount) as avg_ticket
                 FROM table_sessions s
                 JOIN users u ON s.waiter_id = u.id
-                WHERE DATE(s.closed_at) = ? AND s.status = 'closed'
+                WHERE DATE(s.closed_at, '-5 hours') = ? AND s.status = 'closed'
                 GROUP BY u.id, u.full_name
                 ORDER BY total_revenue DESC
             """, (date,))
@@ -3413,7 +3542,7 @@ class TableSessionRepository:
                         (julianday(closed_at) - julianday(opened_at)) * 24 * 60
                     ) as max_duration_minutes
                 FROM table_sessions
-                WHERE DATE(closed_at) = ? AND status = 'closed'
+                WHERE DATE(closed_at, '-5 hours') = ? AND status = 'closed'
                     AND closed_at IS NOT NULL AND opened_at IS NOT NULL
             """, (date,))
             row = cursor.fetchone()

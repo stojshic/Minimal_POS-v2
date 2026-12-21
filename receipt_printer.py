@@ -243,7 +243,8 @@ class OrderTicketPrinter:
         table_name: str,
         orders: List[Dict],
         ticket_type: str = "all",
-        waiter_name: str = None
+        waiter_name: str = None,
+        title_prefix: str = ""
     ) -> str:
         """
         Generate an order ticket for kitchen or bar
@@ -253,6 +254,8 @@ class OrderTicketPrinter:
             orders: List of order dicts with item_name, quantity, notes, item_type
             ticket_type: "kitchen" (food only), "bar" (drinks only), or "all"
             waiter_name: Optional waiter name
+            title_prefix: Prepended to the header, e.g. "STORNO" for a
+                void ticket correcting a previously sent quantity.
 
         Returns:
             Formatted ticket text
@@ -267,6 +270,9 @@ class OrderTicketPrinter:
         else:
             filtered_orders = orders
             header = "PORUDŽBINA"
+
+        if title_prefix:
+            header = f"{title_prefix} - {header}"
 
         if not filtered_orders:
             return ""
@@ -368,10 +374,11 @@ class OrderTicketPrinter:
         self,
         table_name: str,
         orders: List[Dict],
-        waiter_name: str = None
+        waiter_name: str = None,
+        title_prefix: str = ""
     ) -> str:
         """Generate ticket for kitchen (food items only)"""
-        return self.generate_ticket(table_name, orders, "kitchen", waiter_name)
+        return self.generate_ticket(table_name, orders, "kitchen", waiter_name, title_prefix)
 
     def generate_bar_ticket(
         self,
