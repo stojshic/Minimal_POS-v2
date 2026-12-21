@@ -9,6 +9,9 @@ Port 8000 is reserved for the Waiter API (api_server.py).
 import json
 import os
 import re
+import subprocess
+import sys
+import threading
 import app_paths
 from urllib.parse import urlparse
 from datetime import datetime, timedelta
@@ -814,6 +817,49 @@ def recheck_license(token_data: dict = Depends(require_admin)):
     license_service: LicenseService = svc["license"]
     license_service.force_refresh()
     return _license_status_response(license_service)
+
+
+@app.get("/api/updates/status")
+def get_update_status(token_data: dict = Depends(require_admin)):
+    """Checks this install's local VERSION against the latest GitHub
+    Release (see updater.py) - admin-only since it's a live outbound call."""
+    import updater
+
+    try:
+        update_available, local_version, latest_version = updater.check()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Провера ажурирања није успела: {e}")
+    return {"current_version": local_version, "latest_version": latest_version, "update_available": update_available}
+
+
+@app.post("/api/updates/apply")
+def apply_update(token_data: dict = Depends(require_admin)):
+    """Downloads and installs the latest release, then restarts the app.
+
+    updater.py --apply overwrites this installation's own files, including
+    whichever .py files this very process is running - it's launched as a
+    separate process, and this process exits shortly after responding (same
+    pattern as run_tray.py's "Провери ажурирања" menu item) so nothing holds
+    those files open while they're replaced."""
+    import updater
+
+    try:
+        update_available, local_version, latest_version = updater.check()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Провера ажурирања није успела: {e}")
+
+    if not update_available:
+        return {"started": False, "message": f"Већ имате најновију верзију ({local_version})."}
+
+    subprocess.Popen(
+        [sys.executable, str(updater.INSTALL_DIR / "updater.py"), "--apply"],
+        cwd=str(updater.INSTALL_DIR),
+    )
+    # Give this response a moment to actually reach the browser before the
+    # whole process (this server, and on Windows the tray icon hosting it)
+    # exits so updater.py can overwrite its files.
+    threading.Timer(1.0, lambda: os._exit(0)).start()
+    return {"started": True, "message": f"Преузимам ажурирање {latest_version}. Апликација ће се поново покренути за неколико секунди."}
 
 
 # ============================================================

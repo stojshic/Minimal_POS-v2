@@ -2,10 +2,11 @@ import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { motion } from "framer-motion";
-import { Save, Store, Receipt, ShieldCheck, KeyRound, RefreshCw, Cpu, Printer, Smartphone, Tags, Keyboard, PackageX } from "lucide-react";
+import { Save, Store, Receipt, ShieldCheck, KeyRound, RefreshCw, Cpu, Printer, Smartphone, Tags, Keyboard, PackageX, Download } from "lucide-react";
 import { settingsApi, PosPreferences, DEFAULT_POS_PREFERENCES, PrinterMode, ShortcutBindings, DEFAULT_SHORTCUTS, OnScreenKeyboardMode, PrinterConnection } from "@/api/settings";
 import { authApi } from "@/api/auth";
 import { licenseApi } from "@/api/license";
+import { updatesApi, UpdateStatus } from "@/api/updates";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
 import { useHiddenMode } from "@/contexts/HiddenModeContext";
@@ -264,6 +265,27 @@ const SettingsPage = () => {
       toast({ description: data.fiscal_mode ? "Лиценца проверена - активна" : "Лиценца проверена - није активна" });
     },
     onError: () => toast({ variant: "destructive", description: "Грешка при провери лиценце" }),
+  });
+
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null);
+
+  const checkUpdatesMutation = useMutation({
+    mutationFn: () => updatesApi.checkStatus(),
+    onSuccess: (data) => {
+      setUpdateStatus(data);
+      toast({
+        description: data.update_available
+          ? `Доступна је нова верзија: ${data.latest_version}`
+          : `Имате најновију верзију (${data.current_version}).`,
+      });
+    },
+    onError: (e: any) => toast({ variant: "destructive", description: e?.response?.data?.detail || "Грешка при провери ажурирања" }),
+  });
+
+  const applyUpdateMutation = useMutation({
+    mutationFn: () => updatesApi.apply(),
+    onSuccess: (data) => toast({ description: data.message }),
+    onError: (e: any) => toast({ variant: "destructive", description: e?.response?.data?.detail || "Грешка при ажурирању" }),
   });
 
   const { data: paymentTypeEditPermission } = useQuery({
@@ -822,6 +844,54 @@ const SettingsPage = () => {
               <p className="text-xs text-muted-foreground/70 mt-2">
                 Апликација иначе сама проверава лиценцу највише једном дневно - користите ово ако сте управо платили или изменили додатке.
               </p>
+            </motion.div>
+          )}
+
+          {/* Software updates - admin only */}
+          {isAdmin && (
+            <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.07 }}
+              className="rounded-xl border border-border bg-card p-5 shadow-card">
+              <div className="flex items-center gap-2 mb-5">
+                <Download className="h-4 w-4 text-primary" />
+                <h3 className="font-semibold text-foreground">Ажурирања</h3>
+              </div>
+              <div className="space-y-1.5 text-sm mb-4">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Тренутна верзија</span>
+                  <span className="text-foreground font-mono text-xs">{updateStatus?.current_version ?? "—"}</span>
+                </div>
+                {updateStatus && (
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Најновија верзија</span>
+                    <span className={`font-mono text-xs ${updateStatus.update_available ? "text-primary font-medium" : "text-foreground"}`}>
+                      {updateStatus.latest_version}
+                    </span>
+                  </div>
+                )}
+              </div>
+              <button
+                onClick={() => checkUpdatesMutation.mutate()}
+                disabled={checkUpdatesMutation.isPending || applyUpdateMutation.isPending}
+                className="w-full flex items-center justify-center gap-2 rounded-lg border border-border py-2.5 text-sm font-medium text-foreground hover:bg-muted transition-colors touch-target disabled:opacity-50"
+              >
+                <RefreshCw className={`h-4 w-4 ${checkUpdatesMutation.isPending ? "animate-spin" : ""}`} />
+                {checkUpdatesMutation.isPending ? "Проверавам..." : "Провери ажурирања"}
+              </button>
+              {updateStatus?.update_available && (
+                <button
+                  onClick={() => applyUpdateMutation.mutate()}
+                  disabled={applyUpdateMutation.isPending}
+                  className="mt-3 w-full flex items-center justify-center gap-2 rounded-lg gradient-primary py-3 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all disabled:opacity-50 glow-primary touch-target"
+                >
+                  <Download className="h-4 w-4" />
+                  {applyUpdateMutation.isPending ? "Покрећем ажурирање..." : `Ажурирај на ${updateStatus.latest_version}`}
+                </button>
+              )}
+              {applyUpdateMutation.data?.started && (
+                <p className="text-xs text-muted-foreground/70 mt-2">
+                  Апликација се поново покреће - сачекајте неколико секунди и освежите страницу.
+                </p>
+              )}
             </motion.div>
           )}
 
