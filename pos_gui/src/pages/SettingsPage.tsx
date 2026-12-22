@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { motion } from "framer-motion";
-import { Save, Store, Receipt, ShieldCheck, KeyRound, RefreshCw, Cpu, Printer, Smartphone, Tags, Keyboard, PackageX, Download } from "lucide-react";
+import { Save, Store, Receipt, ShieldCheck, KeyRound, RefreshCw, Cpu, Printer, Smartphone, Tags, Keyboard, PackageX, Download, LogOut } from "lucide-react";
 import { settingsApi, PosPreferences, DEFAULT_POS_PREFERENCES, PrinterMode, ShortcutBindings, DEFAULT_SHORTCUTS, OnScreenKeyboardMode, PrinterConnection } from "@/api/settings";
 import { authApi } from "@/api/auth";
 import { licenseApi } from "@/api/license";
@@ -210,6 +210,7 @@ const SettingsPage = () => {
   });
   const [topSellersLimit, setTopSellersLimit] = useState<string>(String(DEFAULT_POS_PREFERENCES.top_sellers_limit));
   const [quickAmounts, setQuickAmounts] = useState<number[]>(DEFAULT_POS_PREFERENCES.quick_amounts);
+  const [onScreenKeyboard, setOnScreenKeyboard] = useState<OnScreenKeyboardMode>(DEFAULT_POS_PREFERENCES.on_screen_keyboard);
   const [receiptCloseMs, setReceiptCloseMsState] = useState<number>(DEFAULT_POS_PREFERENCES.receipt_close_ms);
 
   const { data: serverSettings, isLoading } = useQuery({
@@ -228,6 +229,7 @@ const SettingsPage = () => {
       setReceiptCloseMsState(posPrefs.receipt_close_ms);
       setTopSellersLimit(String(posPrefs.top_sellers_limit));
       setQuickAmounts(posPrefs.quick_amounts);
+      setOnScreenKeyboard(posPrefs.on_screen_keyboard);
     }
   }, [posPrefs]);
 
@@ -242,6 +244,7 @@ const SettingsPage = () => {
       receipt_close_ms: receiptCloseMs,
       top_sellers_limit: parseInt(topSellersLimit, 10) || DEFAULT_POS_PREFERENCES.top_sellers_limit,
       quick_amounts: quickAmounts,
+      on_screen_keyboard: onScreenKeyboard,
       ...next,
     });
   }
@@ -384,14 +387,30 @@ const SettingsPage = () => {
     onError: () => toast({ variant: "destructive", description: "Грешка при чувању" }),
   });
 
-  const onScreenKeyboardMutation = useMutation({
-    mutationFn: (value: OnScreenKeyboardMode) => settingsApi.update({ on_screen_keyboard: value }),
+  const [autoLogoutSeconds, setAutoLogoutSeconds] = useState("");
+  const savedAutoLogoutSeconds = serverSettings?.auto_logout_seconds;
+  useEffect(() => {
+    if (savedAutoLogoutSeconds !== undefined) setAutoLogoutSeconds(String(savedAutoLogoutSeconds));
+  }, [savedAutoLogoutSeconds]);
+  const autoLogoutMutation = useMutation({
+    mutationFn: (value: number) => settingsApi.update({ auto_logout_seconds: value }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["settings"] });
       toast({ description: "Подешавање сачувано" });
     },
     onError: () => toast({ variant: "destructive", description: "Грешка при чувању" }),
   });
+  // Saved on blur/Enter, not per keystroke - typing "120" must not pass
+  // through a live 1-second logout on the way.
+  function saveAutoLogoutSeconds() {
+    const n = Number(autoLogoutSeconds);
+    if (!/^\d+$/.test(autoLogoutSeconds) || n > 86400) {
+      setAutoLogoutSeconds(String(savedAutoLogoutSeconds ?? ""));
+      toast({ variant: "destructive", description: "Унесите цео број секунди од 0 до 86400" });
+      return;
+    }
+    if (n !== savedAutoLogoutSeconds) autoLogoutMutation.mutate(n);
+  }
 
   // Per-cashier, not admin-gated - each logged-in user picks their own
   // bindings, same as quick-amounts/receipt-timeout above.
@@ -462,6 +481,21 @@ const SettingsPage = () => {
     onError: () => toast({ variant: "destructive", description: "Грешка при чувању" }),
   });
 
+  const { data: systemPrinters } = useQuery({
+    queryKey: ["system-printers"],
+    queryFn: () => settingsApi.getSystemPrinters(),
+    enabled: isAdmin,
+  });
+
+  const testPrinterMutation = useMutation({
+    mutationFn: (data: { connection: PrinterConnection; ip: string; usb_path: string }) => settingsApi.testPrinter(data),
+    onSuccess: (result) =>
+      toast(result.success
+        ? { description: "Тест је послат на штампач" }
+        : { variant: "destructive", description: result.message }),
+    onError: (e: any) => toast({ variant: "destructive", description: e?.response?.data?.detail || "Грешка при тесту штампача" }),
+  });
+
   const testConnectionMutation = useMutation({
     mutationFn: () => settingsApi.testFiscalDeviceConnection({ ip: form.fiscal_device_ip, pin: form.pin || undefined }),
     onSuccess: (result) => {
@@ -488,6 +522,8 @@ const SettingsPage = () => {
     const ipField = channel === "kitchen" ? "printer_kitchen_ip" : "printer_bar_ip";
     const usbPathField = channel === "kitchen" ? "printer_kitchen_usb_path" : "printer_bar_usb_path";
     const connection = form[connectionField];
+    const usbPath = form[usbPathField];
+    const windowsPrinters = systemPrinters?.windows ? systemPrinters.printers : null;
     return (
       <div className="space-y-2">
         <div className="grid grid-cols-2 gap-2">
@@ -508,7 +544,21 @@ const SettingsPage = () => {
             </button>
           ))}
         </div>
-        {connection === "usb" ? (
+        {connection === "usb" && windowsPrinters ? (
+          <select
+            value={usbPath}
+            onChange={(e) => set(usbPathField, e.target.value)}
+            className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground font-mono focus:outline-none focus:border-primary transition-colors touch-target"
+          >
+            <option value="">Изаберите штампач...</option>
+            {usbPath && !windowsPrinters.includes(usbPath) && (
+              <option value={usbPath}>{usbPath} (није пронађен)</option>
+            )}
+            {windowsPrinters.map((name) => (
+              <option key={name} value={name}>{name}</option>
+            ))}
+          </select>
+        ) : connection === "usb" ? (
           <input
             value={form[usbPathField]}
             onChange={(e) => set(usbPathField, e.target.value)}
@@ -523,6 +573,14 @@ const SettingsPage = () => {
             className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground font-mono focus:outline-none focus:border-primary transition-colors touch-target"
           />
         )}
+        <button
+          onClick={() => testPrinterMutation.mutate({ connection, ip: form[ipField], usb_path: usbPath })}
+          disabled={testPrinterMutation.isPending || !(connection === "usb" ? usbPath : form[ipField])}
+          className="w-full flex items-center justify-center gap-2 rounded-lg border border-border py-2.5 text-sm font-medium text-foreground hover:bg-muted transition-colors touch-target disabled:opacity-50"
+        >
+          <Printer className="h-4 w-4" />
+          {testPrinterMutation.isPending ? "Штампам..." : "Пробна штампа"}
+        </button>
       </div>
     );
   }
@@ -530,6 +588,11 @@ const SettingsPage = () => {
   function handleReceiptCloseChange(ms: number) {
     setReceiptCloseMsState(ms);
     savePosPrefs({ receipt_close_ms: ms });
+  }
+
+  function handleKeyboardChange(mode: OnScreenKeyboardMode) {
+    setOnScreenKeyboard(mode);
+    savePosPrefs({ on_screen_keyboard: mode });
   }
 
   function handleToggleBill(bill: number) {
@@ -984,6 +1047,35 @@ const SettingsPage = () => {
                 </div>
               </div>
 
+              <div>
+                <label className="text-xs text-muted-foreground mb-2 flex items-center gap-1.5">
+                  <Keyboard className="h-3.5 w-3.5" /> Екранска тастатура при претрази артикала
+                </label>
+                <div className="grid grid-cols-1 gap-2">
+                  {([
+                    { value: "under_search" as OnScreenKeyboardMode, label: "Укључено (испод претраге)" },
+                    { value: "bottom" as OnScreenKeyboardMode, label: "Укључено (доњи део екрана)" },
+                    { value: "off" as OnScreenKeyboardMode, label: "Искључено (користи се физичка тастатура)" },
+                  ]).map(({ value, label }) => (
+                    <button
+                      key={value}
+                      onClick={() => handleKeyboardChange(value)}
+                      disabled={posPrefsMutation.isPending}
+                      className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target disabled:opacity-50 ${
+                        onScreenKeyboard === value
+                          ? "border-primary bg-primary/10 text-primary"
+                          : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
+                      }`}
+                    >
+                      {label}
+                      {onScreenKeyboard === value && (
+                        <span className="ml-auto text-xs text-primary font-normal">Активно</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {isAdmin && serverSettings && (
                 <>
                   <div className="pt-1 border-t border-border">
@@ -1013,6 +1105,28 @@ const SettingsPage = () => {
                       ))}
                     </div>
                   </div>
+
+                  {serverSettings.store_type === "restaurant" && features.multi_cashier && features.tables && (
+                  <div>
+                    <label htmlFor="auto-logout-seconds" className="text-xs text-muted-foreground mb-2 flex items-center gap-1.5">
+                      <LogOut className="h-3.5 w-3.5" /> Аутоматска одјава касира (секунде)
+                    </label>
+                    <input
+                      id="auto-logout-seconds"
+                      type="number"
+                      min={0}
+                      max={86400}
+                      value={autoLogoutSeconds}
+                      onChange={(e) => setAutoLogoutSeconds(e.target.value)}
+                      onBlur={saveAutoLogoutSeconds}
+                      onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+                      className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors touch-target"
+                    />
+                    <p className="text-xs text-muted-foreground mt-1.5">
+                      Касир се одјављује после оволико секунди без додира на екрану са столовима. 0 = никад. Администратор се не одјављује.
+                    </p>
+                  </div>
+                  )}
 
                   <div>
                     <label className="text-xs text-muted-foreground mb-2 flex items-center gap-1.5">
@@ -1063,35 +1177,6 @@ const SettingsPage = () => {
                         >
                           {label}
                           {serverSettings.use_categories === value && (
-                            <span className="ml-auto text-xs text-primary font-normal">Активно</span>
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="text-xs text-muted-foreground mb-2 flex items-center gap-1.5">
-                      <Keyboard className="h-3.5 w-3.5" /> Екранска тастатура
-                    </label>
-                    <div className="grid grid-cols-1 gap-2">
-                      {([
-                        { value: "under_search" as OnScreenKeyboardMode, label: "Укључено (испод претраге)" },
-                        { value: "bottom" as OnScreenKeyboardMode, label: "Укључено (доњи део екрана)" },
-                        { value: "off" as OnScreenKeyboardMode, label: "Искључено (користи се физичка тастатура)" },
-                      ]).map(({ value, label }) => (
-                        <button
-                          key={value}
-                          onClick={() => onScreenKeyboardMutation.mutate(value)}
-                          disabled={onScreenKeyboardMutation.isPending}
-                          className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target disabled:opacity-50 ${
-                            serverSettings.on_screen_keyboard === value
-                              ? "border-primary bg-primary/10 text-primary"
-                              : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
-                          }`}
-                        >
-                          {label}
-                          {serverSettings.on_screen_keyboard === value && (
                             <span className="ml-auto text-xs text-primary font-normal">Активно</span>
                           )}
                         </button>

@@ -886,6 +886,26 @@ class Database:
                 )
             """)
 
+            # ============================================================
+            # Kitchen log (everything sent to, or voided in, the kitchen -
+            # see TablePrintService). Item/table are snapshots: table_orders
+            # rows are deleted when a line is removed.
+            # ============================================================
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS kitchen_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    kind TEXT NOT NULL,
+                    table_name TEXT NOT NULL,
+                    item TEXT NOT NULL,
+                    quantity REAL NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    printed INTEGER NOT NULL,
+                    user_id INTEGER,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (user_id) REFERENCES users(id)
+                )
+            """)
+
     def _ensure_store_categories(self, cursor: sqlite3.Cursor) -> None:
         """Deterministic, idempotent category seeding driven by
         STORE_CONFIG['store_type']. Never deletes or renames a user's own
@@ -1092,6 +1112,41 @@ class OrderAdjustmentRepository:
                    LEFT JOIN users u ON oa.changed_by = u.id
                    WHERE DATE(oa.created_at, '-5 hours') BETWEEN ? AND ?
                    ORDER BY oa.created_at DESC""",
+                (start_date, end_date)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+
+class KitchenLogRepository:
+    """History of kitchen orders ('order') and voids ('storno'), one row per
+    item. Written only by TablePrintService."""
+
+    def __init__(self, db: Database):
+        self.db = db
+
+    def add(self, kind: str, table_name: str, items: List[Dict[str, Any]], printed: bool,
+            user_id: Optional[int] = None, reason: str = "") -> None:
+        # Local time, like sales - so both the 05:00 business-day boundary
+        # and the displayed time are right.
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self.db.get_connection() as conn:
+            conn.cursor().executemany(
+                """INSERT INTO kitchen_log
+                   (kind, table_name, item, quantity, reason, printed, user_id, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                [(kind, table_name, i['item_name'], i['quantity'], reason, int(printed), user_id, now)
+                 for i in items]
+            )
+
+    def get_between(self, start_date: str, end_date: str) -> List[Dict[str, Any]]:
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT k.*, u.full_name as user_name
+                   FROM kitchen_log k
+                   LEFT JOIN users u ON k.user_id = u.id
+                   WHERE DATE(k.created_at, '-5 hours') BETWEEN ? AND ?
+                   ORDER BY k.created_at DESC, k.id DESC""",
                 (start_date, end_date)
             )
             return [dict(row) for row in cursor.fetchall()]
@@ -1875,6 +1930,7 @@ class UnifiedSalesRepository:
                 """SELECT refund_method, SUM(refund_amount) as refund_total
                    FROM refunds
                    WHERE DATE(created_at, '-5 hours') = ? AND restock = 1
+                     AND original_sale_id IN (SELECT id FROM sales WHERE sale_type = 'fiscal')
                    GROUP BY refund_method""",
                 (date,)
             )
@@ -1975,6 +2031,7 @@ class UnifiedSalesRepository:
                 """SELECT refund_method, SUM(refund_amount) as refund_total
                    FROM refunds
                    WHERE DATE(created_at, '-5 hours') BETWEEN ? AND ? AND restock = 1
+                     AND original_sale_id IN (SELECT id FROM sales WHERE sale_type = 'fiscal')
                    GROUP BY refund_method""",
                 (start_date, end_date)
             )
@@ -2129,6 +2186,60 @@ class UnifiedSalesRepository:
                    WHERE s.sale_type IN ('fiscal', 'non_fiscal') AND DATE(s.created_at, '-5 hours') BETWEEN ? AND ?
                    GROUP BY s.cashier_id
                    ORDER BY total_revenue DESC""",
+                (start_date, end_date)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_fiscal_turnover_by_cashier(self, start_date: str, end_date: str) -> List[Dict[str, Any]]:
+        """Fiscal sales per cashier, split by payment method (before refunds)."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT s.cashier_id,
+                          COALESCE(u.full_name, 'Nepoznato') as name,
+                          COALESCE(SUM(s.cash_amount), 0) as cash,
+                          COALESCE(SUM(s.card_amount), 0) as card,
+                          COALESCE(SUM(CASE WHEN s.payment_type = 'wire_transfer' THEN s.total_amount ELSE 0 END), 0) as other,
+                          COALESCE(SUM(s.total_amount), 0) as total
+                   FROM sales s
+                   LEFT JOIN users u ON s.cashier_id = u.id
+                   WHERE s.sale_type = 'fiscal' AND DATE(s.created_at, '-5 hours') BETWEEN ? AND ?
+                   GROUP BY s.cashier_id""",
+                (start_date, end_date)
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def get_fiscal_vat_totals(self, start_date: str, end_date: str) -> Dict[float, float]:
+        """Gross fiscal sales per VAT rate (before refunds)."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT COALESCE(si.vat_rate, 0.20) as vat_rate, SUM(si.total) as total
+                   FROM sold_items si
+                   JOIN sales s ON si.sale_id = s.id
+                   WHERE s.sale_type = 'fiscal' AND DATE(s.created_at, '-5 hours') BETWEEN ? AND ?
+                   GROUP BY COALESCE(si.vat_rate, 0.20)""",
+                (start_date, end_date)
+            )
+            return {row['vat_rate']: row['total'] or 0.0 for row in cursor.fetchall()}
+
+    def get_fiscal_refunds_between(self, start_date: str, end_date: str) -> List[Dict[str, Any]]:
+        """Refunds of fiscal sales, each with the VAT rate its item was sold
+        at. Loyalty-sale returns share the refunds table but never brought
+        in any money, so they're left out."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """SELECT r.*,
+                          COALESCE(u.full_name, 'Nepoznato') as name,
+                          COALESCE((SELECT si.vat_rate FROM sold_items si
+                                    WHERE si.sale_id = r.original_sale_id AND si.item = r.item
+                                    LIMIT 1), 0.20) as vat_rate
+                   FROM refunds r
+                   JOIN sales s ON r.original_sale_id = s.id
+                   LEFT JOIN users u ON r.processed_by = u.id
+                   WHERE s.sale_type = 'fiscal' AND DATE(r.created_at, '-5 hours') BETWEEN ? AND ?
+                   ORDER BY r.created_at DESC""",
                 (start_date, end_date)
             )
             return [dict(row) for row in cursor.fetchall()]
@@ -3716,6 +3827,19 @@ class TableOrderRepository:
                 f"UPDATE table_orders SET sent_quantity = quantity WHERE id IN ({placeholders})",
                 order_ids
             )
+
+    def lower_sent(self, order_id: int, quantity: float) -> bool:
+        """After a line was reduced below what the kitchen has: the kitchen
+        is now making exactly `quantity`, so nothing is left to send. Returns
+        False if that was already recorded, so two simultaneous requests
+        can't print the same void twice."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE table_orders SET sent_quantity = ?, status = 'preparing' WHERE id = ? AND sent_quantity > ?",
+                (quantity, order_id, quantity)
+            )
+            return cursor.rowcount > 0
 
     def get_pending_orders(self) -> List[Dict[str, Any]]:
         """Get all pending orders across all open sessions (for kitchen display)"""

@@ -832,16 +832,28 @@ class DailyReportService:
         else:
             return self._generate_report_legacy(date)
 
+    @staticmethod
+    def _vat_breakdown(sales_data: List[dict], refunds: List[dict]) -> Dict[float, Dict[str, float]]:
+        """Base/VAT/total per VAT rate, net of refunds."""
+        lines = [(item.get('vat_rate', 0.20), item['total']) for s in sales_data for item in s['items']]
+        lines += [(refund['vat_rate'], -refund['refund_amount']) for refund in refunds]
+        breakdown: Dict[float, Dict[str, float]] = {}
+        for rate, total in lines:
+            entry = breakdown.setdefault(rate, {'base': 0, 'vat': 0, 'total': 0})
+            base = total / (1 + rate)
+            entry['base'] += base
+            entry['vat'] += total - base
+            entry['total'] += total
+        return breakdown
+
     def _generate_report_unified(self, date: str) -> dict:
         """Generate report using new unified sales table"""
-        from pos_db_layer import RefundRepository
-
         sales_data = self.unified_sales.get_sales_with_items_by_date(date)
         payment_summary = self.unified_sales.get_payment_summary_by_date(date)
         # "Budzetski korisnik" refunds (restock=0) are a paper-only fiscal
         # formality for a cashless sale - no money actually left the
         # business, so they must not show up in financial reports at all.
-        refunds = [r for r in RefundRepository(self.unified_sales.db).get_refunds_by_date(date) if r.get('restock', 1)]
+        refunds = [r for r in self.unified_sales.get_fiscal_refunds_between(date, date) if r['restock']]
 
         if not sales_data and not refunds:
             return {
@@ -859,22 +871,7 @@ class DailyReportService:
             for s in sales_data
         )
 
-        # Calculate VAT breakdown from sales table
-        vat_summary = {}
-        for sale_data in sales_data:
-            sale = sale_data['sale']
-            for item in sale_data['items']:
-                vat_rate = item.get('vat_rate', 0.20)
-                if vat_rate not in vat_summary:
-                    vat_summary[vat_rate] = {'base': 0, 'vat': 0, 'total': 0}
-
-                item_total = item['total']
-                base = item_total / (1 + vat_rate)
-                vat = item_total - base
-
-                vat_summary[vat_rate]['base'] += base
-                vat_summary[vat_rate]['vat'] += vat
-                vat_summary[vat_rate]['total'] += item_total
+        vat_summary = self._vat_breakdown(sales_data, refunds)
 
         # Top selling items
         item_sales = {}
@@ -1145,6 +1142,53 @@ class DailyReportService:
             return []
         return self.unified_sales.get_cashier_summary_between(start_date, end_date)
 
+    def generate_a4_report(self, start_date: str, end_date: str) -> dict:
+        """Accounting overview for the A4 printout: fiscal turnover per
+        cashier, VAT, and refunds split into "GS" (real returns, subtracted
+        from turnover) and "BK" (Budzetski korisnik - paper-only, so shown
+        but not subtracted, as in every other report)."""
+        columns = ('cash', 'card', 'other', 'total')
+        cashiers = {row['cashier_id']: row for row in
+                    self.unified_sales.get_fiscal_turnover_by_cashier(start_date, end_date)}
+        vat_totals = self.unified_sales.get_fiscal_vat_totals(start_date, end_date)
+        refund_vat: Dict[str, Dict[float, float]] = {'bk': {}, 'gs': {}}
+
+        for refund in self.unified_sales.get_fiscal_refunds_between(start_date, end_date):
+            amount, rate = refund['refund_amount'], refund['vat_rate']
+            if not refund['restock']:
+                refund_vat['bk'][rate] = refund_vat['bk'].get(rate, 0.0) + amount
+                continue
+            refund_vat['gs'][rate] = refund_vat['gs'].get(rate, 0.0) - amount
+            vat_totals[rate] = vat_totals.get(rate, 0.0) - amount
+            row = cashiers.setdefault(
+                refund['processed_by'], {'name': refund['name'], **{c: 0.0 for c in columns}}
+            )
+            column = refund['refund_method'] if refund['refund_method'] in ('cash', 'card') else 'other'
+            row[column] -= amount
+            row['total'] -= amount
+
+        # The two standard rates always get a line, even at zero.
+        rates = sorted({0.20, 0.10, *vat_totals, *refund_vat['bk'], *refund_vat['gs']}, reverse=True)
+
+        def vat_rows(totals: Dict[float, float]) -> List[dict]:
+            rows = []
+            for rate in rates:
+                total = round(totals.get(rate, 0.0), 2)
+                vat = round(total * rate / (1 + rate), 2)
+                rows.append({'rate': rate, 'base': round(total - vat, 2), 'vat': vat, 'total': total})
+            return rows
+
+        rows = sorted(cashiers.values(), key=lambda r: r['total'], reverse=True)
+        return {
+            'start_date': start_date,
+            'end_date': end_date,
+            'cashiers': [{'name': r['name'], **{c: round(r[c], 2) for c in columns}} for r in rows],
+            'totals': {c: round(sum(r[c] for r in rows), 2) for c in columns},
+            'vat': vat_rows(vat_totals),
+            'refunds_bk': vat_rows(refund_vat['bk']),
+            'refunds_gs': vat_rows(refund_vat['gs']),
+        }
+
     def generate_internal_report(self, start_date: str, end_date: str) -> dict:
         """Admin-only: non-fiscal table settlements + per-sponsor consumption
         for the period. Deliberately separate from the fiscal report methods
@@ -1181,31 +1225,14 @@ class DailyReportService:
                 'message': 'Nedeljni/mesečni izveštaji zahtevaju novu strukturu baze'
             }
 
-        from pos_db_layer import RefundRepository
-
         sales_data = self.unified_sales.get_sales_with_items_between_dates(start_date, end_date)
         payment_summary = self.unified_sales.get_payment_summary_between_dates(start_date, end_date)
         daily_totals = self.unified_sales.get_daily_totals_between_dates(start_date, end_date)
 
-        # Get refunds for the period
-        refunds = []
-        try:
-            refund_repo = RefundRepository(self.unified_sales.db)
-            # We need to get refunds for each day in the range
-            from datetime import datetime, timedelta
-            current = datetime.strptime(start_date, "%Y-%m-%d")
-            end = datetime.strptime(end_date, "%Y-%m-%d")
-            while current <= end:
-                day_refunds = refund_repo.get_refunds_by_date(current.strftime("%Y-%m-%d"))
-                refunds.extend(day_refunds)
-                current += timedelta(days=1)
-        except Exception:
-            pass
-
         # "Budzetski korisnik" refunds (restock=0) are a paper-only fiscal
         # formality for a cashless sale - no money actually left the
         # business, so they must not show up in financial reports at all.
-        refunds = [r for r in refunds if r.get('restock', 1)]
+        refunds = [r for r in self.unified_sales.get_fiscal_refunds_between(start_date, end_date) if r['restock']]
 
         if not sales_data and not refunds:
             return {
@@ -1225,21 +1252,7 @@ class DailyReportService:
             for s in sales_data
         )
 
-        # Calculate VAT breakdown
-        vat_summary = {}
-        for sale_data in sales_data:
-            for item in sale_data['items']:
-                vat_rate = item.get('vat_rate', 0.20)
-                if vat_rate not in vat_summary:
-                    vat_summary[vat_rate] = {'base': 0, 'vat': 0, 'total': 0}
-
-                item_total = item['total']
-                base = item_total / (1 + vat_rate)
-                vat = item_total - base
-
-                vat_summary[vat_rate]['base'] += base
-                vat_summary[vat_rate]['vat'] += vat
-                vat_summary[vat_rate]['total'] += item_total
+        vat_summary = self._vat_breakdown(sales_data, refunds)
 
         # Top selling items
         item_sales = {}
@@ -2400,7 +2413,7 @@ class TablePrintService:
     def __init__(self, table_repo, session_repo, order_repo,
                  table_service: 'TableService', printer, pos_service=None,
                  settings_repo=None, fiscal_device=None, license_service=None,
-                 order_adjustment_repo=None):
+                 order_adjustment_repo=None, kitchen_log_repo=None):
         self.tables = table_repo
         self.sessions = session_repo
         self.orders = order_repo
@@ -2410,6 +2423,7 @@ class TablePrintService:
         self.settings = settings_repo
         self.fiscal_device = fiscal_device
         self.order_adjustments = order_adjustment_repo
+        self.kitchen_log = kitchen_log_repo
         self._print_router = TicketPrintRouter(printer, settings_repo, fiscal_device, printer_type='kitchen',
                                                 license_service=license_service)
 
@@ -2438,49 +2452,62 @@ class TablePrintService:
             return 'forbidden'
         return self.settings.get('restaurant_order_edit_permission', 'forbidden')
 
-    def _reprint_reduction(self, order: dict, new_quantity: float, reason: str,
-                            changed_by: Optional[int]) -> None:
-        """Writes the audit row for a reduction below what's already been
-        sent to the kitchen, and - for a food item - voids the old sent
-        amount with a STORNO ticket, then (if anything's still wanted)
-        reprints a normal ticket for the corrected amount. Printing is
-        best-effort - a disconnected kitchen printer must never undo an
-        already-confirmed quantity correction."""
-        if self.order_adjustments:
-            session = self.sessions.get_by_id(order['session_id'])
-            table_id = session['table_id'] if session else None
-            self.order_adjustments.create(
-                order_id=order['id'], table_id=table_id, item=order['item_name'],
-                old_quantity=order['quantity'], new_quantity=new_quantity,
-                reason=reason, changed_by=changed_by,
-            )
-
-        sent_quantity = order.get('sent_quantity') or 0
-        if sent_quantity <= 0 or not self._print_destination_configured():
-            return
-        # item_type on the raw row is just a snapshot ('other' for any
-        # GUI-added item) - resolve it from the item's category instead,
-        # same as the normal kitchen-print path.
+    def _is_food(self, order: dict) -> bool:
+        """item_type on the raw row is just a snapshot ('other' for any
+        GUI-added item) - resolve it from the item's category instead, same
+        as the normal kitchen-print path. Only works while the row exists."""
         resolved = self.table_service.get_orders_for_print(order['session_id'])
-        resolved_order = next((o for o in resolved if o['id'] == order['id']), order)
-        if resolved_order.get('item_type') != 'food':
+        return next((o for o in resolved if o['id'] == order['id']), order).get('item_type') == 'food'
+
+    def _log_adjustment(self, order: dict, new_quantity: float, reason: str, changed_by: Optional[int]) -> None:
+        """Audit row for a regulated reduction that came with a typed reason."""
+        if not self.order_adjustments:
             return
+        session = self.sessions.get_by_id(order['session_id'])
+        self.order_adjustments.create(
+            order_id=order['id'], table_id=session['table_id'] if session else None, item=order['item_name'],
+            old_quantity=order['quantity'], new_quantity=new_quantity,
+            reason=reason, changed_by=changed_by,
+        )
+
+    def _storno_reduction(self, order: dict, new_quantity: float, reason: str,
+                          changed_by: Optional[int], waiter_name: Optional[str]) -> Optional[Dict[str, Any]]:
+        """Tells the kitchen that a food line it already has was reduced:
+        voids the old sent amount with a STORNO ticket, then (if anything's
+        still wanted) prints a normal ticket for the corrected amount. A
+        failed print never undoes the already-confirmed correction - the
+        result is returned so the cashier can be told. None = the kitchen
+        isn't affected."""
+        sent_quantity = order.get('sent_quantity') or 0
+        if new_quantity >= sent_quantity:
+            return None
+        if new_quantity > 0 and not self.orders.lower_sent(order['id'], new_quantity):
+            return None
 
         _, table_name = self._table_context_for_session(order['session_id'])
         ticket_printer = OrderTicketPrinter(width=self._ticket_width())
-        storno_text = ticket_printer.generate_kitchen_ticket(
-            table_name, [{**resolved_order, 'quantity': sent_quantity}], title_prefix="STORNO"
-        )
-        if storno_text:
-            self._dispatch_ticket(storno_text)
-
+        line = {**order, 'item_type': 'food'}
+        tickets = [ticket_printer.generate_kitchen_ticket(
+            table_name, [{**line, 'quantity': sent_quantity}], waiter_name, title_prefix="STORNO"
+        )]
         if new_quantity > 0:
-            corrected_text = ticket_printer.generate_kitchen_ticket(
-                table_name, [{**resolved_order, 'quantity': new_quantity}]
+            tickets.append(ticket_printer.generate_kitchen_ticket(
+                table_name, [{**line, 'quantity': new_quantity}], waiter_name
+            ))
+
+        printed, message = False, "Štampač nije podešen"
+        if self._print_destination_configured():
+            for ticket in tickets:
+                printed, message = self._dispatch_ticket(ticket)
+                if not printed:
+                    break
+
+        if self.kitchen_log:
+            self.kitchen_log.add(
+                'storno', table_name, [{**order, 'quantity': sent_quantity - new_quantity}],
+                printed, changed_by, reason,
             )
-            if corrected_text:
-                self._dispatch_ticket(corrected_text)
-                self.orders.mark_sent([order['id']])
+        return {"printed": printed, "message": message, "ticket_text": "\n\n".join(tickets)}
 
     def _table_context_for_session(self, session_id: int) -> Tuple[Optional[dict], str]:
         session = self.sessions.get_by_id(session_id)
@@ -2490,17 +2517,19 @@ class TablePrintService:
         return session, table_name
 
     def update_order_quantity(self, order_id: int, new_quantity: float, is_admin: bool = False,
-                               reason: str = "", changed_by: Optional[int] = None) -> Tuple[bool, str]:
+                               reason: str = "", changed_by: Optional[int] = None,
+                               waiter_name: Optional[str] = None) -> Tuple[bool, str, Optional[dict]]:
         """Wraps TableService.update_order_quantity with the extra
         permission/reason/audit/Storno-reprint handling that applies to
         EITHER way a line can be locked - dropping below what's already
         been sent to the kitchen, or below the previous-visit floor (see
         TableService._is_order_locked) - both read the same single
         restaurant_order_edit_permission setting (forbidden/allowed/
-        allowed_with_reason). TableService itself stays printer-agnostic."""
+        allowed_with_reason). TableService itself stays printer-agnostic.
+        The third return value is the kitchen storno, see _storno_reduction."""
         order = self.orders.get_by_id(order_id)
         if not order:
-            return False, "Porudžbina nije pronađena"
+            return False, "Porudžbina nije pronađena", None
 
         locked_by_previous_visit = self.table_service._is_order_locked(order, new_quantity)
         locked_by_sent = new_quantity < (order.get('sent_quantity') or 0)
@@ -2509,23 +2538,28 @@ class TablePrintService:
             permission = self._order_edit_permission()
             if not is_admin and permission == 'forbidden':
                 if locked_by_previous_visit:
-                    return False, "Stavka je naručena u prethodnoj poseti stolu - samo administrator to može dozvoliti"
-                return False, "Smanjenje već poslate porudžbine - samo administrator to može dozvoliti"
+                    return False, "Stavka je naručena u prethodnoj poseti stolu - samo administrator to može dozvoliti", None
+                return False, "Smanjenje već poslate porudžbine - samo administrator to može dozvoliti", None
             if permission == 'allowed_with_reason' and not reason.strip():
-                return False, "Potreban je razlog za ovu izmenu porudžbine"
+                return False, "Potreban je razlog za ovu izmenu porudžbine", None
 
+        is_food = locked_by_sent and self._is_food(order)
         success, message = self.table_service.update_order_quantity(order_id, new_quantity, is_admin=is_admin)
-        if success and being_regulated and reason.strip():
-            self._reprint_reduction(order, max(new_quantity, 0), reason.strip(), changed_by)
-        return success, message
+        if not success:
+            return False, message, None
+        if being_regulated and reason.strip():
+            self._log_adjustment(order, max(new_quantity, 0), reason.strip(), changed_by)
+        storno = self._storno_reduction(order, max(new_quantity, 0), reason.strip(), changed_by, waiter_name) if is_food else None
+        return True, message, storno
 
     def remove_order(self, order_id: int, is_admin: bool = False, reason: str = "",
-                      changed_by: Optional[int] = None) -> Tuple[bool, str]:
+                      changed_by: Optional[int] = None,
+                      waiter_name: Optional[str] = None) -> Tuple[bool, str, Optional[dict]]:
         """Wraps TableService.remove_order with the same extra handling as
         update_order_quantity above, for removing the line entirely."""
         order = self.orders.get_by_id(order_id)
         if not order:
-            return False, "Porudžbina nije pronađena"
+            return False, "Porudžbina nije pronađena", None
 
         locked_by_previous_visit = self.table_service._is_order_locked(order, 0)
         locked_by_sent = (order.get('sent_quantity') or 0) > 0
@@ -2534,17 +2568,22 @@ class TablePrintService:
             permission = self._order_edit_permission()
             if not is_admin and permission == 'forbidden':
                 if locked_by_previous_visit:
-                    return False, "Stavka je naručena u prethodnoj poseti stolu - samo administrator to može dozvoliti"
-                return False, "Uklanjanje već poslate porudžbine - samo administrator to može dozvoliti"
+                    return False, "Stavka je naručena u prethodnoj poseti stolu - samo administrator to može dozvoliti", None
+                return False, "Uklanjanje već poslate porudžbine - samo administrator to može dozvoliti", None
             if permission == 'allowed_with_reason' and not reason.strip():
-                return False, "Potreban je razlog za uklanjanje ove porudžbine"
+                return False, "Potreban je razlog za uklanjanje ove porudžbine", None
 
+        is_food = locked_by_sent and self._is_food(order)
         success, message = self.table_service.remove_order(order_id, is_admin=is_admin)
-        if success and being_regulated and reason.strip():
-            self._reprint_reduction(order, 0, reason.strip(), changed_by)
-        return success, message
+        if not success:
+            return False, message, None
+        if being_regulated and reason.strip():
+            self._log_adjustment(order, 0, reason.strip(), changed_by)
+        storno = self._storno_reduction(order, 0, reason.strip(), changed_by, waiter_name) if is_food else None
+        return True, message, storno
 
-    def print_kitchen_incremental(self, table_id: int, waiter_name: Optional[str] = None) -> Dict[str, Any]:
+    def print_kitchen_incremental(self, table_id: int, waiter_name: Optional[str] = None,
+                                  user_id: Optional[int] = None) -> Dict[str, Any]:
         """Send only not-yet-printed food items to the kitchen printer."""
         session, table_name = self._table_context(table_id)
         if not session:
@@ -2571,6 +2610,8 @@ class TablePrintService:
             # print - only an actual send failure below rolls the claim back.
             self.orders.mark_sent(claimed_ids)
             self.table_service.save_last_ticket(session_id, ticket_text)
+            if self.kitchen_log:
+                self.kitchen_log.add('order', table_name, claimed, False, user_id)
             return {"printed": False, "count": len(claimed), "message": "Štampač nije podešen (prikaz)", "ticket_text": ticket_text}
 
         success, msg = self._dispatch_ticket(ticket_text)
@@ -2580,6 +2621,8 @@ class TablePrintService:
 
         self.orders.mark_sent(claimed_ids)
         self.table_service.save_last_ticket(session_id, ticket_text)
+        if self.kitchen_log:
+            self.kitchen_log.add('order', table_name, claimed, True, user_id)
         return {"printed": True, "count": len(claimed), "message": f"Poslato u kuhinju: {len(claimed)} stavki", "ticket_text": ticket_text}
 
     def build_bill_text(self, session_id: int, table_name: str, waiter_name: Optional[str] = None) -> str:

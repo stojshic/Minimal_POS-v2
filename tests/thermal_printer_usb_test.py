@@ -35,3 +35,30 @@ def test_test_connection_usb_checks_device_exists(tmp_path):
     missing_printer = ThermalPrinter(ip="", connection="usb", usb_path=str(tmp_path / "missing"))
     ok, _ = missing_printer.test_connection()
     assert not ok
+
+
+def test_usb_on_windows_goes_through_spooler_not_a_file(tmp_path, monkeypatch):
+    jobs = []
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("thermal_printer.sys.platform", "win32")
+    monkeypatch.setattr("thermal_printer.windows_printer.print_raw", lambda name, data: jobs.append((name, data)))
+
+    success, message = ThermalPrinter(ip="", connection="usb", usb_path="pos80").print_ticket("Zdravo")
+
+    assert success, message
+    assert jobs[0][0] == "pos80"
+    assert b"Zdravo" in jobs[0][1]
+    assert not (tmp_path / "pos80").exists()
+
+
+def test_usb_on_windows_reports_spooler_error(monkeypatch):
+    def fail(name, data):
+        raise OSError("The printer name is invalid.")
+
+    monkeypatch.setattr("thermal_printer.sys.platform", "win32")
+    monkeypatch.setattr("thermal_printer.windows_printer.print_raw", fail)
+
+    success, message = ThermalPrinter(ip="", connection="usb", usb_path="nema").print_ticket("x")
+
+    assert not success
+    assert "invalid" in message

@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
-import { TrendingUp, DollarSign, ShoppingBag, BarChart3, Calendar, RefreshCw, Clock, Wallet, EyeOff, Landmark, Users, Printer, Undo2, X } from "lucide-react";
+import { TrendingUp, DollarSign, ShoppingBag, BarChart3, Calendar, RefreshCw, Clock, Wallet, EyeOff, Landmark, Users, Printer, Undo2, X, ChefHat } from "lucide-react";
 import { reportsApi, ReportPrintResult } from "@/api/reports";
+import { KitchenReport } from "@/components/reports/KitchenReport";
 import { settingsApi } from "@/api/settings";
 import { licenseApi } from "@/api/license";
 import { useAuth } from "@/contexts/AuthContext";
@@ -11,6 +12,7 @@ import { useHiddenMode } from "@/contexts/HiddenModeContext";
 import { useToast } from "@/hooks/use-toast";
 import { useEscapeToClose } from "@/hooks/useEscapeToClose";
 import { periodBounds, toISO } from "@/lib/reportPeriod";
+import { printA4Report } from "@/lib/printA4Report";
 import { InternalSalesSection } from "@/components/reports/InternalSalesSection";
 import { DatePicker } from "@/components/ui/date-picker";
 
@@ -336,6 +338,11 @@ const ReportsPage = () => {
 
   const bounds = periodBounds(tab, { date, year, week, month, periodStart, periodEnd });
 
+  // Admin-only: swaps everything below the summary cards for the kitchen log.
+  const [kitchenView, setKitchenView] = useState(false);
+  const canShowKitchen = isAdmin && features.tables && bounds !== null;
+  const showKitchen = canShowKitchen && kitchenView;
+
   const { data: wireTransferSummary } = useQuery({
     queryKey: ["report-wire-transfers", bounds?.start, bounds?.end],
     queryFn: () => reportsApi.wireTransferSummary(bounds!.start, bounds!.end),
@@ -441,6 +448,14 @@ const ReportsPage = () => {
     },
   });
 
+  const a4PrintMutation = useMutation({
+    mutationFn: ({ start, end }: { start: string; end: string }) => reportsApi.a4(start, end),
+    onSuccess: printA4Report,
+    onError: () => {
+      toast({ description: "Грешка при штампању извештаја", variant: "destructive" });
+    },
+  });
+
   useEscapeToClose(!!preview, () => setPreview(null));
 
   return (
@@ -512,6 +527,32 @@ const ReportsPage = () => {
             <Printer className="h-4 w-4" />
             Штампај
           </button>
+          {isAdmin && bounds && (
+            <button
+              type="button"
+              onClick={() => a4PrintMutation.mutate(bounds)}
+              disabled={a4PrintMutation.isPending}
+              className="flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-2 text-sm font-medium text-foreground hover:bg-muted transition-all disabled:opacity-50 touch-target"
+            >
+              <Printer className="h-4 w-4" />
+              А4 штампа
+            </button>
+          )}
+          {canShowKitchen && (
+            <button
+              type="button"
+              onClick={() => setKitchenView((shown) => !shown)}
+              aria-pressed={showKitchen}
+              className={`flex items-center gap-2 rounded-lg border px-4 py-2 text-sm font-medium transition-all touch-target ${
+                showKitchen
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border bg-card text-foreground hover:bg-muted"
+              }`}
+            >
+              <ChefHat className="h-4 w-4" />
+              Кухиња
+            </button>
+          )}
         </div>
       )}
 
@@ -551,9 +592,11 @@ const ReportsPage = () => {
         </>
       )}
 
-      {revealed && canRevealInternal && internal && <InternalSalesSection data={internal} />}
+      {showKitchen && <KitchenReport start={bounds!.start} end={bounds!.end} />}
 
-      {data && (
+      {!showKitchen && revealed && canRevealInternal && internal && <InternalSalesSection data={internal} />}
+
+      {!showKitchen && data && (
         <>
           {cashierSummary?.is_admin && cashierSummary.rows.length > 0 && (
             <motion.div
@@ -586,7 +629,7 @@ const ReportsPage = () => {
             </motion.div>
           )}
 
-          {cashierSummary && !cashierSummary.is_admin && (
+          {cashierSummary?.is_admin === false && (
             <motion.div
               initial={{ opacity: 0, y: 20 }}
               animate={{ opacity: 1, y: 0 }}
@@ -638,7 +681,7 @@ const ReportsPage = () => {
           their typed reasons - see TablePrintService.update_order_quantity/
           remove_order. Independent of whether there were any fiscal sales
           that day, same reasoning as the off-the-books section above. */}
-      {orderAdjustments && orderAdjustments.length > 0 && (
+      {!showKitchen && orderAdjustments && orderAdjustments.length > 0 && (
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}

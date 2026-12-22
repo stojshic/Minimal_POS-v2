@@ -29,14 +29,12 @@ export interface StoreSettings {
   touch_screen_mode: boolean;
   /** Whether category tabs/filters are shown at all, or everything is one flat list. */
   use_categories: boolean;
-  /** Shows a tap keyboard (letters, numbers, backspace, enter) for
-   * terminals with no physical keyboard attached - "off", docked under
-   * Pretraga ("under_search"), or pinned to the bottom of the screen
-   * ("bottom"). */
-  on_screen_keyboard: OnScreenKeyboardMode;
   /** Whether a sale can go through when the item's stock would go to 0 or
    * below - applies to both fiscal and off-the-books sales. */
   allow_negative_stock: boolean;
+  /** Seconds a cashier can leave the floor plan untouched before being
+   * logged out. 0 = never. */
+  auto_logout_seconds: number;
 }
 
 export const settingsApi = {
@@ -59,8 +57,8 @@ export const settingsApi = {
     printer_bar_usb_path: string;
     touch_screen_mode: boolean;
     use_categories: boolean;
-    on_screen_keyboard: OnScreenKeyboardMode;
     allow_negative_stock: boolean;
+    auto_logout_seconds: number;
   }>) =>
     api.put("/settings", data).then((r) => r.data),
   getTheme: (): Promise<{ theme_id: string }> =>
@@ -98,6 +96,11 @@ export const settingsApi = {
   setShortcuts: (data: ShortcutBindings) =>
     api.put("/settings/shortcuts", data).then((r) => r.data),
 
+  getSystemPrinters: (): Promise<{ windows: boolean; printers: string[] }> =>
+    api.get("/settings/system-printers").then((r) => r.data),
+  testPrinter: (data: { connection: PrinterConnection; ip: string; usb_path: string }): Promise<{ success: boolean; message: string }> =>
+    api.post("/settings/test-printer", data).then((r) => r.data),
+
   testFiscalDeviceConnection: (data: { ip: string; pin?: string }): Promise<FiscalConnectionTestResult> =>
     api.post("/settings/fiscal-device/test-connection", data).then((r) => r.data),
 };
@@ -117,12 +120,16 @@ export interface PosPreferences {
   receipt_close_ms: number;
   top_sellers_limit: number;
   quick_amounts: number[];
+  /** Tap keyboard for the item search box only - "off", docked under
+   * Pretraga ("under_search"), or pinned to the screen bottom ("bottom"). */
+  on_screen_keyboard: OnScreenKeyboardMode;
 }
 
 export const DEFAULT_POS_PREFERENCES: PosPreferences = {
   receipt_close_ms: 3000,
   top_sellers_limit: 30,
   quick_amounts: [500, 1000, 2000, 5000],
+  on_screen_keyboard: "off",
 };
 
 /** Keyboard-shortcut actions available on the keyboard-oriented shop Kasa

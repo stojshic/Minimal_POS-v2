@@ -46,7 +46,6 @@ function PasswordForm({ onSwitchToPin, showSwitchLink }: { onSwitchToPin: () => 
             placeholder="admin"
             required
             autoFocus
-            data-osk-managed
             className="w-full touch-target rounded-lg border border-border bg-secondary pl-10 pr-4 py-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary transition-colors"
           />
         </div>
@@ -64,7 +63,6 @@ function PasswordForm({ onSwitchToPin, showSwitchLink }: { onSwitchToPin: () => 
             onChange={(e) => setPassword(e.target.value)}
             placeholder="••••••••"
             required
-            data-osk-managed
             className="w-full touch-target rounded-lg border border-border bg-secondary pl-10 pr-10 py-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary transition-colors"
           />
           <button

@@ -12,7 +12,7 @@ import { OnScreenKeyboard } from "@/components/pos/OnScreenKeyboard";
 import { useEscapeToClose } from "@/hooks/useEscapeToClose";
 import { PaymentDialog } from "@/components/pos/PaymentDialog";
 import { inventoryApi, Category, InventoryItem, TopSellerItem } from "@/api/inventory";
-import { tablesApi, TablePayment, TableOrderItem } from "@/api/tables";
+import { tablesApi, TablePayment, TableOrderItem, OrderChangeResult } from "@/api/tables";
 import { customersApi } from "@/api/customers";
 import { settingsApi } from "@/api/settings";
 import { salesApi } from "@/api/sales";
@@ -70,7 +70,7 @@ const TableOrderPage = () => {
   const [searchFocused, setSearchFocused] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
   const { revealed, hide } = useHiddenMode();
-  const { isAdmin, logout } = useAuth();
+  const { isAdmin } = useAuth();
   const { features } = useFeatures();
   const { matches } = useShortcuts();
 
@@ -122,6 +122,10 @@ const TableOrderPage = () => {
   const { data: settings } = useQuery({
     queryKey: ["settings"],
     queryFn: () => settingsApi.get(),
+  });
+  const { data: posPrefs } = useQuery({
+    queryKey: ["pos-preferences"],
+    queryFn: () => settingsApi.getPosPreferences(),
   });
   const categoriesEnabled = settings?.use_categories !== false;
   const keyboardMode = settings?.touch_screen_mode === false;
@@ -216,6 +220,19 @@ const TableOrderPage = () => {
   const onErr = (e: any, fallback: string) =>
     toast({ variant: "destructive", description: e?.response?.data?.detail || fallback });
 
+  // The server voids food the kitchen already has on its own - tell the
+  // cashier how that went, loudly if the kitchen didn't get it.
+  function handleOrderChanged({ storno }: OrderChangeResult) {
+    invalidateOrder();
+    if (!storno) return;
+    toast(storno.printed
+      ? { description: "Сторно послат у кухињу" }
+      : { variant: "destructive", description: `Сторно није одштампан - јавите кухињи! (${storno.message})` });
+    if (!storno.printed || licenseStatus?.demo_mode) {
+      setPreview({ text: storno.ticket_text, title: licenseStatus?.demo_mode ? "Преглед (DEMO режим)" : "Сторно није одштампан" });
+    }
+  }
+
   const addMutation = useMutation({
     mutationFn: ({ item, quantity = 1 }: { item: Product; quantity?: number }) =>
       tablesApi.addOrderItem(id, Number(item.id), quantity),
@@ -225,13 +242,13 @@ const TableOrderPage = () => {
   const qtyMutation = useMutation({
     mutationFn: ({ orderId, quantity, reason = "" }: { orderId: number; quantity: number; reason?: string }) =>
       tablesApi.updateOrderItem(orderId, quantity, reason),
-    onSuccess: invalidateOrder,
+    onSuccess: handleOrderChanged,
     onError: (e: any) => onErr(e, "Грешка при измени количине"),
   });
   const removeMutation = useMutation({
     mutationFn: ({ orderId, reason = "" }: { orderId: number; reason?: string }) =>
       tablesApi.removeOrderItem(orderId, reason),
-    onSuccess: invalidateOrder,
+    onSuccess: handleOrderChanged,
     onError: (e: any) => onErr(e, "Грешка при брисању"),
   });
   const closeMutation = useMutation({
@@ -243,10 +260,10 @@ const TableOrderPage = () => {
       // So items just sold immediately count toward "top sellers" instead of
       // waiting out the query's staleTime on the next table opened.
       qc.invalidateQueries({ queryKey: ["top-sellers-items"] });
-      // Show the fiscal receipt (real device, DEMO mode, or text-sim) before
-      // leaving the table - closing it is what navigates back to the floor
-      // plan, so the receipt isn't unmounted out from under the cashier.
-      if (r.journal) {
+      // Only DEMO mode shows the mock-up receipt - otherwise the real one has
+      // just been printed. Closing it is what navigates back to the floor
+      // plan, so it isn't unmounted out from under the cashier.
+      if (r.demo_mode && r.journal) {
         setReceiptJournal(r.journal);
         setReceiptSaleId(r.sale_id);
       } else {
@@ -432,11 +449,10 @@ const TableOrderPage = () => {
     setReasonPrompt(null);
   }
 
-  // Clearing a table (fiscal checkout or off-the-books) ends the cashier's
-  // session too, rather than just returning to the floor plan - the next
-  // person to touch this terminal must log in fresh.
+  // Back to the floor plan, still logged in - its own idle timer
+  // (RestaurantHome) logs the cashier out if nobody touches the terminal.
   function finishTableSession() {
-    logout().then(() => navigate("/login", { replace: true }));
+    navigate("/", { replace: true });
   }
 
   // Same "checkout" shortcut Index.tsx (shop) binds, mirrored here so it
@@ -495,7 +511,7 @@ const TableOrderPage = () => {
           onKeyDown={handleSearchKey}
           onFocusChange={setSearchFocused}
         />
-        {settings?.on_screen_keyboard === "under_search" && searchFocused && (
+        {posPrefs?.on_screen_keyboard === "under_search" && searchFocused && (
           <OnScreenKeyboard
             value={search}
             onChange={setSearch}
@@ -678,7 +694,21 @@ const TableOrderPage = () => {
         }}
       />
 
-      <PaymentDialog open={paymentOpen} total={total} onClose={() => setPaymentOpen(false)} onConfirm={handlePay} />
+      <PaymentDialog
+        open={paymentOpen}
+        total={total}
+        onClose={() => setPaymentOpen(false)}
+        onConfirm={handlePay}
+        onSecretDoubleTap={
+          features.hidden_mode && items.length > 0
+            ? () => {
+                setPaymentOpen(false);
+                setLoyaltyBuyerId(null);
+                setInternalConfirmOpen(true);
+              }
+            : undefined
+        }
+      />
 
       <AnimatePresence>
         {preview && (
@@ -854,7 +884,7 @@ const TableOrderPage = () => {
         )}
       </AnimatePresence>
 
-      {settings?.on_screen_keyboard === "bottom" && searchFocused && (
+      {posPrefs?.on_screen_keyboard === "bottom" && searchFocused && (
         // Matches the search/item column's own width, not the order panel
         // (w-80, always shown here - unlike Index.tsx's cart, this one has
         // no responsive breakpoint where it disappears).

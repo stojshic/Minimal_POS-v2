@@ -626,7 +626,7 @@ const Index = () => {
           onKeyDown={handleSearchKey}
           onFocusChange={setSearchFocused}
         />
-        {settings?.on_screen_keyboard === "under_search" && searchFocused && (
+        {indexPosPrefs?.on_screen_keyboard === "under_search" && searchFocused && (
           <OnScreenKeyboard
             value={search}
             onChange={setSearch}
@@ -760,7 +760,7 @@ const Index = () => {
         onFiscalized={(journal) => setLastReceipt((prev) => (prev ? { ...prev, journal } : prev))}
       />
 
-      {settings?.on_screen_keyboard === "bottom" && searchFocused && (
+      {indexPosPrefs?.on_screen_keyboard === "bottom" && searchFocused && (
         // Matches the search/item column's own width, not the cart's - the
         // cart panel (CartPanel, w-[380px] below) only exists at lg: and up,
         // so there's nothing to leave clear of on narrower screens.

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
 import { X, CreditCard, Banknote, ArrowLeftRight, Check, Printer, UserPlus, Landmark } from "lucide-react";
@@ -13,7 +13,14 @@ interface PaymentDialogProps {
   total: number;
   onClose: () => void;
   onConfirm: (payment: Payment) => Promise<void>;
+  /** Optional touch-friendly alternate entry for a screen's own hidden
+   * action: when provided, tapping the total box twice in quick succession
+   * calls it. Nothing in the UI hints at it - the caller decides (e.g. by
+   * license) whether to pass it at all. */
+  onSecretDoubleTap?: () => void;
 }
+
+const DOUBLE_TAP_MS = 450;
 
 type Method = "cash" | "card" | "combo" | "wire_transfer";
 
@@ -27,7 +34,8 @@ function sanitizeAmountInput(raw: string): string {
   return cleaned.slice(0, firstDot + 1) + cleaned.slice(firstDot + 1).replace(/\./g, "");
 }
 
-export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialogProps) {
+export function PaymentDialog({ open, total, onClose, onConfirm, onSecretDoubleTap }: PaymentDialogProps) {
+  const lastTapRef = useRef(0);
   const [method, setMethod] = useState<Method>("cash");
   const [cashAmount, setCashAmount] = useState("");
   const [cardAmount, setCardAmount] = useState("");
@@ -54,7 +62,7 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
   const cashValue = parseFloat(cashAmount) || 0;
   const cardValue = parseFloat(cardAmount) || 0;
   const change = method === "cash" ? Math.max(0, (cashEmpty ? total : cashValue) - total) : 0;
-  const comboValid = method !== "combo" || cashValue + cardValue >= total;
+  const comboValid = method !== "combo" || (cardValue < total + 0.01 && cashValue + cardValue >= total);
   const confirmDisabled =
     loading || (!isLoyalty && method === "cash" && !cashEmpty && cashValue < total) || (!isLoyalty && method === "combo" && !comboValid);
 
@@ -130,7 +138,9 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
     } else if (method === "wire_transfer") {
       payment = { payment_type: "wire_transfer", cash_amount: 0, card_amount: 0, amount_tendered: 0, change_given: 0 };
     } else {
-      payment = { payment_type: "split", cash_amount: cashValue, card_amount: cardValue, amount_tendered: cashValue, change_given: 0 };
+      // Reports sum cash_amount as money kept, so it must exclude the change.
+      const cashKept = Math.round((total - cardValue) * 100) / 100;
+      payment = { payment_type: "split", cash_amount: cashKept, card_amount: cardValue, amount_tendered: cashValue, change_given: Math.round((cashValue - cashKept) * 100) / 100 };
     }
     const withBuyer: Payment = {
       ...payment,
@@ -209,7 +219,19 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
                   </button>
                 </div>
 
-                <div className="px-6 py-4 border-b border-border bg-secondary/30">
+                <div
+                  className="px-6 py-4 border-b border-border bg-secondary/30 select-none"
+                  onClick={() => {
+                    if (!onSecretDoubleTap) return;
+                    const now = Date.now();
+                    if (now - lastTapRef.current < DOUBLE_TAP_MS) {
+                      lastTapRef.current = 0;
+                      onSecretDoubleTap();
+                    } else {
+                      lastTapRef.current = now;
+                    }
+                  }}
+                >
                   <p className="text-sm text-muted-foreground mb-1">Укупно за наплату</p>
                   <p className="font-mono text-4xl font-bold text-foreground">
                     {total.toLocaleString("sr-RS")} <span className="text-lg text-muted-foreground">РСД</span>
@@ -309,7 +331,7 @@ export function PaymentDialog({ open, total, onClose, onConfirm }: PaymentDialog
                               setCardAmount(card > 0 ? card.toFixed(2) : "");
                             }
                           }}
-                          placeholder={total}
+                          placeholder={String(total)}
                           autoFocus
                           onKeyDown={handleAmountKeyDown}
                           className="w-full touch-target rounded-lg border border-border bg-secondary pl-4 pr-11 py-3 font-mono text-xl text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary transition-all"

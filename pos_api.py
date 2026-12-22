@@ -22,7 +22,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from jose import JWTError, jwt
 
 from config import API_CONFIG, POS_API_CONFIG, STORE_CONFIG, CONFIG, LICENSE_CONFIG, PRINTER_CONFIG, FISCAL_DEVICE_CONFIG
@@ -48,6 +48,7 @@ from pos_db_layer import (
     SupplierPaymentRepository,
     StockAdjustmentRepository,
     OrderAdjustmentRepository,
+    KitchenLogRepository,
     SettingsRepository,
     TableRepository,
     TableSessionRepository,
@@ -69,7 +70,7 @@ from pos_business_logic import (
     TablePrintService,
     ReportPrintService,
 )
-from thermal_printer import KitchenBarPrinter
+from thermal_printer import KitchenBarPrinter, ThermalPrinter
 
 # ============================================================
 # App Setup
@@ -127,6 +128,7 @@ def get_services() -> dict:
         session_repo  = TableSessionRepository(db)
         order_repo    = TableOrderRepository(db)
         order_adjustment_repo = OrderAdjustmentRepository(db)
+        kitchen_log_repo = KitchenLogRepository(db)
         fiscal_invoice_repo = FiscalInvoiceRepository(db)
 
         # Kitchen/bar thermal printer IPs are admin-editable (Podešavanja >
@@ -214,8 +216,10 @@ def get_services() -> dict:
             "table_print":   TablePrintService(table_repo, session_repo, order_repo, table_service, printer, pos_service,
                                                 settings_repo=settings_repo, fiscal_device=fiscal_device,
                                                 license_service=license_service,
-                                                order_adjustment_repo=order_adjustment_repo),
+                                                order_adjustment_repo=order_adjustment_repo,
+                                                kitchen_log_repo=kitchen_log_repo),
             "order_adjustment": order_adjustment_repo,
+            "kitchen_log":   kitchen_log_repo,
             "report_print":  ReportPrintService(printer, STORE_CONFIG, settings_repo=settings_repo, fiscal_device=fiscal_device,
                                                  license_service=license_service),
             "refund":        RefundService(
@@ -431,6 +435,10 @@ class ChangePinRequest(BaseModel):
     pin: str  # "" clears the PIN
 
 
+# How long the floor plan may sit untouched before a cashier is logged out.
+DEFAULT_AUTO_LOGOUT_SECONDS = 15
+
+
 class StoreSettingsUpdate(BaseModel):
     name: Optional[str] = None
     address: Optional[str] = None
@@ -451,6 +459,13 @@ class StoreSettingsUpdate(BaseModel):
     use_categories: Optional[bool] = None
     on_screen_keyboard: Optional[str] = None  # "off" | "under_search" | "bottom"
     allow_negative_stock: Optional[bool] = None
+    auto_logout_seconds: Optional[int] = Field(None, ge=0, le=86400)  # 0 = never
+
+
+class PrinterTestRequest(BaseModel):
+    connection: Literal["lan", "usb"]
+    ip: str = ""
+    usb_path: str = ""
 
 
 class FiscalConnectionTestRequest(BaseModel):
@@ -466,6 +481,8 @@ class PosPreferences(BaseModel):
     receipt_close_ms: int = 3000
     top_sellers_limit: int = 30
     quick_amounts: List[int] = [500, 1000, 2000, 5000]
+    # None = this user never chose, so the store-wide value applies.
+    on_screen_keyboard: Optional[Literal["off", "under_search", "bottom"]] = None
 
 
 class ShortcutBindings(BaseModel):
@@ -1627,6 +1644,20 @@ def print_period_report(
     return svc["report_print"].print_sales_report(report, "IZVEŠTAJ ZA PERIOD", internal=internal)
 
 
+@app.get("/api/reports/a4")
+def a4_report(
+    start: str = Query(..., description="Date in YYYY-MM-DD format"),
+    end: str = Query(..., description="Date in YYYY-MM-DD format"),
+    token_data: dict = Depends(require_admin),
+):
+    """Data for the A4 printout. The page itself is laid out and printed by
+    the browser, so the print dialog opens on the device being used, not on
+    the PC running this server."""
+    svc = get_services()
+    store_name = svc["settings"].get("store_name") or STORE_CONFIG.get("name", "")
+    return {"store_name": store_name, **svc["report"].generate_a4_report(start, end)}
+
+
 @app.get("/api/reports/wire-transfers")
 def wire_transfer_summary(
     start: str = Query(..., description="Date in YYYY-MM-DD format"),
@@ -1647,6 +1678,20 @@ def order_adjustments_report(
     period, with its typed reason - see TablePrintService.update_order_quantity/remove_order."""
     svc = get_services()
     return svc["order_adjustment"].get_between(start, end)
+
+
+@app.get("/api/reports/kitchen")
+def kitchen_report(
+    start: str = Query(..., description="Date in YYYY-MM-DD format"),
+    end: str = Query(..., description="Date in YYYY-MM-DD format"),
+    token_data: dict = Depends(require_admin),
+):
+    """Admin-only: every item sent to the kitchen, and every storno, in the period."""
+    rows = get_services()["kitchen_log"].get_between(start, end)
+    return {
+        "orders": [row for row in rows if row["kind"] == "order"],
+        "stornos": [row for row in rows if row["kind"] == "storno"],
+    }
 
 
 @app.get("/api/reports/cashiers")
@@ -2508,6 +2553,17 @@ def delete_user(
 # Settings
 # ============================================================
 
+def _store_on_screen_keyboard(svc: dict) -> str:
+    """Store-wide keyboard mode: the default for users who haven't picked one."""
+    raw = svc["settings"].get("store_on_screen_keyboard")
+    if raw in ("off", "under_search", "bottom"):
+        return raw
+    if raw is not None:
+        # Old on/off storage ("1"/"0"), when "on" meant "under_search".
+        return "under_search" if raw == "1" else "off"
+    return STORE_CONFIG.get("on_screen_keyboard", "off")
+
+
 @app.get("/api/settings")
 def get_settings(token_data: dict = Depends(verify_token)):
     svc = get_services()
@@ -2552,18 +2608,11 @@ def get_settings(token_data: dict = Depends(verify_token)):
     result["use_categories"] = bool(svc["settings"].get_int(
         "store_use_categories", int(STORE_CONFIG.get("use_categories", True))
     ))
-    raw_on_screen_keyboard = svc["settings"].get("store_on_screen_keyboard")
-    if raw_on_screen_keyboard in ("off", "under_search", "bottom"):
-        result["on_screen_keyboard"] = raw_on_screen_keyboard
-    elif raw_on_screen_keyboard is not None:
-        # Migrates the old on/off storage ("1"/"0") from before this was a
-        # 3-way choice - "on" meant "under_search", the only mode back then.
-        result["on_screen_keyboard"] = "under_search" if raw_on_screen_keyboard == "1" else "off"
-    else:
-        result["on_screen_keyboard"] = STORE_CONFIG.get("on_screen_keyboard", "off")
+    result["on_screen_keyboard"] = _store_on_screen_keyboard(svc)
     result["allow_negative_stock"] = bool(svc["settings"].get_int(
         "store_allow_negative_stock", int(CONFIG.get("allow_oversell", True))
     ))
+    result["auto_logout_seconds"] = svc["settings"].get_int("store_auto_logout_seconds", DEFAULT_AUTO_LOGOUT_SECONDS)
     return result
 
 
@@ -2705,6 +2754,30 @@ def set_theme(
     return {"success": True, "theme_id": req.theme_id}
 
 
+@app.get("/api/settings/system-printers")
+def list_system_printers(token_data: dict = Depends(require_admin)):
+    """Printers installed in Windows on the PC running this server, for the
+    "USB" picker. Elsewhere USB printers are entered as a device path."""
+    if sys.platform != "win32":
+        return {"windows": False, "printers": []}
+    import windows_printer
+
+    try:
+        return {"windows": True, "printers": windows_printer.list_printers()}
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Листа штампача није доступна: {e}")
+
+
+@app.post("/api/settings/test-printer")
+def test_printer(req: PrinterTestRequest, token_data: dict = Depends(require_admin)):
+    """Prints a short ticket using the values currently in the form, saved or
+    not. Deliberately ignores demo mode and store_printer_mode, so it tests
+    the printer itself."""
+    printer = ThermalPrinter(ip=req.ip.strip(), connection=req.connection, usb_path=req.usb_path.strip())
+    success, message = printer.print_ticket("MinimalPOS\nTest štampe: č ć š ž đ\n")
+    return {"success": success, "message": message}
+
+
 @app.get("/api/settings/pos-preferences")
 def get_pos_preferences(token_data: dict = Depends(verify_token)):
     """Per-cashier POS preferences (receipt auto-close, quick cash amounts,
@@ -2712,14 +2785,14 @@ def get_pos_preferences(token_data: dict = Depends(verify_token)):
     as the per-user theme above."""
     svc = get_services()
     raw = svc["settings"].get(f"user_pos_prefs_{token_data.get('user_id')}")
-    defaults = PosPreferences()
-    if not raw:
-        return defaults.dict()
     try:
-        saved = json.loads(raw)
+        saved = json.loads(raw) if raw else {}
     except (json.JSONDecodeError, TypeError):
         saved = {}
-    return {**defaults.dict(), **saved}
+    prefs = {**PosPreferences().dict(), **saved}
+    if prefs["on_screen_keyboard"] is None:
+        prefs["on_screen_keyboard"] = _store_on_screen_keyboard(svc)
+    return prefs
 
 
 @app.put("/api/settings/pos-preferences")
@@ -3013,24 +3086,27 @@ def add_table_order_item(table_id: int, req: TableOrderAddRequest, token_data: d
 def update_table_order_item(order_id: int, req: TableOrderQuantityRequest, token_data: dict = Depends(verify_token)):
     svc = get_services()
     is_admin = token_data.get("role") == "admin"
-    success, message = svc["table_print"].update_order_quantity(
-        order_id, req.quantity, is_admin=is_admin, reason=req.reason, changed_by=token_data.get("user_id")
+    success, message, storno = svc["table_print"].update_order_quantity(
+        order_id, req.quantity, is_admin=is_admin, reason=req.reason, changed_by=token_data.get("user_id"),
+        waiter_name=token_data.get("username"),
     )
     if not success:
         raise HTTPException(status_code=400, detail=message)
-    return {"success": True, "message": message}
+    return {"success": True, "message": message, "storno": storno}
 
 
-@app.delete("/api/table-order-items/{order_id}", status_code=204)
+@app.delete("/api/table-order-items/{order_id}")
 def delete_table_order_item(order_id: int, req: TableOrderRemoveRequest = TableOrderRemoveRequest(),
                              token_data: dict = Depends(verify_token)):
     svc = get_services()
     is_admin = token_data.get("role") == "admin"
-    success, message = svc["table_print"].remove_order(
-        order_id, is_admin=is_admin, reason=req.reason, changed_by=token_data.get("user_id")
+    success, message, storno = svc["table_print"].remove_order(
+        order_id, is_admin=is_admin, reason=req.reason, changed_by=token_data.get("user_id"),
+        waiter_name=token_data.get("username"),
     )
     if not success:
         raise HTTPException(status_code=400, detail=message)
+    return {"success": True, "message": message, "storno": storno}
 
 
 @app.post("/api/tables/{table_id}/close", status_code=201)
@@ -3063,6 +3139,9 @@ def close_table(table_id: int, req: PaymentRequest, token_data: dict = Depends(v
         "sale_id": result["sale_id"],
         "message": result["message"],
         "journal": result.get("journal"),
+        # Taken at the moment of sale, so the GUI never decides from a
+        # cached license status whether to show the mock-up receipt.
+        "demo_mode": svc["license"].is_demo_mode(),
     }
 
 
@@ -3071,7 +3150,9 @@ def print_kitchen(table_id: int, token_data: dict = Depends(verify_token)):
     """Send only not-yet-printed food items to the kitchen printer
     (incremental - already-sent items are never re-sent)."""
     svc = get_services()
-    return svc["table_print"].print_kitchen_incremental(table_id, waiter_name=token_data.get("username"))
+    return svc["table_print"].print_kitchen_incremental(
+        table_id, waiter_name=token_data.get("username"), user_id=token_data.get("user_id")
+    )
 
 
 @app.post("/api/tables/{table_id}/print-bill")

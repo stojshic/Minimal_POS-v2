@@ -88,6 +88,13 @@ export interface PrintResult {
   ticket_text: string;
 }
 
+/** storno: set when the kitchen already had the item and was told about the reduction. */
+export interface OrderChangeResult {
+  success: boolean;
+  message: string;
+  storno: PrintResult | null;
+}
+
 export const tablesApi = {
   getGrid: (): Promise<GridSize> => api.get("/restaurant/grid").then((r) => r.data),
   setGrid: (rows: number, cols: number) =>
@@ -108,11 +115,11 @@ export const tablesApi = {
     api.post(`/tables/${tableId}/open-visit`).then((r) => r.data),
   addOrderItem: (tableId: number, item_id: number, quantity = 1, notes = ""): Promise<TableOrder> =>
     api.post(`/tables/${tableId}/order-items`, { item_id, quantity, notes }).then((r) => r.data),
-  updateOrderItem: (orderId: number, quantity: number, reason = "") =>
+  updateOrderItem: (orderId: number, quantity: number, reason = ""): Promise<OrderChangeResult> =>
     api.put(`/table-order-items/${orderId}`, { quantity, reason }).then((r) => r.data),
-  removeOrderItem: (orderId: number, reason = "") =>
-    api.delete(`/table-order-items/${orderId}`, { data: { reason } }),
-  close: (tableId: number, payment: TablePayment): Promise<{ success: boolean; sale_id: number; message: string; journal: string | null }> =>
+  removeOrderItem: (orderId: number, reason = ""): Promise<OrderChangeResult> =>
+    api.delete(`/table-order-items/${orderId}`, { data: { reason } }).then((r) => r.data),
+  close: (tableId: number, payment: TablePayment): Promise<{ success: boolean; sale_id: number; message: string; journal: string | null; demo_mode: boolean }> =>
     api.post(`/tables/${tableId}/close`, payment).then((r) => r.data),
   printKitchen: (tableId: number): Promise<PrintResult> =>
     api.post(`/tables/${tableId}/print-kitchen`).then((r) => r.data),

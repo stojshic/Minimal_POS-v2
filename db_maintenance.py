@@ -129,6 +129,7 @@ def _delete_inventory(cursor):
 def _delete_tables(cursor):
     cursor.execute("DELETE FROM table_orders")
     cursor.execute("DELETE FROM table_sessions")
+    cursor.execute("DELETE FROM kitchen_log")
 
 
 def _delete_legacy(cursor):

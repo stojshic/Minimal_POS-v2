@@ -43,6 +43,9 @@ export const reportsApi = {
   printPeriod: (start: string, end: string, includeInternal = false): Promise<ReportPrintResult> =>
     api.post("/reports/period/print", null, { params: { start, end, include_internal: includeInternal } }).then((r) => r.data),
 
+  a4: (start: string, end: string): Promise<A4Report> =>
+    api.get("/reports/a4", { params: { start, end } }).then((r) => r.data),
+
   wireTransferSummary: (start: string, end: string): Promise<WireTransferSummary> =>
     api.get("/reports/wire-transfers", { params: { start, end } }).then((r) => r.data),
 
@@ -51,7 +54,53 @@ export const reportsApi = {
 
   orderAdjustments: (start: string, end: string): Promise<OrderAdjustment[]> =>
     api.get("/reports/order-adjustments", { params: { start, end } }).then((r) => r.data),
+
+  kitchen: (start: string, end: string): Promise<KitchenReport> =>
+    api.get("/reports/kitchen", { params: { start, end } }).then((r) => r.data),
 };
+
+export interface A4VatRow {
+  rate: number;
+  base: number;
+  vat: number;
+  total: number;
+}
+
+export interface A4PaymentTotals {
+  cash: number;
+  card: number;
+  other: number;
+  total: number;
+}
+
+export interface A4Report {
+  store_name: string;
+  start_date: string;
+  end_date: string;
+  cashiers: (A4PaymentTotals & { name: string })[];
+  totals: A4PaymentTotals;
+  vat: A4VatRow[];
+  /** Budžetski korisnik refunds: shown as positive, not subtracted from turnover. */
+  refunds_bk: A4VatRow[];
+  /** Real returns ("Greška"): negative, already subtracted from turnover and VAT. */
+  refunds_gs: A4VatRow[];
+}
+
+export interface KitchenLogRow {
+  id: number;
+  table_name: string;
+  item: string;
+  quantity: number;
+  reason: string;
+  printed: number;
+  user_name: string | null;
+  created_at: string;
+}
+
+export interface KitchenReport {
+  orders: KitchenLogRow[];
+  stornos: KitchenLogRow[];
+}
 
 export interface OrderAdjustment {
   id: number;

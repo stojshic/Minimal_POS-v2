@@ -4,7 +4,10 @@ Sends order tickets to kitchen and bar printers over TCP.
 """
 
 import socket
+import sys
 from typing import Optional, Tuple
+
+import windows_printer
 from config import PRINTER_CONFIG
 
 
@@ -63,7 +66,9 @@ class ThermalPrinter:
                 usblp driver as a character device, e.g. /dev/usb/lp0 -
                 raw ESC/POS bytes are written to it directly, no vendor
                 driver or extra dependency needed)
-            usb_path: Device node path, used when connection == "usb"
+            usb_path: Used when connection == "usb": the device node path on
+                Linux, or the installed printer's name on Windows (printed
+                through the Windows spooler, see windows_printer.py)
         """
         self.ip = ip
         self.port = port
@@ -92,9 +97,14 @@ class ThermalPrinter:
         socket for LAN - so print_ticket/print_formatted_ticket don't need
         to know which transport is in use."""
         if self.connection == "usb":
+            if not self.usb_path:
+                return False, "USB štampač nije podešen"
             try:
-                with open(self.usb_path, "wb") as f:
-                    f.write(data)
+                if sys.platform == "win32":
+                    windows_printer.print_raw(self.usb_path, data)
+                else:
+                    with open(self.usb_path, "wb") as f:
+                        f.write(data)
                 return True, "Ticket printed successfully"
             except OSError as e:
                 return False, f"USB printer error ({self.usb_path}): {e}"
@@ -255,6 +265,8 @@ class ThermalPrinter:
             import os
             if not self.usb_path:
                 return False, "USB uređaj nije podešen"
+            if sys.platform == "win32":
+                return windows_printer.check_printer(self.usb_path)
             if not os.path.exists(self.usb_path):
                 return False, f"USB uređaj {self.usb_path} nije pronađen"
             if not os.access(self.usb_path, os.W_OK):

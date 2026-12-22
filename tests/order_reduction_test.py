@@ -6,6 +6,7 @@ import pytest
 from pos_db_layer import (
     Database, InventoryRepository, TableRepository, TableSessionRepository,
     TableOrderRepository, UnifiedSalesRepository, SettingsRepository, OrderAdjustmentRepository,
+    KitchenLogRepository,
 )
 from pos_business_logic import TableService, TablePrintService, POSService
 
@@ -67,6 +68,7 @@ def _setup(db, allow_reduction=None, permission=None, item_name="Burger", sent_q
     table_print = TablePrintService(
         table_repo, session_repo, order_repo, table_service, printer=printer,
         pos_service=pos, settings_repo=settings_repo, order_adjustment_repo=adjustment_repo,
+        kitchen_log_repo=KitchenLogRepository(db),
     )
 
     ok, _, table_id = table_service.create_table("Sto 1", 0, 0, 4)
@@ -89,31 +91,31 @@ def _setup(db, allow_reduction=None, permission=None, item_name="Burger", sent_q
 class TestPermissionAndReasonGate:
     def test_cashier_blocked_without_setting(self, db):
         table_print, order_id, printer, _ = _setup(db, allow_reduction=False)
-        success, message = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="pogrešno uneto")
+        success, message, _ = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="pogrešno uneto")
         assert success is False
         assert "administrator" in message.lower()
         assert printer.dispatched == []
 
     def test_cashier_blocked_without_reason_even_when_setting_allows(self, db):
         table_print, order_id, printer, _ = _setup(db, allow_reduction=True)
-        success, message = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="")
+        success, message, _ = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="")
         assert success is False
         assert "razlog" in message.lower()
         assert printer.dispatched == []
 
     def test_cashier_allowed_with_setting_and_reason(self, db):
         table_print, order_id, printer, _ = _setup(db, allow_reduction=True)
-        success, message = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="gost odustao")
+        success, message, _ = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="gost odustao")
         assert success is True
 
     def test_admin_always_allowed_with_reason_regardless_of_setting(self, db):
         table_print, order_id, printer, _ = _setup(db, allow_reduction=False)
-        success, message = table_print.update_order_quantity(order_id, 2, is_admin=True, reason="greška konobara")
+        success, message, _ = table_print.update_order_quantity(order_id, 2, is_admin=True, reason="greška konobara")
         assert success is True
 
     def test_increasing_quantity_needs_no_reason_or_permission(self, db):
         table_print, order_id, printer, _ = _setup(db, allow_reduction=False)
-        success, message = table_print.update_order_quantity(order_id, 10, is_admin=False, reason="")
+        success, message, _ = table_print.update_order_quantity(order_id, 10, is_admin=False, reason="")
         assert success is True
 
     def test_reducing_above_sent_quantity_needs_no_reason(self, db):
@@ -121,7 +123,7 @@ class TestPermissionAndReasonGate:
         # sent, so nothing about the kitchen's already-prepared amount
         # is affected.
         table_print, order_id, printer, _ = _setup(db, allow_reduction=False, sent_quantity=2, ordered_quantity=5)
-        success, message = table_print.update_order_quantity(order_id, 3, is_admin=False, reason="")
+        success, message, _ = table_print.update_order_quantity(order_id, 3, is_admin=False, reason="")
         assert success is True
         assert printer.dispatched == []
 
@@ -129,7 +131,7 @@ class TestPermissionAndReasonGate:
         # The third state - unlike allowed_with_reason, "allowed" lets a
         # cashier through with no typed reason and logs nothing.
         table_print, order_id, printer, adjustment_repo = _setup(db, permission="allowed")
-        success, _ = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="")
+        success, _, _ = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="")
         assert success is True
         assert adjustment_repo.get_between("2000-01-01", "2100-01-01") == []
 
@@ -149,7 +151,7 @@ class TestAuditTrail:
 
     def test_removal_writes_audit_row_with_zero_new_quantity(self, db):
         table_print, order_id, printer, adjustment_repo = _setup(db, allow_reduction=True)
-        success, _ = table_print.remove_order(order_id, is_admin=False, reason="sto otkazan")
+        success, _, _ = table_print.remove_order(order_id, is_admin=False, reason="sto otkazan")
         assert success is True
 
         rows = adjustment_repo.get_between("2000-01-01", "2100-01-01")
@@ -178,7 +180,7 @@ class TestKitchenStornoReprint:
 
     def test_drink_item_reduction_writes_audit_but_prints_nothing(self, db):
         table_print, order_id, printer, adjustment_repo = _setup(db, allow_reduction=True, item_name="Sok")
-        success, _ = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="gost odustao")
+        success, _, _ = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="gost odustao")
 
         assert success is True
         assert printer.dispatched == []
@@ -186,7 +188,7 @@ class TestKitchenStornoReprint:
 
     def test_unsent_order_reduction_prints_nothing(self, db):
         table_print, order_id, printer, _ = _setup(db, allow_reduction=True, sent_quantity=0)
-        success, _ = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="")
+        success, _, _ = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="")
         assert success is True
         assert printer.dispatched == []
 
@@ -206,23 +208,78 @@ class TestPreviousVisitLockUsesSameSetting:
 
     def test_forbidden_blocks_cashier_on_previous_visit_floor(self, db):
         table_print, order_id, printer, _ = self._setup_previous_visit_only(db, "forbidden")
-        success, message = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="gost odustao")
+        success, message, _ = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="gost odustao")
         assert success is False
         assert "administrator" in message.lower()
 
     def test_allowed_with_reason_requires_reason_even_though_nothing_was_sent(self, db):
         table_print, order_id, printer, adjustment_repo = self._setup_previous_visit_only(db, "allowed_with_reason")
-        success, message = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="")
+        success, message, _ = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="")
         assert success is False
         assert "razlog" in message.lower()
 
-        success, _ = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="gost odustao")
+        success, _, _ = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="gost odustao")
         assert success is True
         assert printer.dispatched == []  # nothing was sent, so no Storno/reprint
         assert len(adjustment_repo.get_between("2000-01-01", "2100-01-01")) == 1
 
     def test_plain_allowed_skips_reason_on_previous_visit_floor_too(self, db):
         table_print, order_id, printer, adjustment_repo = self._setup_previous_visit_only(db, "allowed")
-        success, _ = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="")
+        success, _, _ = table_print.update_order_quantity(order_id, 2, is_admin=False, reason="")
         assert success is True
         assert adjustment_repo.get_between("2000-01-01", "2100-01-01") == []
+
+
+class TestStornoIsAutomatic:
+    ALL = ("2000-01-01", "2100-01-01")
+
+    def _by_category(self, db):
+        """Food only via its category, like every item added in the GUI."""
+        with db.get_connection() as conn:
+            category = conn.execute(
+                "INSERT INTO categories (name, menu_group) VALUES ('Test hrana', 'food')").lastrowid
+            conn.execute("UPDATE inventory SET item_type = 'other', category_id = ? WHERE item = 'Burger'", (category,))
+
+    @pytest.mark.parametrize("permission, is_admin", [("allowed", False), ("forbidden", True)])
+    def test_prints_without_a_reason(self, db, permission, is_admin):
+        table_print, order_id, printer, _ = _setup(db, permission=permission)
+        ok, _, storno = table_print.update_order_quantity(order_id, 4, is_admin=is_admin, waiter_name="kasir1")
+        assert ok and storno["printed"]
+        assert "STORNO" in printer.dispatched[0][1] and "kasir1" in printer.dispatched[0][1]
+
+    def test_minus_to_zero_prints_for_item_that_is_food_by_category(self, db):
+        self._by_category(db)
+        table_print, order_id, printer, _ = _setup(db, permission="allowed", sent_quantity=1, ordered_quantity=1)
+        ok, _, storno = table_print.update_order_quantity(order_id, 0)
+        assert ok and storno["printed"]
+        assert len(printer.dispatched) == 1 and "STORNO" in printer.dispatched[0][1]
+
+    def test_reordering_after_storno_reaches_the_kitchen(self, db):
+        table_print, order_id, printer, _ = _setup(db, permission="allowed")
+        table_print.update_order_quantity(order_id, 3)
+        table_print.table_service.update_order_quantity(order_id, 4)
+        order = table_print.orders.get_by_id(order_id)
+        unsent = table_print.table_service.get_unsent_food_orders(order["session_id"])
+        assert [o["quantity"] for o in unsent] == [1]
+
+    def test_reduction_that_keeps_the_sent_amount_prints_nothing(self, db):
+        table_print, order_id, printer, _ = _setup(db, permission="allowed_with_reason", sent_quantity=2)
+        table_print.orders.snapshot_locked_quantities(table_print.orders.get_by_id(order_id)["session_id"])
+        ok, _, storno = table_print.update_order_quantity(order_id, 3, reason="gost odustao")
+        assert ok and storno is None and printer.dispatched == []
+
+    def test_failed_print_is_reported_and_logged(self, db):
+        table_print, order_id, printer, _ = _setup(db, permission="allowed")
+        printer.print_text = lambda *_: (False, "offline")
+        ok, _, storno = table_print.remove_order(order_id)
+        assert ok and storno["printed"] is False and storno["message"] == "offline"
+        assert table_print.kitchen_log.get_between(*self.ALL)[0]["printed"] == 0
+
+    def test_log_holds_orders_and_only_the_voided_amount(self, db):
+        table_print, order_id, printer, _ = _setup(db, permission="allowed", sent_quantity=0)
+        table_id = table_print.sessions.get_by_id(table_print.orders.get_by_id(order_id)["session_id"])["table_id"]
+        assert table_print.print_kitchen_incremental(table_id, "kasir1", user_id=1)["printed"]
+        table_print.update_order_quantity(order_id, 3, reason="gost odustao", changed_by=1)
+        rows = table_print.kitchen_log.get_between(*self.ALL)
+        assert [(r["kind"], r["quantity"], r["reason"], r["table_name"]) for r in rows] == [
+            ("storno", 2, "gost odustao", "Sto 1"), ("order", 5, "", "Sto 1")]

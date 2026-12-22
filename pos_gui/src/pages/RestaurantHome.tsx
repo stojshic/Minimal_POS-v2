@@ -4,18 +4,25 @@ import { useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Armchair } from "lucide-react";
 import { tablesApi, TableStatus } from "@/api/tables";
+import { settingsApi } from "@/api/settings";
 import { useAuth } from "@/contexts/AuthContext";
 import { useFeatures } from "@/hooks/useFeatures";
 
 const CELL_SIZE = 96;
-const IDLE_LOGOUT_MS = 15_000;
 
 const RestaurantHome = () => {
   const navigate = useNavigate();
   const { logout, isAdmin } = useAuth();
   const { features } = useFeatures();
 
-  // After 15s with no interaction on the floor plan, log out back to the
+  const { data: settings } = useQuery({
+    queryKey: ["settings"],
+    queryFn: () => settingsApi.get(),
+    staleTime: 5 * 60_000,
+  });
+  const idleLogoutSeconds = settings?.auto_logout_seconds ?? 0;
+
+  // After the admin-configured time (0 = never) with no interaction on the floor plan, log out back to the
   // login screen - a shared terminal left untouched between visits
   // shouldn't stay signed in as whoever last touched it. Skipped on a
   // single-cashier install, same reasoning as Layout's double-Escape
@@ -25,13 +32,13 @@ const RestaurantHome = () => {
   // step away from the floor plan without being bounced to the login
   // screen; only cashiers get auto-locked out.
   useEffect(() => {
-    if (!features.multi_cashier || isAdmin) return;
+    if (!features.multi_cashier || isAdmin || idleLogoutSeconds <= 0) return;
     let timer: ReturnType<typeof setTimeout>;
     const reset = () => {
       clearTimeout(timer);
       timer = setTimeout(() => {
         logout().then(() => navigate("/login", { replace: true }));
-      }, IDLE_LOGOUT_MS);
+      }, idleLogoutSeconds * 1000);
     };
     const events: (keyof WindowEventMap)[] = ["pointerdown", "keydown", "wheel", "touchstart"];
     events.forEach((evt) => window.addEventListener(evt, reset));
@@ -40,7 +47,7 @@ const RestaurantHome = () => {
       clearTimeout(timer);
       events.forEach((evt) => window.removeEventListener(evt, reset));
     };
-  }, [features.multi_cashier, isAdmin, logout, navigate]);
+  }, [features.multi_cashier, isAdmin, idleLogoutSeconds, logout, navigate]);
 
   const { data: grid, isLoading: gridLoading } = useQuery({
     queryKey: ["restaurant-grid"],
