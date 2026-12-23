@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
-import { Plus, Search, Edit2, Trash2, X, Check, Package, SlidersHorizontal } from "lucide-react";
+import { Plus, Search, Edit2, Trash2, X, Check, Package, SlidersHorizontal, History } from "lucide-react";
 import { inventoryApi, InventoryItem, Category } from "@/api/inventory";
+import { PriceHistoryDialog } from "@/components/PriceHistoryDialog";
 import { fmtDate } from "@/lib/format";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
@@ -379,6 +380,7 @@ const InventoryPage = () => {
   const [categoryId, setCategoryId] = useState("");
   const [editItem, setEditItem] = useState<InventoryItem | null | undefined>(undefined); // undefined = closed, null = new
   const [adjustItem, setAdjustItem] = useState<InventoryItem | null>(null);
+  const [priceHistoryItem, setPriceHistoryItem] = useState<InventoryItem | null>(null);
   const [invoicesItem, setInvoicesItem] = useState<InventoryItem | null>(null);
 
   const { data: categories = [] } = useQuery({
@@ -388,7 +390,7 @@ const InventoryPage = () => {
 
   const { data, isLoading } = useQuery({
     queryKey: ["inventory-mgmt", search, categoryId],
-    queryFn: () => inventoryApi.list({ q: search, category_id: categoryId ? parseInt(categoryId) : null, per_page: 200 }),
+    queryFn: () => inventoryApi.list({ q: search, category_id: categoryId ? parseInt(categoryId) : null }),
     placeholderData: (prev: any) => prev,
   });
 
@@ -401,9 +403,14 @@ const InventoryPage = () => {
   });
 
   const updateMutation = useMutation({
-    mutationFn: ({ id, d }: { id: number; d: Partial<InventoryItem> }) => inventoryApi.update(id, d),
+    mutationFn: ({ id, d }: { id: number; d: Partial<InventoryItem> & { expected_price: number } }) => inventoryApi.update(id, d),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["inventory-mgmt"] }); toast({ description: "Артикал измењен" }); },
-    onError: () => toast({ variant: "destructive", description: "Грешка при измени" }),
+    onError: (e: any) => {
+      // 409: someone else changed the price - refresh, so reopening shows it.
+      const conflict = e?.response?.status === 409;
+      if (conflict) qc.invalidateQueries({ queryKey: ["inventory-mgmt"] });
+      toast({ variant: "destructive", description: conflict ? e.response.data.detail : "Грешка при измени" });
+    },
   });
 
   const deleteMutation = useMutation({
@@ -416,7 +423,7 @@ const InventoryPage = () => {
     if (editItem === null) {
       await addMutation.mutateAsync(d);
     } else if (editItem) {
-      await updateMutation.mutateAsync({ id: editItem.id, d });
+      await updateMutation.mutateAsync({ id: editItem.id, d: { ...d, expected_price: editItem.price } });
     }
   }
 
@@ -473,7 +480,7 @@ const InventoryPage = () => {
               <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground hidden md:table-cell">Категорија</th>
               <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Цена</th>
               {features.quantities && <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Залиха</th>}
-              <th className="px-4 py-3 w-28"></th>
+              <th className="px-4 py-3 w-36"></th>
             </tr>
           </thead>
           <tbody>
@@ -495,7 +502,7 @@ const InventoryPage = () => {
                 key={item.id}
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
-                transition={{ delay: idx * 0.02 }}
+                transition={{ delay: Math.min(idx, 20) * 0.02 }}
                 className="border-t border-border hover:bg-secondary/30 transition-colors"
               >
                 <td className="px-4 py-3 font-medium text-foreground">
@@ -531,6 +538,11 @@ const InventoryPage = () => {
                             <SlidersHorizontal className="h-4 w-4" />
                           </button>
                         )}
+                        <button onClick={() => setPriceHistoryItem(item)}
+                          title="Историја цена"
+                          className="rounded-md p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors">
+                          <History className="h-4 w-4" />
+                        </button>
                         <button onClick={() => setEditItem(item)}
                           className="rounded-md p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors">
                           <Edit2 className="h-4 w-4" />
@@ -557,6 +569,10 @@ const InventoryPage = () => {
         initial={editItem ?? undefined}
         categories={categories}
       />
+
+      {priceHistoryItem && (
+        <PriceHistoryDialog item={priceHistoryItem} onClose={() => setPriceHistoryItem(null)} />
+      )}
 
       <StockAdjustDialog
         open={adjustItem !== null}

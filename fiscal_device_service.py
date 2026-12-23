@@ -1,8 +1,8 @@
 """
 Bridges POSService's sale data to a real Intraster E-SDC fiscal device.
 
-See fiscal_device.py for the underlying REST client and httpkreator/ for the
-vendor's reference docs. When no device is configured (FISCAL_DEVICE_CONFIG
+See fiscal_device.py for the underlying REST client and uputstvo_za_programere.pdf
+for the vendor's reference docs. When no device is configured (FISCAL_DEVICE_CONFIG
 in config.py) or the device is unreachable, POSService falls back to
 receipt_printer.FiscalReceipt's text-only simulation - a sale is never
 blocked by a device failure either way.
@@ -86,7 +86,7 @@ class FiscalDeviceService:
         """Refuses to fiscalize if the admin-configured Broj PFR doesn't
         match the connected device's own identity, read from GET /status's
         lastInvoiceNumber ("requestedBy-signedBy-counter" - see
-        httpkreator/ vendor docs). Anti-counterfeiting: licensing is keyed
+        uputstvo_za_programere.pdf). Anti-counterfeiting: licensing is keyed
         off this same PFR value (see LicenseService), so a PFR that doesn't
         actually belong to the connected device must not be allowed to
         fiscalize under it. Skipped entirely if no PFR is configured.

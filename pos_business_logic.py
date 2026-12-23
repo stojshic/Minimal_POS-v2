@@ -9,7 +9,7 @@ from typing import List, Optional, Tuple, Dict, Any
 from datetime import datetime, date
 from receipt_printer import FiscalReceipt, OrderTicketPrinter, ReportTicketPrinter
 from fiscal_device import FiscalDeviceError
-from store_settings import store_details
+from store_settings import bill_printer, printer_mode, store_details
 
 logger = logging.getLogger(__name__)
 
@@ -257,7 +257,7 @@ class POSService:
 
     # Fake device identity used for DEMO-mode invoice numbers, in the same
     # "requestedBy-signedBy-counter" shape a real device's invoiceNumber has
-    # (see httpkreator/ vendor docs) - obviously not a real serial, so it
+    # (see uputstvo_za_programere.pdf) - obviously not a real serial, so it
     # can never be mistaken for one.
     DEMO_DEVICE_SERIAL = "DEMODEMO"
     _VAT_LABELS = (("A", 0.20), ("Đ", 0.10), ("Ђ", 0.0))
@@ -681,6 +681,7 @@ class POSService:
         supplier: str = "",
         date: Optional[str] = None,
         due_date: str = "",
+        user_id: Optional[int] = None,
     ) -> Tuple[bool, str, Optional[int]]:
         """
         Create invoice and add items to inventory
@@ -706,10 +707,11 @@ class POSService:
                 # Update inventory first, so the resolved item_id (new or
                 # matched) can be snapshotted onto the invoice line below.
                 matches = self.inventory.search(item.item_name)
-                if matches and matches[0]['item'].lower() == item.item_name.lower():
-                    # Exact match - update
-                    resolved_item_id = matches[0]['id']
-                    self.inventory.update(resolved_item_id, item.price, item.quantity, vat_rate=item.vat_rate)
+                exact = next((m for m in matches if m['item'].lower() == item.item_name.lower()), None)
+                if exact:
+                    resolved_item_id = exact['id']
+                    self.inventory.update(resolved_item_id, item.price, item.quantity, vat_rate=item.vat_rate,
+                                          changed_by=user_id, invoice_number=invoice_number)
                 else:
                     # Add new
                     resolved_item_id = self.inventory.add(item.item_name, item.price, item.quantity, item.barcode, vat_rate=item.vat_rate)
@@ -2294,14 +2296,17 @@ class TableService:
         return self.orders.get_session_orders_for_print(session_id)
 
     def get_unsent_food_orders(self, session_id: int) -> List[dict]:
-        """Food orders not yet sent to the kitchen printer. A row that was
+        return self.get_unsent_orders(session_id, ('food',))
+
+    def get_unsent_orders(self, session_id: int, item_types: Tuple[str, ...]) -> List[dict]:
+        """Food/drink orders not yet sent to the kitchen/bar printer. A row that was
         already partially sent (more of the same item added after the first
         batch went to the kitchen - see TableService.add_order) reports only
         the still-unsent amount (quantity - sent_quantity) as its quantity,
         so the kitchen ticket doesn't reprint what it's already preparing."""
         result = []
         for o in self.get_orders_for_print(session_id):
-            if o['status'] != 'ordered' or o['item_type'] != 'food':
+            if o['status'] != 'ordered' or o['item_type'] not in item_types:
                 continue
             pending = o['quantity'] - o.get('sent_quantity', 0)
             if pending <= 0:
@@ -2351,12 +2356,14 @@ class TableService:
 
 class TicketPrintRouter:
     """Decides where a non-fiscal ticket physically prints, and at what
-    width, based on the admin-configured store_printer_mode setting
-    (Podešavanja): "dual"/"single" (default) send it to a thermal printer
-    entry in PRINTER_CONFIG; "fiscal" sends it as free text to the fiscal
-    device instead, for stores with no dedicated thermal printer at all.
+    width, based on the admin's choices in Podešavanja: a thermal printer
+    ("kitchen"/"bar"), or free text on the fiscal device ("fiscal").
 
-    Shared by TablePrintService (kitchen/bill tickets) and report printing -
+    printer_type "kitchen"/"bar" is for order tickets, which all go to the
+    fiscal device in "fiscal" printer mode. "bill" is for predračun and
+    reports, which have their own setting (store_settings.bill_printer).
+
+    Shared by TablePrintService (order/bill tickets) and report printing -
     one source of truth for the fiscal-vs-thermal decision so the two can't
     drift apart."""
 
@@ -2368,9 +2375,11 @@ class TicketPrintRouter:
         self.printer_type = printer_type
         self.license_service = license_service
 
-    def mode(self) -> str:
-        value = self.settings.get("store_printer_mode") if self.settings else None
-        return value or "dual"
+    def destination(self) -> str:
+        """"fiscal", "kitchen" or "bar"."""
+        if self.printer_type == "bill":
+            return bill_printer(self.settings)
+        return "fiscal" if printer_mode(self.settings) == "fiscal" else self.printer_type
 
     def _is_demo_mode(self) -> bool:
         return bool(self.license_service and self.license_service.is_demo_mode())
@@ -2381,9 +2390,10 @@ class TicketPrintRouter:
         58mm roll, 48 for 80mm/FP-700MX - see store_fiscal_printer_width,
         Podešavanja), independent of PRINTER_CONFIG's thermal-printer
         widths used otherwise."""
-        if self.mode() == "fiscal":
+        destination = self.destination()
+        if destination == "fiscal":
             return self.settings.get_int("store_fiscal_printer_width", 40) if self.settings else 40
-        return self.printer.get_width(self.printer_type)
+        return self.printer.get_width(destination)
 
     def destination_configured(self) -> bool:
         # DEMO mode never has a real device to talk to - of either kind -
@@ -2391,24 +2401,24 @@ class TicketPrintRouter:
         # POSService._print_fiscal_receipt/_print_demo_receipt.
         if self._is_demo_mode():
             return True
-        if self.mode() == "fiscal":
+        destination = self.destination()
+        if destination == "fiscal":
             return bool(self.fiscal_device)
-        return self.printer.is_enabled(self.printer_type)
+        return self.printer.is_enabled(destination)
 
     def dispatch(self, ticket_text: str) -> Tuple[bool, str]:
-        """Routes ticket text to wherever the admin configured in
-        store_printer_mode: the fiscal device's free-text printing ("one
-        printer, the fiscal register" stores), or the thermal printer
-        otherwise ("single"/"dual" both print via self.printer_type). In
-        DEMO mode, neither branch ever touches a real device - there may not
+        """Sends ticket text to destination(): the fiscal device's
+        free-text printing, or a thermal printer. In DEMO mode, neither branch ever touches a real device - there may not
         even be one configured, and if there is, it's not hardware this
         software is actually licensed/paired with."""
         if self._is_demo_mode():
             return True, "DEMO režim - nije poslato na štampač"
-        if self.mode() == "fiscal":
-            if self.fiscal_device:
-                return self.fiscal_device.print_free_text(ticket_text)
-        return self.printer.print_text(self.printer_type, ticket_text)
+        destination = self.destination()
+        if destination == "fiscal":
+            if not self.fiscal_device:
+                return False, "Fiskalni uređaj nije podešen"
+            return self.fiscal_device.print_free_text(ticket_text)
+        return self.printer.print_text(destination, ticket_text)
 
 
 class TablePrintService:
@@ -2434,8 +2444,35 @@ class TablePrintService:
         self.fiscal_device = fiscal_device
         self.order_adjustments = order_adjustment_repo
         self.kitchen_log = kitchen_log_repo
-        self._print_router = TicketPrintRouter(printer, settings_repo, fiscal_device, printer_type='kitchen',
-                                                license_service=license_service)
+        self._kitchen_router, self._bar_router, self._bill_router = (
+            TicketPrintRouter(printer, settings_repo, fiscal_device, printer_type=printer_type,
+                              license_service=license_service)
+            for printer_type in ('kitchen', 'bar', 'bill')
+        )
+
+    def _order_routes(self) -> List[Tuple[Tuple[str, ...], TicketPrintRouter]]:
+        """Which item types get an order ticket, and where it prints - one
+        ticket per route. Drinks that print nowhere (no bar printer set up,
+        or orders on the fiscal device) aren't listed, so they are never
+        marked as sent."""
+        mode = printer_mode(self.settings)
+        if mode == 'single':
+            return [(('food', 'drink'), self._kitchen_router)]
+        routes = [(('food',), self._kitchen_router)]
+        if mode == 'dual' and self.printer.is_enabled('bar'):
+            routes.append((('drink',), self._bar_router))
+        return routes
+
+    @staticmethod
+    def _order_ticket(width: int, table_name: str, orders: List[dict],
+                      waiter_name: Optional[str], title_prefix: str = "") -> str:
+        """Titled KUHINJA, ŠANK, or PORUDŽBINA when it has both."""
+        types = {o['item_type'] for o in orders}
+        ticket_type = "all" if len(types) > 1 else "bar" if types == {'drink'} else "kitchen"
+        food_first = sorted(orders, key=lambda o: o['item_type'] != 'food')
+        return OrderTicketPrinter(width=width).generate_ticket(
+            table_name, food_first, ticket_type, waiter_name, title_prefix
+        )
 
     def _table_context(self, table_id: int) -> Tuple[Optional[dict], str]:
         session = self.sessions.get_open_session(table_id)
@@ -2446,13 +2483,13 @@ class TablePrintService:
         return session, table_name
 
     def _ticket_width(self) -> int:
-        return self._print_router.ticket_width()
+        return self._bill_router.ticket_width()
 
     def _print_destination_configured(self) -> bool:
-        return self._print_router.destination_configured()
+        return self._bill_router.destination_configured()
 
     def _dispatch_ticket(self, ticket_text: str) -> Tuple[bool, str]:
-        return self._print_router.dispatch(ticket_text)
+        return self._bill_router.dispatch(ticket_text)
 
     def _order_edit_permission(self) -> str:
         """Same single setting as TableService._order_edit_permission - this
@@ -2462,12 +2499,14 @@ class TablePrintService:
             return 'forbidden'
         return self.settings.get('restaurant_order_edit_permission', 'forbidden')
 
-    def _is_food(self, order: dict) -> bool:
-        """item_type on the raw row is just a snapshot ('other' for any
+    def _printed_item_type(self, order: dict) -> Optional[str]:
+        """'food'/'drink' when this line gets order tickets, else None.
+        item_type on the raw row is just a snapshot ('other' for any
         GUI-added item) - resolve it from the item's category instead, same
         as the normal kitchen-print path. Only works while the row exists."""
         resolved = self.table_service.get_orders_for_print(order['session_id'])
-        return next((o for o in resolved if o['id'] == order['id']), order).get('item_type') == 'food'
+        item_type = next((o for o in resolved if o['id'] == order['id']), order).get('item_type')
+        return item_type if any(item_type in types for types, _ in self._order_routes()) else None
 
     def _log_adjustment(self, order: dict, new_quantity: float, reason: str, changed_by: Optional[int]) -> None:
         """Audit row for a regulated reduction that came with a typed reason."""
@@ -2480,9 +2519,9 @@ class TablePrintService:
             reason=reason, changed_by=changed_by,
         )
 
-    def _storno_reduction(self, order: dict, new_quantity: float, reason: str,
+    def _storno_reduction(self, order: dict, item_type: str, new_quantity: float, reason: str,
                           changed_by: Optional[int], waiter_name: Optional[str]) -> Optional[Dict[str, Any]]:
-        """Tells the kitchen that a food line it already has was reduced:
+        """Tells the kitchen (or bar, for a drink) that a line it already has was reduced:
         voids the old sent amount with a STORNO ticket, then (if anything's
         still wanted) prints a normal ticket for the corrected amount. A
         failed print never undoes the already-confirmed correction - the
@@ -2495,29 +2534,33 @@ class TablePrintService:
             return None
 
         _, table_name = self._table_context_for_session(order['session_id'])
-        ticket_printer = OrderTicketPrinter(width=self._ticket_width())
-        line = {**order, 'item_type': 'food'}
-        tickets = [ticket_printer.generate_kitchen_ticket(
-            table_name, [{**line, 'quantity': sent_quantity}], waiter_name, title_prefix="STORNO"
+        router = next(router for types, router in self._order_routes() if item_type in types)
+        width = router.ticket_width()
+        line = {**order, 'item_type': item_type}
+        tickets = [self._order_ticket(
+            width, table_name, [{**line, 'quantity': sent_quantity}], waiter_name, title_prefix="STORNO"
         )]
         if new_quantity > 0:
-            tickets.append(ticket_printer.generate_kitchen_ticket(
-                table_name, [{**line, 'quantity': new_quantity}], waiter_name
+            tickets.append(self._order_ticket(
+                width, table_name, [{**line, 'quantity': new_quantity}], waiter_name
             ))
 
         printed, message = False, "Štampač nije podešen"
-        if self._print_destination_configured():
+        if router.destination_configured():
             for ticket in tickets:
-                printed, message = self._dispatch_ticket(ticket)
+                printed, message = router.dispatch(ticket)
                 if not printed:
                     break
 
-        if self.kitchen_log:
+        if self.kitchen_log and item_type == 'food':
             self.kitchen_log.add(
                 'storno', table_name, [{**order, 'quantity': sent_quantity - new_quantity}],
                 printed, changed_by, reason,
             )
-        return {"printed": printed, "message": message, "ticket_text": "\n\n".join(tickets)}
+        return {
+            "printed": printed, "message": message, "ticket_text": "\n\n".join(tickets),
+            "destination": "bar" if item_type == 'drink' else "kitchen",
+        }
 
     def _table_context_for_session(self, session_id: int) -> Tuple[Optional[dict], str]:
         session = self.sessions.get_by_id(session_id)
@@ -2553,13 +2596,13 @@ class TablePrintService:
             if permission == 'allowed_with_reason' and not reason.strip():
                 return False, "Potreban je razlog za ovu izmenu porudžbine", None
 
-        is_food = locked_by_sent and self._is_food(order)
+        item_type = self._printed_item_type(order) if locked_by_sent else None
         success, message = self.table_service.update_order_quantity(order_id, new_quantity, is_admin=is_admin)
         if not success:
             return False, message, None
         if being_regulated and reason.strip():
             self._log_adjustment(order, max(new_quantity, 0), reason.strip(), changed_by)
-        storno = self._storno_reduction(order, max(new_quantity, 0), reason.strip(), changed_by, waiter_name) if is_food else None
+        storno = self._storno_reduction(order, item_type, max(new_quantity, 0), reason.strip(), changed_by, waiter_name) if item_type else None
         return True, message, storno
 
     def remove_order(self, order_id: int, is_admin: bool = False, reason: str = "",
@@ -2583,57 +2626,81 @@ class TablePrintService:
             if permission == 'allowed_with_reason' and not reason.strip():
                 return False, "Potreban je razlog za uklanjanje ove porudžbine", None
 
-        is_food = locked_by_sent and self._is_food(order)
+        item_type = self._printed_item_type(order) if locked_by_sent else None
         success, message = self.table_service.remove_order(order_id, is_admin=is_admin)
         if not success:
             return False, message, None
         if being_regulated and reason.strip():
             self._log_adjustment(order, 0, reason.strip(), changed_by)
-        storno = self._storno_reduction(order, 0, reason.strip(), changed_by, waiter_name) if is_food else None
+        storno = self._storno_reduction(order, item_type, 0, reason.strip(), changed_by, waiter_name) if item_type else None
         return True, message, storno
 
     def print_kitchen_incremental(self, table_id: int, waiter_name: Optional[str] = None,
                                   user_id: Optional[int] = None) -> Dict[str, Any]:
-        """Send only not-yet-printed food items to the kitchen printer."""
+        """Send only not-yet-printed items to the printers _order_routes
+        picks. They are independent - if one printer fails, only its items
+        stay unsent."""
         session, table_name = self._table_context(table_id)
         if not session:
             return {"printed": False, "count": 0, "message": "Sto nije otvoren", "ticket_text": ""}
 
-        session_id = session['id']
-        unsent = self.table_service.get_unsent_food_orders(session_id)
-        if not unsent:
-            return {"printed": False, "count": 0, "message": "Nema novih jela za kuhinju", "ticket_text": ""}
+        routes = self._order_routes()
+        sent = [
+            result for item_types, router in routes
+            if (result := self._send_new_orders(session['id'], table_name, item_types, router, waiter_name, user_id))
+        ]
+        if not sent:
+            nothing_new = "Nema novih stavki za kuhinju i šank" if any('drink' in types for types, _ in routes) else "Nema novih jela za kuhinju"
+            return {"printed": False, "count": 0, "message": nothing_new, "ticket_text": ""}
 
-        order_ids = [o['id'] for o in unsent]
-        claimed_ids = self.orders.claim_for_print(order_ids)
+        tickets = [r['ticket_text'] for r in sent if r['ticket_text']]
+        if tickets:
+            self.table_service.save_last_ticket(session['id'], "\n\n".join(tickets))
+        # When something didn't print, show only that ticket - the cashier
+        # must not pass on by hand what the other printer already has.
+        failed = [r['ticket_text'] for r in sent if not r['printed'] and r['ticket_text']]
+        return {
+            "printed": all(r['printed'] for r in sent),
+            "count": sum(r['count'] for r in sent),
+            "message": " | ".join(r['message'] for r in sent),
+            "ticket_text": "\n\n".join(failed or tickets),
+        }
+
+    def _send_new_orders(self, session_id: int, table_name: str, item_types: Tuple[str, ...], router: TicketPrintRouter,
+                         waiter_name: Optional[str], user_id: Optional[int]) -> Optional[Dict[str, Any]]:
+        """One printer's share of print_kitchen_incremental; None = nothing new."""
+        unsent = self.table_service.get_unsent_orders(session_id, item_types)
+        if not unsent:
+            return None
+
+        claimed_ids = self.orders.claim_for_print([o['id'] for o in unsent])
         claimed = [o for o in unsent if o['id'] in claimed_ids]
         if not claimed:
             return {"printed": False, "count": 0, "message": "Stavke je već poslao neko drugi", "ticket_text": ""}
 
-        ticket_printer = OrderTicketPrinter(width=self._ticket_width())
-        ticket_text = ticket_printer.generate_kitchen_ticket(table_name, claimed, waiter_name)
+        ticket_text = self._order_ticket(router.ticket_width(), table_name, claimed, waiter_name)
+        place, sent_to = {
+            ('food',): ("Kuhinja", "Poslato u kuhinju"),
+            ('drink',): ("Šank", "Poslato u šank"),
+        }.get(item_types, ("Štampač", "Poslato na štampač"))
 
-        if not self._print_destination_configured():
-            # No print destination configured (dev/testing without
-            # hardware). The claim stays in place - these items are
-            # considered sent, so they're never shown again on the next
-            # print - only an actual send failure below rolls the claim back.
-            self.orders.mark_sent(claimed_ids)
-            self.table_service.save_last_ticket(session_id, ticket_text)
-            if self.kitchen_log:
-                self.kitchen_log.add('order', table_name, claimed, False, user_id)
-            return {"printed": False, "count": len(claimed), "message": "Štampač nije podešen (prikaz)", "ticket_text": ticket_text}
-
-        success, msg = self._dispatch_ticket(ticket_text)
-        if not success:
-            self.orders.release_claim(claimed_ids)
-            return {"printed": False, "count": len(claimed), "message": msg, "ticket_text": ticket_text}
+        # No print destination configured (dev/testing without hardware):
+        # the claim stays in place - these items are considered sent, so
+        # they're never shown again on the next print - only an actual send
+        # failure rolls the claim back.
+        printed, message = False, "Štampač nije podešen (prikaz)"
+        if router.destination_configured():
+            printed, error = router.dispatch(ticket_text)
+            if not printed:
+                self.orders.release_claim(claimed_ids)
+                return {"printed": False, "count": len(claimed), "message": f"{place}: {error}", "ticket_text": ticket_text}
+            message = f"{sent_to}: {len(claimed)} stavki"
 
         self.orders.mark_sent(claimed_ids)
-        self.table_service.save_last_ticket(session_id, ticket_text)
-        if self.kitchen_log:
-            self.kitchen_log.add('order', table_name, claimed, True, user_id)
-        return {"printed": True, "count": len(claimed), "message": f"Poslato u kuhinju: {len(claimed)} stavki", "ticket_text": ticket_text}
+        food = [o for o in claimed if o['item_type'] == 'food']
+        if self.kitchen_log and food:
+            self.kitchen_log.add('order', table_name, food, printed, user_id)
+        return {"printed": printed, "count": len(claimed), "message": message, "ticket_text": ticket_text}
 
     def build_bill_text(self, session_id: int, table_name: str, waiter_name: Optional[str] = None) -> str:
         orders = self.table_service.get_orders_for_print(session_id)
@@ -2721,14 +2788,14 @@ class TablePrintService:
 class ReportPrintService:
     """Prints a sales report or top-sellers list already generated by
     DailyReportService/ReportService - builds the ticket text and routes it
-    to wherever store_printer_mode says, the same way TablePrintService
+    to wherever store_settings.bill_printer says, the same way TablePrintService
     does for kitchen/bill tickets (see TicketPrintRouter). Doesn't generate
     report data itself - the caller re-derives that server-side and hands
     it over, same as every other report endpoint."""
 
     def __init__(self, printer, settings_repo=None, fiscal_device=None, license_service=None):
         self.settings_repo = settings_repo
-        self._print_router = TicketPrintRouter(printer, settings_repo, fiscal_device, printer_type='kitchen',
+        self._print_router = TicketPrintRouter(printer, settings_repo, fiscal_device, printer_type='bill',
                                                 license_service=license_service)
 
     def _print(self, ticket_text: str) -> Dict[str, Any]:

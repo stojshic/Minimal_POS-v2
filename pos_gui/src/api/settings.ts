@@ -1,6 +1,7 @@
 import api from "./api";
 
 export type PrinterMode = "dual" | "single" | "fiscal";
+export type BillPrinter = "fiscal" | "kitchen" | "bar";
 export type OnScreenKeyboardMode = "off" | "under_search" | "bottom";
 export type PrinterConnection = "lan" | "usb";
 
@@ -18,12 +19,19 @@ export interface StoreSettings {
    * (58mm roll) or 48 (80mm roll, FP-700MX). */
   fiscal_printer_width: 40 | 48;
   printer_mode: PrinterMode;
+  /** Where predracun and reports print. */
+  bill_printer: BillPrinter;
   printer_kitchen_ip: string;
   printer_bar_ip: string;
   printer_kitchen_connection: PrinterConnection;
   printer_kitchen_usb_path: string;
   printer_bar_connection: PrinterConnection;
   printer_bar_usb_path: string;
+  /** Characters per line: 32 (58mm roll) or 48 (80mm roll). */
+  printer_kitchen_width: number;
+  printer_bar_width: number;
+  /** Read-only: whether drinks are printed with the orders. */
+  drink_tickets: boolean;
   /** UI tuned for tapping (big targets, no keyboard shortcuts) vs. a
    * keyboard/mouse-oriented layout. Applies to both shop and restaurant mode. */
   touch_screen_mode: boolean;
@@ -49,12 +57,15 @@ export const settingsApi = {
     fiscal_device_ip: string;
     fiscal_printer_width: 40 | 48;
     printer_mode: PrinterMode;
+    bill_printer: BillPrinter;
     printer_kitchen_ip: string;
     printer_bar_ip: string;
     printer_kitchen_connection: PrinterConnection;
     printer_kitchen_usb_path: string;
     printer_bar_connection: PrinterConnection;
     printer_bar_usb_path: string;
+    printer_kitchen_width: number;
+    printer_bar_width: number;
     touch_screen_mode: boolean;
     use_categories: boolean;
     allow_negative_stock: boolean;
@@ -98,7 +109,7 @@ export const settingsApi = {
 
   getSystemPrinters: (): Promise<{ windows: boolean; printers: string[] }> =>
     api.get("/settings/system-printers").then((r) => r.data),
-  testPrinter: (data: { connection: PrinterConnection; ip: string; usb_path: string }): Promise<{ success: boolean; message: string }> =>
+  testPrinter: (data: { connection: PrinterConnection; ip: string; usb_path: string; width: number }): Promise<{ success: boolean; message: string }> =>
     api.post("/settings/test-printer", data).then((r) => r.data),
 
   testFiscalDeviceConnection: (data: { ip: string; pin?: string }): Promise<FiscalConnectionTestResult> =>
@@ -123,6 +134,9 @@ export interface PosPreferences {
   /** Tap keyboard for the item search box only - "off", docked under
    * Pretraga ("under_search"), or pinned to the screen bottom ("bottom"). */
   on_screen_keyboard: OnScreenKeyboardMode;
+  /** Touch gesture on the payment window; only editable in Settings while
+   * hidden mode is revealed. */
+  secret_double_tap: boolean;
 }
 
 export const DEFAULT_POS_PREFERENCES: PosPreferences = {
@@ -130,6 +144,7 @@ export const DEFAULT_POS_PREFERENCES: PosPreferences = {
   top_sellers_limit: 30,
   quick_amounts: [500, 1000, 2000, 5000],
   on_screen_keyboard: "off",
+  secret_double_tap: true,
 };
 
 /** Keyboard-shortcut actions available on the keyboard-oriented shop Kasa
@@ -152,6 +167,8 @@ export interface ShortcutBindings {
   /** Only shown/editable in Settings when the license's hidden_mode add-on
    * is active - see useFeatures(). */
   reveal_hidden_mode: string;
+  /** Same visibility rules as reveal_hidden_mode. */
+  secret_action: string;
 }
 
 export const DEFAULT_SHORTCUTS: ShortcutBindings = {
@@ -165,4 +182,5 @@ export const DEFAULT_SHORTCUTS: ShortcutBindings = {
   payment_combo: "F7",
   payment_wire_transfer: "F8",
   reveal_hidden_mode: "Ctrl+F12",
+  secret_action: "Minus",
 };

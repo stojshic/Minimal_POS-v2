@@ -17,9 +17,10 @@ class FakePrinter:
 
     def __init__(self):
         self.dispatched = []
+        self.has_bar = False
 
     def is_enabled(self, printer_type):
-        return True
+        return printer_type == "kitchen" or self.has_bar
 
     def get_width(self, printer_type):
         return 32

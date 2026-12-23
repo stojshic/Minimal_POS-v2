@@ -4,7 +4,7 @@ per "Uputstvo za programere.pdf" (Serbia's e-Fiskalizacija / SUF regime).
 
 The device exposes its API directly on the LAN at its own IP address (shown
 on the device screen, mode 5-LPFR) - no vendor driver or relay is required.
-See httpkreator/ for the vendor's own reference docs and example payloads.
+See uputstvo_za_programere.pdf for the vendor's own reference docs.
 """
 from __future__ import annotations
 

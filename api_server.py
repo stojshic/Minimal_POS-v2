@@ -103,7 +103,11 @@ def get_services():
 def get_printer() -> KitchenBarPrinter:
     """Built per use, so a change in Podesavanja (saved by the other server,
     pos_api.py) works without a restart."""
-    return KitchenBarPrinter(store_settings.printer_config(get_services()['settings']))
+    settings = get_services()['settings']
+    printers = store_settings.printer_config(settings)
+    if store_settings.printer_mode(settings) == "single":
+        printers = {**printers, "bar": printers["kitchen"]}  # one printer for both
+    return KitchenBarPrinter(printers)
 
 
 # ============================================================

@@ -32,6 +32,10 @@ export interface SupplierInvoiceItem {
 export interface SupplierLedgerEntry {
   date: string;
   ref: string;
+  /** Only on logged payments: which one, and whose (customer or supplier id
+   * depending on kind) - what deletePayment needs. */
+  payment_id?: number;
+  partner_id?: number;
   kind: "invoice" | "supplier_payment" | "sale" | "payment" | "settled";
   items?: SupplierInvoiceItem[];
   notes?: string;
@@ -76,6 +80,9 @@ export const suppliersApi = {
 
   addPayment: (id: number, data: { amount: number; payment_date: string; notes?: string }): Promise<{ success: boolean; id: number }> =>
     api.post(`/suppliers/${id}/payments`, data).then((r) => r.data),
+
+  deletePayment: (id: number, paymentId: number): Promise<void> =>
+    api.delete(`/suppliers/${id}/payments/${paymentId}`),
 
   getCardPdfBlob: (id: number, range?: CardDateRange): Promise<Blob> =>
     api

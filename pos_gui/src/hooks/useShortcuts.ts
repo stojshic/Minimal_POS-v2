@@ -29,7 +29,7 @@ export function useShortcuts(options?: { enabled?: boolean }) {
     staleTime: 5 * 60_000,
     enabled: options?.enabled ?? true,
   });
-  const bindings = data ?? DEFAULT_SHORTCUTS;
+  const bindings = { ...DEFAULT_SHORTCUTS, ...(data ?? {}) };
 
   function matches(e: KeyboardEvent | React.KeyboardEvent, action: keyof ShortcutBindings): boolean {
     const { modifiers, code } = parseBinding(bindings[action]);

@@ -92,7 +92,7 @@ export interface PrintResult {
 export interface OrderChangeResult {
   success: boolean;
   message: string;
-  storno: PrintResult | null;
+  storno: (PrintResult & { destination?: "kitchen" | "bar" }) | null;
 }
 
 export const tablesApi = {

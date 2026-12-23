@@ -2,8 +2,8 @@ import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { motion } from "framer-motion";
-import { Save, Store, Receipt, ShieldCheck, KeyRound, RefreshCw, Cpu, Printer, Smartphone, Tags, Keyboard, PackageX, Download, LogOut } from "lucide-react";
-import { settingsApi, PosPreferences, DEFAULT_POS_PREFERENCES, PrinterMode, ShortcutBindings, DEFAULT_SHORTCUTS, OnScreenKeyboardMode, PrinterConnection } from "@/api/settings";
+import { Save, Store, Receipt, ShieldCheck, KeyRound, RefreshCw, Cpu, Printer, Smartphone, Tags, Keyboard, Download, LogOut } from "lucide-react";
+import { settingsApi, PosPreferences, DEFAULT_POS_PREFERENCES, PrinterMode, BillPrinter, ShortcutBindings, DEFAULT_SHORTCUTS, OnScreenKeyboardMode, PrinterConnection } from "@/api/settings";
 import { authApi } from "@/api/auth";
 import { licenseApi } from "@/api/license";
 import { updatesApi, UpdateStatus } from "@/api/updates";
@@ -26,6 +26,7 @@ const SHORTCUT_LABELS: Record<keyof ShortcutBindings, string> = {
   payment_combo: "Начин плаћања: Комбо",
   payment_wire_transfer: "Начин плаћања: Уплата",
   reveal_hidden_mode: "Откриј скривени режим",
+  secret_action: "Скривена акција",
 };
 
 const CODE_DISPLAY: Record<string, string> = {
@@ -34,6 +35,7 @@ const CODE_DISPLAY: Record<string, string> = {
   NumpadEnter: "Num Enter",
   NumpadDecimal: "Num .",
   Slash: "/",
+  Minus: "-",
   Backslash: "\\",
   Space: "Space",
 };
@@ -204,14 +206,17 @@ const SettingsPage = () => {
   const [form, setForm] = useState({
     name: "", address: "", pib: "", mb: "", pfr_number: "", pin: "",
     fiscal_device_ip: "", fiscal_printer_width: 40 as 40 | 48, printer_mode: "dual" as PrinterMode,
+    bill_printer: "kitchen" as BillPrinter,
     printer_kitchen_ip: "", printer_bar_ip: "",
     printer_kitchen_connection: "lan" as PrinterConnection, printer_kitchen_usb_path: "",
     printer_bar_connection: "lan" as PrinterConnection, printer_bar_usb_path: "",
+    printer_kitchen_width: 32, printer_bar_width: 32,
   });
   const [topSellersLimit, setTopSellersLimit] = useState<string>(String(DEFAULT_POS_PREFERENCES.top_sellers_limit));
   const [quickAmounts, setQuickAmounts] = useState<number[]>(DEFAULT_POS_PREFERENCES.quick_amounts);
   const [onScreenKeyboard, setOnScreenKeyboard] = useState<OnScreenKeyboardMode>(DEFAULT_POS_PREFERENCES.on_screen_keyboard);
   const [receiptCloseMs, setReceiptCloseMsState] = useState<number>(DEFAULT_POS_PREFERENCES.receipt_close_ms);
+  const [secretDoubleTap, setSecretDoubleTap] = useState<boolean>(DEFAULT_POS_PREFERENCES.secret_double_tap);
 
   const { data: serverSettings, isLoading } = useQuery({
     queryKey: ["settings"],
@@ -230,6 +235,7 @@ const SettingsPage = () => {
       setTopSellersLimit(String(posPrefs.top_sellers_limit));
       setQuickAmounts(posPrefs.quick_amounts);
       setOnScreenKeyboard(posPrefs.on_screen_keyboard);
+      setSecretDoubleTap(posPrefs.secret_double_tap ?? true);
     }
   }, [posPrefs]);
 
@@ -245,6 +251,7 @@ const SettingsPage = () => {
       top_sellers_limit: parseInt(topSellersLimit, 10) || DEFAULT_POS_PREFERENCES.top_sellers_limit,
       quick_amounts: quickAmounts,
       on_screen_keyboard: onScreenKeyboard,
+      secret_double_tap: secretDoubleTap,
       ...next,
     });
   }
@@ -441,7 +448,7 @@ const SettingsPage = () => {
       // meant to be held *with* a base key) - keep waiting for that key
       // instead of saving something like "Ctrl+ControlLeft".
       if (MODIFIER_CODES.has(e.code)) return;
-      const current = shortcuts ?? DEFAULT_SHORTCUTS;
+      const current = { ...DEFAULT_SHORTCUTS, ...(shortcuts ?? {}) };
       shortcutsMutation.mutate({ ...current, [capturingAction as keyof ShortcutBindings]: encodeShortcutBinding(e) });
       setCapturingAction(null);
     }
@@ -461,12 +468,15 @@ const SettingsPage = () => {
         fiscal_device_ip: serverSettings.fiscal_device_ip || "",
         fiscal_printer_width: serverSettings.fiscal_printer_width || 40,
         printer_mode: serverSettings.printer_mode || "dual",
+        bill_printer: serverSettings.bill_printer || "kitchen",
         printer_kitchen_ip: serverSettings.printer_kitchen_ip || "",
         printer_bar_ip: serverSettings.printer_bar_ip || "",
         printer_kitchen_connection: serverSettings.printer_kitchen_connection || "lan",
         printer_kitchen_usb_path: serverSettings.printer_kitchen_usb_path || "",
         printer_bar_connection: serverSettings.printer_bar_connection || "lan",
         printer_bar_usb_path: serverSettings.printer_bar_usb_path || "",
+        printer_kitchen_width: serverSettings.printer_kitchen_width || 32,
+        printer_bar_width: serverSettings.printer_bar_width || 32,
       });
     }
   }, [serverSettings]);
@@ -488,7 +498,7 @@ const SettingsPage = () => {
   });
 
   const testPrinterMutation = useMutation({
-    mutationFn: (data: { connection: PrinterConnection; ip: string; usb_path: string }) => settingsApi.testPrinter(data),
+    mutationFn: (data: { connection: PrinterConnection; ip: string; usb_path: string; width: number }) => settingsApi.testPrinter(data),
     onSuccess: (result) =>
       toast(result.success
         ? { description: "Тест је послат на штампач" }
@@ -517,10 +527,23 @@ const SettingsPage = () => {
     setForm((prev) => ({ ...prev, [field]: value }));
   }
 
+  const billPrinterOptions: { value: BillPrinter; label: string }[] = [
+    { value: "fiscal", label: "Фискални уређај" },
+    ...(form.printer_mode === "dual"
+      ? [
+          { value: "kitchen" as const, label: "Штампач у кухињи" },
+          { value: "bar" as const, label: "Штампач у шанку" },
+        ]
+      : [{ value: "kitchen" as const, label: "Исти штампач као наруџбине" }]),
+  ];
+  // Same fallback as the server: a bar choice means nothing without two printers.
+  const billPrinter = billPrinterOptions.some((o) => o.value === form.bill_printer) ? form.bill_printer : "kitchen";
+
   function renderPrinterChannelFields(channel: "kitchen" | "bar", label: string) {
     const connectionField = channel === "kitchen" ? "printer_kitchen_connection" : "printer_bar_connection";
     const ipField = channel === "kitchen" ? "printer_kitchen_ip" : "printer_bar_ip";
     const usbPathField = channel === "kitchen" ? "printer_kitchen_usb_path" : "printer_bar_usb_path";
+    const widthField = channel === "kitchen" ? "printer_kitchen_width" : "printer_bar_width";
     const connection = form[connectionField];
     const usbPath = form[usbPathField];
     const windowsPrinters = systemPrinters?.windows ? systemPrinters.printers : null;
@@ -573,8 +596,27 @@ const SettingsPage = () => {
             className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground font-mono focus:outline-none focus:border-primary transition-colors touch-target"
           />
         )}
+        <label className="text-xs text-muted-foreground block pt-1">Ширина траке</label>
+        <div className="grid grid-cols-2 gap-2">
+          {[
+            { value: 32, label: "58mm (32 карактера)" },
+            { value: 48, label: "80mm (48 карактера)" },
+          ].map(({ value, label: widthLabel }) => (
+            <button
+              key={value}
+              onClick={() => setForm((prev) => ({ ...prev, [widthField]: value }))}
+              className={`rounded-lg border px-3 py-2.5 text-xs font-medium transition-all touch-target ${
+                form[widthField] === value
+                  ? "border-primary bg-primary/10 text-primary"
+                  : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
+              }`}
+            >
+              {widthLabel}
+            </button>
+          ))}
+        </div>
         <button
-          onClick={() => testPrinterMutation.mutate({ connection, ip: form[ipField], usb_path: usbPath })}
+          onClick={() => testPrinterMutation.mutate({ connection, ip: form[ipField], usb_path: usbPath, width: form[widthField] })}
           disabled={testPrinterMutation.isPending || !(connection === "usb" ? usbPath : form[ipField])}
           className="w-full flex items-center justify-center gap-2 rounded-lg border border-border py-2.5 text-sm font-medium text-foreground hover:bg-muted transition-colors touch-target disabled:opacity-50"
         >
@@ -711,6 +753,30 @@ const SettingsPage = () => {
                     Порт 8086 се увек користи и није потребно уносити га.
                   </p>
                 </div>
+                <div>
+                  <label className="text-xs text-muted-foreground mb-2 block">Ширина траке (за слободан текст)</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {([
+                      { value: 40 as const, label: "58mm (40 карактера)" },
+                      { value: 48 as const, label: "80mm (48 карактера, FP-700MX)" },
+                    ]).map(({ value, label }) => (
+                      <button
+                        key={value}
+                        onClick={() => setForm((prev) => ({ ...prev, fiscal_printer_width: value }))}
+                        className={`rounded-lg border px-3 py-2.5 text-xs font-medium transition-all touch-target ${
+                          form.fiscal_printer_width === value
+                            ? "border-primary bg-primary/10 text-primary"
+                            : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-xs text-muted-foreground/70 mt-1">
+                    Важи за наруџбине, предрачун и извештаје када се штампају на фискалном уређају. Фискалне рачуне уређај сам прилагођава својој траци.
+                  </p>
+                </div>
               </div>
               <button
                 onClick={() => testConnectionMutation.mutate()}
@@ -795,30 +861,6 @@ const SettingsPage = () => {
                   </div>
                 </div>
 
-                {form.printer_mode === "fiscal" && (
-                  <div>
-                    <label className="text-xs text-muted-foreground mb-2 block">Širina trake fiskalnog uređaja</label>
-                    <div className="grid grid-cols-2 gap-2">
-                      {([
-                        { value: 40 as const, label: "58mm (40 karaktera)" },
-                        { value: 48 as const, label: "80mm (48 karaktera, FP-700MX)" },
-                      ]).map(({ value, label }) => (
-                        <button
-                          key={value}
-                          onClick={() => setForm((prev) => ({ ...prev, fiscal_printer_width: value }))}
-                          className={`rounded-lg border px-3 py-2.5 text-sm font-medium transition-all touch-target ${
-                            form.fiscal_printer_width === value
-                              ? "border-primary bg-primary/10 text-primary"
-                              : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
                 {form.printer_mode === "single" && (
                   <div>
                     <label className="text-xs text-muted-foreground mb-1 block">Штампач</label>
@@ -838,6 +880,28 @@ const SettingsPage = () => {
                     </div>
                   </>
                 )}
+
+                {form.printer_mode !== "fiscal" && (
+                  <div>
+                    <label className="text-xs text-muted-foreground mb-2 block">Предрачун и извештаји се штампају на</label>
+                    <div className="grid grid-cols-1 gap-2">
+                      {billPrinterOptions.map(({ value, label }) => (
+                        <button
+                          key={value}
+                          onClick={() => setForm((prev) => ({ ...prev, bill_printer: value }))}
+                          className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target ${
+                            billPrinter === value
+                              ? "border-primary bg-primary/10 text-primary"
+                              : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
+                          }`}
+                        >
+                          {label}
+                          {billPrinter === value && <span className="ml-auto text-xs text-primary font-normal">Активно</span>}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
               <button
                 onClick={() => saveMutation.mutate()}
@@ -856,6 +920,41 @@ const SettingsPage = () => {
             onChangePassword={(current, next) => changePasswordMutation.mutateAsync({ current, next })}
             onChangePin={(current, pin) => changePinMutation.mutateAsync({ current, pin })}
           />
+
+          {/* Keyboard shortcuts - everyone */}
+          <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 }}
+            className="rounded-xl border border-border bg-card p-5 shadow-card">
+            <div className="flex items-center gap-2 mb-5">
+              <Keyboard className="h-4 w-4 text-primary" />
+              <h3 className="font-semibold text-foreground">Кратки тастери тастатуре</h3>
+            </div>
+            <div className="space-y-1.5">
+              {(Object.keys(SHORTCUT_LABELS) as (keyof ShortcutBindings)[])
+                .filter((action) => (action !== "reveal_hidden_mode" && action !== "secret_action") || hiddenModeRevealed)
+                .map((action) => {
+                const current = { ...DEFAULT_SHORTCUTS, ...(shortcuts ?? {}) };
+                const isCapturing = capturingAction === action;
+                return (
+                  <div
+                    key={action}
+                    className="flex items-center justify-between gap-3 rounded-lg border border-border bg-secondary/30 px-3 py-2"
+                  >
+                    <span className="text-sm text-foreground">{SHORTCUT_LABELS[action]}</span>
+                    <button
+                      onClick={() => setCapturingAction(action)}
+                      className={`rounded-md px-3 py-1.5 text-xs font-mono font-semibold transition-colors touch-target ${
+                        isCapturing
+                          ? "bg-primary text-primary-foreground animate-pulse"
+                          : "bg-muted text-foreground hover:bg-primary/15 hover:text-primary"
+                      }`}
+                    >
+                      {isCapturing ? "Притисни тастер..." : formatShortcutCode(current[action])}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </motion.div>
         </div>
 
         <div className="flex flex-col gap-6">
@@ -1076,6 +1175,33 @@ const SettingsPage = () => {
                 </div>
               </div>
 
+              {hiddenModeRevealed && (
+                <div>
+                  <label className="text-xs text-muted-foreground mb-2 flex items-center gap-1.5">
+                    <Smartphone className="h-3.5 w-3.5" /> Двоструки додир на износ
+                  </label>
+                  <div className="grid grid-cols-1 gap-2">
+                    {([
+                      { value: true, label: "Укључено" },
+                      { value: false, label: "Искључено" },
+                    ]).map(({ value, label }) => (
+                      <button
+                        key={String(value)}
+                        onClick={() => { setSecretDoubleTap(value); savePosPrefs({ secret_double_tap: value }); }}
+                        disabled={posPrefsMutation.isPending}
+                        className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target disabled:opacity-50 ${
+                          secretDoubleTap === value
+                            ? "border-primary bg-primary/10 text-primary"
+                            : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {isAdmin && serverSettings && (
                 <>
                   <div className="pt-1 border-t border-border">
@@ -1130,34 +1256,6 @@ const SettingsPage = () => {
 
                   <div>
                     <label className="text-xs text-muted-foreground mb-2 flex items-center gap-1.5">
-                      <PackageX className="h-3.5 w-3.5" /> Продаја на негативним залихама
-                    </label>
-                    <div className="grid grid-cols-1 gap-2">
-                      {([
-                        { value: true, label: "Дозвољено (продаја иде кроз и на 0 или мање залиха)" },
-                        { value: false, label: "Забрањено (продаја се одбија ако нема довољно залиха)" },
-                      ]).map(({ value, label }) => (
-                        <button
-                          key={String(value)}
-                          onClick={() => allowNegativeStockMutation.mutate(value)}
-                          disabled={allowNegativeStockMutation.isPending}
-                          className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target disabled:opacity-50 ${
-                            serverSettings.allow_negative_stock === value
-                              ? "border-primary bg-primary/10 text-primary"
-                              : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
-                          }`}
-                        >
-                          {label}
-                          {serverSettings.allow_negative_stock === value && (
-                            <span className="ml-auto text-xs text-primary font-normal">Активно</span>
-                          )}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="text-xs text-muted-foreground mb-2 flex items-center gap-1.5">
                       <Tags className="h-3.5 w-3.5" /> Користи категорије
                     </label>
                     <div className="grid grid-cols-1 gap-2">
@@ -1185,40 +1283,6 @@ const SettingsPage = () => {
                   </div>
                 </>
               )}
-            </div>
-          </motion.div>
-
-          <motion.div initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 }}
-            className="rounded-xl border border-border bg-card p-5 shadow-card">
-            <div className="flex items-center gap-2 mb-5">
-              <Keyboard className="h-4 w-4 text-primary" />
-              <h3 className="font-semibold text-foreground">Кратки тастери тастатуре</h3>
-            </div>
-            <div className="space-y-1.5">
-              {(Object.keys(SHORTCUT_LABELS) as (keyof ShortcutBindings)[])
-                .filter((action) => action !== "reveal_hidden_mode" || hiddenModeRevealed)
-                .map((action) => {
-                const current = shortcuts ?? DEFAULT_SHORTCUTS;
-                const isCapturing = capturingAction === action;
-                return (
-                  <div
-                    key={action}
-                    className="flex items-center justify-between gap-3 rounded-lg border border-border bg-secondary/30 px-3 py-2"
-                  >
-                    <span className="text-sm text-foreground">{SHORTCUT_LABELS[action]}</span>
-                    <button
-                      onClick={() => setCapturingAction(action)}
-                      className={`rounded-md px-3 py-1.5 text-xs font-mono font-semibold transition-colors touch-target ${
-                        isCapturing
-                          ? "bg-primary text-primary-foreground animate-pulse"
-                          : "bg-muted text-foreground hover:bg-primary/15 hover:text-primary"
-                      }`}
-                    >
-                      {isCapturing ? "Притисни тастер..." : formatShortcutCode(current[action])}
-                    </button>
-                  </div>
-                );
-              })}
             </div>
           </motion.div>
 
@@ -1310,6 +1374,36 @@ const SettingsPage = () => {
                       >
                         {label}
                         {(orderEditPermission?.value ?? "forbidden") === value && (
+                          <span className="ml-auto text-xs text-primary font-normal">Активно</span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {serverSettings && (
+                <div className="mt-5">
+                  <label className="text-xs text-muted-foreground mb-2 block">
+                    Продаја на негативним залихама
+                  </label>
+                  <div className="grid grid-cols-1 gap-2">
+                    {([
+                      { value: true, label: "Дозвољено (продаја иде кроз и на 0 или мање залиха)" },
+                      { value: false, label: "Забрањено (продаја се одбија ако нема довољно залиха)" },
+                    ]).map(({ value, label }) => (
+                      <button
+                        key={String(value)}
+                        onClick={() => allowNegativeStockMutation.mutate(value)}
+                        disabled={allowNegativeStockMutation.isPending}
+                        className={`flex items-center gap-3 rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target disabled:opacity-50 ${
+                          serverSettings.allow_negative_stock === value
+                            ? "border-primary bg-primary/10 text-primary"
+                            : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
+                        }`}
+                      >
+                        {label}
+                        {serverSettings.allow_negative_stock === value && (
                           <span className="ml-auto text-xs text-primary font-normal">Активно</span>
                         )}
                       </button>

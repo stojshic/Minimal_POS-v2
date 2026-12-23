@@ -8,6 +8,8 @@ import { isBudgetUser, isLoyaltyBuyer } from "@/lib/customer";
 import { useHiddenMode } from "@/contexts/HiddenModeContext";
 import { DatePicker } from "@/components/ui/date-picker";
 import { openPdfBlob } from "@/lib/openPdfBlob";
+import { DeletePaymentButton } from "@/components/partners/DeletePaymentButton";
+import { PartnerBalancesButtons } from "@/components/partners/PartnerBalancesButtons";
 import { fmtDate } from "@/lib/format";
 
 interface CustomerForm {
@@ -517,6 +519,7 @@ function CustomerCardDialog({ customer, onClose }: { customer: Customer | null; 
                           : e.kind === "sponsor_settle"
                           ? `Спремно за фискалну продају: ${e.notes || ""}`
                           : e.notes || "Уплата"}
+                        <DeletePaymentButton entry={e} />
                       </td>
                       <td className="px-3 py-2 text-right font-mono text-xs text-destructive">{e.duguje ? fmtMoney(e.duguje) : ""}</td>
                       <td className="px-3 py-2 text-right font-mono text-xs text-success">{e.potrazuje ? fmtMoney(e.potrazuje) : ""}</td>
@@ -598,13 +601,16 @@ const CustomersPage = () => {
           <h1 className="text-2xl font-bold text-foreground font-display">Купци</h1>
           <p className="text-sm text-muted-foreground">{customers.length} купаца</p>
         </div>
-        <button
-          onClick={() => setEditCustomer(null)}
-          className="flex items-center gap-2 rounded-lg gradient-primary px-4 py-2.5 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all touch-target glow-primary"
-        >
-          <UserPlus className="h-4 w-4" />
-          Нови купац
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <PartnerBalancesButtons own="customers" />
+          <button
+            onClick={() => setEditCustomer(null)}
+            className="flex items-center gap-2 rounded-lg gradient-primary px-4 py-2.5 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all touch-target glow-primary"
+          >
+            <UserPlus className="h-4 w-4" />
+            Нови купац
+          </button>
+        </div>
       </div>
 
       <div className="relative">

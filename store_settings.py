@@ -58,8 +58,9 @@ def on_screen_keyboard(settings_repo) -> str:
 
 
 def printer_config(settings_repo) -> Dict[str, Dict[str, Any]]:
-    """Kitchen/bar printers for KitchenBarPrinter. Only the port and the
-    characters per line come from config.py."""
+    """Kitchen/bar printers for KitchenBarPrinter. The port comes from
+    config.py, and so do the characters per line until an admin picks a
+    paper width in Podesavanja."""
     def printer(name: str) -> Dict[str, Any]:
         technical = getattr(config, "PRINTER_CONFIG", {}).get(name, {})
         connection = settings_repo.get(f"store_printer_{name}_connection") or "lan"
@@ -69,12 +70,38 @@ def printer_config(settings_repo) -> Dict[str, Dict[str, Any]]:
             "enabled": bool(usb_path if connection == "usb" else ip),
             "ip": ip,
             "port": technical.get("port", 9100),
-            "width": technical.get("width", 32),
+            "width": settings_repo.get_int(f"store_printer_{name}_width", technical.get("width", 32)),
             "connection": connection,
             "usb_path": usb_path,
         }
 
     return {name: printer(name) for name in PRINTERS}
+
+
+def printer_mode(settings_repo) -> str:
+    """Where orders print: "dual" (kitchen and bar), "single" (one printer
+    for both) or "fiscal" (free text on the fiscal device)."""
+    return (settings_repo.get("store_printer_mode") if settings_repo else None) or "dual"
+
+
+def bill_printer(settings_repo) -> str:
+    """Where predracun and reports print: "fiscal", "kitchen" or "bar".
+    Follows the orders until an admin picks something else. A choice that the
+    current mode has no printer for falls back the same way."""
+    mode = printer_mode(settings_repo)
+    if mode == "fiscal":
+        return "fiscal"
+    chosen = settings_repo.get("store_bill_printer") if settings_repo else None
+    if chosen == "fiscal" or (chosen == "bar" and mode == "dual"):
+        return chosen
+    return "kitchen"
+
+
+def drink_tickets_enabled(settings_repo) -> bool:
+    """Whether drinks are printed with the orders: always on a shared
+    printer, and on a separate bar printer once it is set up."""
+    mode = printer_mode(settings_repo)
+    return mode == "single" or (mode == "dual" and printer_config(settings_repo)["bar"]["enabled"])
 
 
 def fiscal_device_config(settings_repo) -> Dict[str, Any]:

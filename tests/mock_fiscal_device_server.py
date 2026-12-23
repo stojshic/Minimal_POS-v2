@@ -3,8 +3,8 @@ Minimal in-process mock of the Intraster E-SDC REST API, for testing
 fiscal_device.py / fiscal_device_service.py without real hardware.
 
 Implements only the subset of endpoints and behavior our client/service
-actually use - not a full device simulator. See httpkreator/ and
-"Uputstvo za programere.pdf" for the real device's documented behavior.
+actually use - not a full device simulator. See
+uputstvo_za_programere.pdf for the real device's documented behavior.
 """
 from __future__ import annotations
 

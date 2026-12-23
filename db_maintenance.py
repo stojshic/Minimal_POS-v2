@@ -123,6 +123,7 @@ def _delete_invoices(cursor):
 
 def _delete_inventory(cursor):
     cursor.execute("DELETE FROM stock_adjustments")
+    cursor.execute("DELETE FROM price_history")
     cursor.execute("DELETE FROM inventory")
 
 

@@ -32,8 +32,14 @@ from fiscal_device_service import create_fiscal_device_service
 from pdf_kalkulacija import generate_kalkulacija
 from pdf_customer_card import generate_customer_card
 from pdf_supplier_card import generate_supplier_card
+from pdf_partner_balances import generate_partner_balances
+from invoice_changes import (
+    InvoiceChangeService, InvoiceConflictError, InvoiceHeader, InvoiceLine, InvoiceNotFoundError,
+)
+from partner_balances import PartnerKind, build_partner_balances
 from pos_db_layer import (
     Database,
+    PriceConflictError,
     serbian_date_to_iso,
     UserRepository,
     InventoryRepository,
@@ -206,6 +212,7 @@ def get_services() -> dict:
             "inventory":     inv_repo,
             "unified_sales": unified_repo,
             "invoice":       invoice_repo,
+            "invoice_changes": InvoiceChangeService(db),
             "refund_repo":   refund_repo,
             "fiscal_device": fiscal_device,
             "fiscal_invoice": fiscal_invoice_repo,
@@ -311,6 +318,7 @@ class AddInventoryItem(BaseModel):
 class UpdateInventoryItem(BaseModel):
     name: Optional[str] = None
     price: Optional[float] = None
+    expected_price: Optional[float] = None  # price the edit form was opened with
     quantity: Optional[float] = None
     barcode: Optional[str] = None
     category_id: Optional[int] = None
@@ -371,6 +379,15 @@ class CreateInvoice(BaseModel):
     due_date: str = ""
 
 
+class UpdateInvoiceItem(InvoiceItemModel):
+    line_id: Optional[int] = None  # an already saved line of this invoice
+
+
+class UpdateInvoice(CreateInvoice):
+    items: List[UpdateInvoiceItem]
+    date: str
+
+
 def _validate_invoice_required_fields(body: CreateInvoice) -> None:
     """Broj fakture and Dobavljac are both required to receive goods - mirrors
     the disabled Sacuvaj button on the frontend, re-checked here since that's
@@ -425,12 +442,16 @@ class StoreSettingsUpdate(BaseModel):
     fiscal_device_ip: Optional[str] = None
     fiscal_printer_width: Optional[int] = None  # 40 (58mm) or 48 (80mm/FP-700MX)
     printer_mode: Optional[str] = None  # "dual" | "single" | "fiscal"
+    bill_printer: Optional[Literal["fiscal", "kitchen", "bar"]] = None  # predracun + reports
     printer_kitchen_ip: Optional[str] = None
     printer_bar_ip: Optional[str] = None
     printer_kitchen_connection: Optional[str] = None  # "lan" | "usb"
     printer_kitchen_usb_path: Optional[str] = None
     printer_bar_connection: Optional[str] = None  # "lan" | "usb"
     printer_bar_usb_path: Optional[str] = None
+    # Characters per line: 32 (58mm) or 48 (80mm); an older config.py may hold others.
+    printer_kitchen_width: Optional[int] = Field(None, ge=24, le=64)
+    printer_bar_width: Optional[int] = Field(None, ge=24, le=64)
     touch_screen_mode: Optional[bool] = None
     use_categories: Optional[bool] = None
     on_screen_keyboard: Optional[str] = None  # "off" | "under_search" | "bottom"
@@ -442,6 +463,7 @@ class PrinterTestRequest(BaseModel):
     connection: Literal["lan", "usb"]
     ip: str = ""
     usb_path: str = ""
+    width: int = Field(32, ge=24, le=64)
 
 
 class FiscalConnectionTestRequest(BaseModel):
@@ -459,6 +481,9 @@ class PosPreferences(BaseModel):
     quick_amounts: List[int] = [500, 1000, 2000, 5000]
     # None = this user never chose, so the store-wide value applies.
     on_screen_keyboard: Optional[Literal["off", "under_search", "bottom"]] = None
+    # Touch gesture for the hidden payment-window action; the keyboard
+    # binding (secret_action) works regardless of this.
+    secret_double_tap: bool = True
 
 
 class ShortcutBindings(BaseModel):
@@ -483,6 +508,9 @@ class ShortcutBindings(BaseModel):
     # HiddenModeContext never attaches a listener at all, so this binding
     # does nothing regardless of its value.
     reveal_hidden_mode: str = "Ctrl+F12"
+    # Keyboard alternate for the payment window's hidden action; same
+    # visibility rules as reveal_hidden_mode.
+    secret_action: str = "Minus"
 
 
 class PaymentTypeEditPermission(BaseModel):
@@ -1088,12 +1116,13 @@ def list_inventory(
     q: str = Query("", description="Search term"),
     category_id: Optional[int] = Query(None),
     page: int = Query(1, ge=1),
-    per_page: int = Query(50, ge=1, le=200),
+    per_page: Optional[int] = Query(None, ge=1, description="Leave out to get every item"),
     token_data: dict = Depends(verify_token),
 ):
     svc = get_services()
     items = svc["inventory"].get_by_category(category_id, q)
     total = len(items)
+    per_page = per_page or max(1, total)
     start = (page - 1) * per_page
     return {
         "items": items[start: start + per_page],
@@ -1142,16 +1171,25 @@ def update_inventory_item(
     if not existing:
         raise HTTPException(status_code=404, detail="Item not found")
     can_set_quantity = svc["license"].has_feature("quantities")
-    svc["inventory"].update_item(
-        item_id=item_id,
-        name=body.name         if body.name         is not None else existing["item"],
-        barcode=_normalize_barcode(body.barcode) if body.barcode is not None else existing.get("barcode"),
-        price=body.price       if body.price         is not None else existing["price"],
-        quantity=body.quantity if (can_set_quantity and body.quantity is not None) else existing["quantity"],
-        vat_rate=body.vat_rate if body.vat_rate       is not None else existing.get("vat_rate", 0.20),
-        item_type=body.item_type if body.item_type    is not None else existing.get("item_type", "other"),
-        category_id=body.category_id if body.category_id is not None else existing.get("category_id", 1),
-    )
+    try:
+        svc["inventory"].update_item(
+            item_id=item_id,
+            name=body.name         if body.name         is not None else existing["item"],
+            barcode=_normalize_barcode(body.barcode) if body.barcode is not None else existing.get("barcode"),
+            price=body.price       if body.price         is not None else existing["price"],
+            quantity=body.quantity if (can_set_quantity and body.quantity is not None) else existing["quantity"],
+            vat_rate=body.vat_rate if body.vat_rate       is not None else existing.get("vat_rate", 0.20),
+            item_type=body.item_type if body.item_type    is not None else existing.get("item_type", "other"),
+            category_id=body.category_id if body.category_id is not None else existing.get("category_id", 1),
+            expected_price=body.expected_price if body.price is not None else existing["price"],
+            changed_by=token_data.get("user_id"),
+        )
+    except PriceConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Цена је у међувремену промењена са {exc.expected:.2f} на {exc.current:.2f}. "
+                   "Ништа није сачувано - затворите и поново отворите артикал.",
+        )
     return svc["inventory"].get_by_id(item_id)
 
 
@@ -1188,6 +1226,15 @@ def adjust_stock(
     if not success:
         raise HTTPException(status_code=400, detail=message)
     return {"success": True, "message": message, "new_quantity": new_quantity}
+
+
+@app.get("/api/inventory/{item_id}/price-history")
+def get_price_history(
+    item_id: int,
+    token_data: dict = Depends(require_admin),
+):
+    """Admin-only: every recorded price change of one item, newest first."""
+    return get_services()["inventory"].get_price_history(item_id)
 
 
 @app.get("/api/inventory/{item_id}/invoices")
@@ -1910,6 +1957,8 @@ def _build_partner_ledger(svc, customer: Optional[dict], supplier: Optional[dict
                 "date": p["payment_date"],
                 "ref": f"Uplata #{p['id']}",
                 "kind": "payment",
+                "payment_id": p["id"],
+                "partner_id": customer["id"],
                 "notes": p.get("notes") or "",
                 "items": [],
                 "duguje": 0.0,
@@ -1958,6 +2007,8 @@ def _build_partner_ledger(svc, customer: Optional[dict], supplier: Optional[dict
                 "date": p["payment_date"],
                 "ref": f"Uplata #{p['id']}",
                 "kind": "supplier_payment",
+                "payment_id": p["id"],
+                "partner_id": supplier["id"],
                 "notes": p.get("notes") or "",
                 "items": [],
                 "duguje": p["amount"],
@@ -2045,6 +2096,18 @@ def create_customer_payment(
         created_by=token_data.get("user_id"),
     )
     return {"success": True, "id": payment_id}
+
+
+@app.delete("/api/customers/{customer_id}/payments/{payment_id}", status_code=204)
+def delete_customer_payment(
+    customer_id: int,
+    payment_id: int,
+    token_data: dict = Depends(require_admin),
+    _feat: dict = Depends(require_feature("b2b")),
+):
+    """Admin-only correction: undo a payment logged by mistake."""
+    if not get_services()["customer_payment"].delete(customer_id, payment_id):
+        raise HTTPException(status_code=404, detail="Uplata nije pronadjena")
 
 
 @app.get("/api/customers/{customer_id}/sponsor-purchases")
@@ -2265,6 +2328,18 @@ def create_supplier_payment(
     return {"success": True, "id": payment_id}
 
 
+@app.delete("/api/suppliers/{supplier_id}/payments/{payment_id}", status_code=204)
+def delete_supplier_payment(
+    supplier_id: int,
+    payment_id: int,
+    token_data: dict = Depends(require_admin),
+    _feat: dict = Depends(require_feature("quantities")),
+):
+    """Admin-only correction: undo a payment logged by mistake."""
+    if not get_services()["supplier_payment"].delete(supplier_id, payment_id):
+        raise HTTPException(status_code=404, detail="Uplata nije pronadjena")
+
+
 @app.get("/api/suppliers/{supplier_id}/card/pdf")
 def get_supplier_card_pdf(
     supplier_id: int,
@@ -2286,6 +2361,51 @@ def get_supplier_card_pdf(
         content=pdf_bytes,
         media_type="application/pdf",
         headers={"Content-Disposition": f'inline; filename="kartica_dobavljaca_{supplier_id}.pdf"'},
+    )
+
+
+# ============================================================
+# Partner balances (Kartica kupaca / dobavljaca)
+# ============================================================
+
+def _partner_balances(svc, kind: PartnerKind, include_loyalty: bool) -> dict:
+    """Every partner's lifetime balance, sorted by debt. Each half of the
+    list needs the same add-on as its own page."""
+    needed = {"customers": ("b2b",), "suppliers": ("quantities",), "all": ("b2b", "quantities")}[kind]
+    for feature in needed:
+        if not svc["license"].has_feature(feature):
+            raise HTTPException(status_code=403, detail=f"Dodatak \"{feature}\" nije aktivan za ovu licencu")
+    return build_partner_balances(
+        kind,
+        svc["customer"].get_all(include_loyalty=include_loyalty),
+        svc["supplier"].get_all(),
+        lambda customer, supplier: _build_partner_ledger(svc, customer, supplier, None, None),
+    )
+
+
+@app.get("/api/partner-balances")
+def get_partner_balances(
+    kind: PartnerKind = Query("all"),
+    include_loyalty: bool = Query(False),
+    token_data: dict = Depends(require_admin),
+):
+    return _partner_balances(get_services(), kind, include_loyalty)
+
+
+@app.get("/api/partner-balances/pdf")
+def get_partner_balances_pdf(
+    kind: PartnerKind = Query("all"),
+    include_loyalty: bool = Query(False),
+    token_data: dict = Depends(require_admin),
+):
+    svc = get_services()
+    pdf_bytes = generate_partner_balances(
+        kind, _partner_balances(svc, kind, include_loyalty), store=store_settings.store_details(svc["settings"]),
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="kartica_{kind}.pdf"'},
     )
 
 
@@ -2383,7 +2503,7 @@ def create_invoice(
         for i in req.items
     ]
     success, message, invoice_id = svc["pos"].create_invoice_from_items(
-        req.invoice_number, items, req.supplier, req.date, req.due_date
+        req.invoice_number, items, req.supplier, req.date, req.due_date, user_id=token_data.get("user_id"),
     )
     if not success:
         raise HTTPException(status_code=400, detail=message)
@@ -2401,6 +2521,53 @@ def get_invoice(
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
     return invoice
+
+
+def _change_invoice(change):
+    """Runs one InvoiceChangeService call, turning its errors into responses."""
+    try:
+        return change(get_services()["invoice_changes"])
+    except InvoiceNotFoundError:
+        raise HTTPException(status_code=404, detail="Faktura ne postoji")
+    except InvoiceConflictError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@app.put("/api/invoices/{invoice_id}")
+def update_invoice(
+    invoice_id: int,
+    req: UpdateInvoice,
+    token_data: dict = Depends(require_admin),
+    _feat: dict = Depends(require_feature("quantities")),
+):
+    """Admin-only: correct a received invoice; stock follows the difference."""
+    _validate_invoice_required_fields(req)
+    if not req.items or any(not i.item_name.strip() for i in req.items):
+        raise HTTPException(status_code=400, detail="Svaka stavka mora imati naziv, a faktura bar jednu stavku")
+    header = InvoiceHeader(req.invoice_number.strip(), req.supplier.strip(), req.date, req.due_date)
+    lines = [InvoiceLine(**i.dict()) for i in req.items]
+    kept = _change_invoice(lambda s: s.update(invoice_id, header, lines, token_data.get("user_id")))
+    return {"success": True, "price_not_applied": kept}
+
+
+@app.get("/api/invoices/{invoice_id}/delete-preview")
+def preview_delete_invoice(
+    invoice_id: int,
+    token_data: dict = Depends(require_admin),
+    _feat: dict = Depends(require_feature("quantities")),
+):
+    """Stock and price of each item before and after deleting this invoice."""
+    return _change_invoice(lambda s: s.preview_delete(invoice_id))
+
+
+@app.delete("/api/invoices/{invoice_id}")
+def delete_invoice(
+    invoice_id: int,
+    token_data: dict = Depends(require_admin),
+    _feat: dict = Depends(require_feature("quantities")),
+):
+    """Admin-only: delete a received invoice and take its goods off stock."""
+    return _change_invoice(lambda s: s.delete(invoice_id, token_data.get("user_id")))
 
 
 @app.get("/api/invoices/{invoice_id}/pdf")
@@ -2551,10 +2718,12 @@ def get_settings(token_data: dict = Depends(verify_token)):
     printers = store_settings.printer_config(svc["settings"])
     result["fiscal_device_ip"] = svc["settings"].get("store_fiscal_device_ip") or ""
     result["fiscal_printer_width"] = svc["settings"].get_int("store_fiscal_printer_width", 40)
-    result["printer_mode"] = svc["settings"].get("store_printer_mode") or "dual"
+    result["printer_mode"] = store_settings.printer_mode(svc["settings"])
+    result["bill_printer"] = store_settings.bill_printer(svc["settings"])
     for name, printer in printers.items():
-        for field in ("ip", "connection", "usb_path"):
+        for field in ("ip", "connection", "usb_path", "width"):
             result[f"printer_{name}_{field}"] = printer[field]
+    result["drink_tickets"] = store_settings.drink_tickets_enabled(svc["settings"])
     result["touch_screen_mode"] = store_settings.get_flag(svc["settings"], "touch_screen_mode")
     result["use_categories"] = store_settings.get_flag(svc["settings"], "use_categories")
     result["on_screen_keyboard"] = store_settings.on_screen_keyboard(svc["settings"])
@@ -2684,9 +2853,12 @@ def list_system_printers(token_data: dict = Depends(require_admin)):
 def test_printer(req: PrinterTestRequest, token_data: dict = Depends(require_admin)):
     """Prints a short ticket using the values currently in the form, saved or
     not. Deliberately ignores demo mode and store_printer_mode, so it tests
-    the printer itself."""
-    printer = ThermalPrinter(ip=req.ip.strip(), connection=req.connection, usb_path=req.usb_path.strip())
-    success, message = printer.print_ticket("MinimalPOS\nTest štampe: č ć š ž đ\n")
+    the printer itself. The full-width line shows whether the chosen paper
+    width fits: it must fill exactly one row."""
+    printer = ThermalPrinter(
+        ip=req.ip.strip(), width=req.width, connection=req.connection, usb_path=req.usb_path.strip(),
+    )
+    success, message = printer.print_ticket(f"MinimalPOS\nTest štampe: č ć š ž đ\n{'=' * req.width}\n")
     return {"success": success, "message": message}
 
 

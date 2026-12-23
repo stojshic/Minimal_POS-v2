@@ -21,10 +21,10 @@ from config import STORE_CONFIG, SHOP_DEFAULT_CATEGORIES, RESTAURANT_CATEGORIES
 # to "z", ђ/đ to "d", ш/š to "s", and so on for the rest of the alphabet.
 _CYRILLIC_FOLD = {
     "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "ђ": "d", "е": "e",
-    "ж": "z", "з": "z", "и": "i", "ј": "j", "к": "k", "л": "l", "љ": "l",
-    "м": "m", "н": "n", "њ": "n", "о": "o", "п": "p", "р": "r", "с": "s",
+    "ж": "z", "з": "z", "и": "i", "ј": "j", "к": "k", "л": "l", "љ": "lj",
+    "м": "m", "н": "n", "њ": "nj", "о": "o", "п": "p", "р": "r", "с": "s",
     "т": "t", "ћ": "c", "у": "u", "ф": "f", "х": "h", "ц": "c", "ч": "c",
-    "џ": "d", "ш": "s",
+    "џ": "dz", "ш": "s",
 }
 _LATIN_DIACRITIC_FOLD = {"č": "c", "ć": "c", "đ": "d", "š": "s", "ž": "z"}
 _SR_FOLD = {**_CYRILLIC_FOLD, **_LATIN_DIACRITIC_FOLD}
@@ -37,7 +37,28 @@ def fold_sr_text(text: Optional[str]) -> str:
     column and the search term through it."""
     if not text:
         return ""
-    return "".join(_SR_FOLD.get(ch, ch) for ch in text.lower())
+    # "dj" is the common ASCII spelling of đ, so it folds the same way.
+    return "".join(_SR_FOLD.get(ch, ch) for ch in text.lower()).replace("dj", "d")
+
+
+# Letters with a diacritic sort right after their plain letter ("~" is after
+# "z"), so both scripts follow the Serbian alphabet: c, č, ć, d, đ, ... z, ž.
+_SR_SORT = {
+    **_CYRILLIC_FOLD,
+    "č": "c~", "ч": "c~", "ć": "c~~", "ћ": "c~~", "đ": "d~", "ђ": "d~",
+    "š": "s~", "ш": "s~", "ž": "z~", "ж": "z~", "џ": "dz~",
+}
+
+
+def sr_sort_key(text: Optional[str]) -> str:
+    """Serbian alphabetical order, ignoring case. Registered in SQLite as
+    sr_sort, because its own ORDER BY puts Č, Ć, Š, Ž and Đ after Z."""
+    return "".join(_SR_SORT.get(ch, ch) for ch in (text or "").lower())
+
+
+def fold_like(term: str) -> str:
+    """LIKE pattern for a fold_sr() comparison: '%folded term%'."""
+    return f"%{fold_sr_text(term)}%"
 
 
 def serbian_date_to_iso(date_str: str) -> str:
@@ -66,6 +87,7 @@ class Database:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row  # Returns dict-like rows
         conn.create_function("fold_sr", 1, fold_sr_text)
+        conn.create_function("sr_sort", 1, sr_sort_key)
         try:
             yield conn
             conn.commit()
@@ -886,6 +908,25 @@ class Database:
             """)
 
             # ============================================================
+            # Price history (written by InventoryRepository in the same
+            # transaction as the price itself). item is a snapshot.
+            # ============================================================
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS price_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    item_id INTEGER NOT NULL,
+                    item TEXT NOT NULL,
+                    old_price REAL NOT NULL,
+                    new_price REAL NOT NULL,
+                    source TEXT NOT NULL,
+                    reference TEXT NOT NULL DEFAULT '',
+                    changed_by INTEGER,
+                    created_at TEXT NOT NULL
+                )
+            """)
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_price_history_item ON price_history(item_id)")
+
+            # ============================================================
             # Kitchen log (everything sent to, or voided in, the kitchen -
             # see TablePrintService). Item/table are snapshots: table_orders
             # rows are deleted when a line is removed.
@@ -1181,6 +1222,45 @@ def _item_name_match(search_term: str) -> Tuple[str, List[str]]:
     return name_clause, name_params
 
 
+def _term_rank(name: str, term: str) -> int:
+    """0 = the name starts with term, 1 = a later word does, 2 = it is only
+    inside a word, 3 = not in the name (a barcode match). Both folded."""
+    first_word = next((i for i, ch in enumerate(name) if ch.isalnum()), 0)
+    if name.startswith(term) or name.startswith(term, first_word):
+        return 0
+    position = name.find(term)
+    if position < 0:
+        return 3
+    while position >= 0:
+        if not name[position - 1].isalnum():
+            return 1
+        position = name.find(term, position + 1)
+    return 2
+
+
+def _best_matches_first(items: List[Dict[str, Any]], search_term: str) -> List[Dict[str, Any]]:
+    """Orders found items by _term_rank, the first typed word counting most.
+    Equally good matches keep their (alphabetical) order."""
+    terms = [fold_sr_text(term) for term in search_term.split()]
+    if not terms:
+        return items
+
+    def rank(item: Dict[str, Any]) -> List[int]:
+        name = fold_sr_text(item["item"])
+        return [_term_rank(name, term) for term in terms]
+
+    return sorted(items, key=rank)
+
+
+class PriceConflictError(Exception):
+    """The price was changed by someone else since the caller read it."""
+
+    def __init__(self, expected: float, current: float):
+        self.expected = expected
+        self.current = current
+        super().__init__(f"Cena je u međuvremenu promenjena: {expected:.2f} → {current:.2f}")
+
+
 class InventoryRepository:
     """Repository pattern for inventory operations"""
 
@@ -1199,7 +1279,7 @@ class InventoryRepository:
             return dict(row) if row else None
     
     def search(self, search_term: str = "") -> List[Dict[str, Any]]:
-        """Search inventory by item name, including category info"""
+        """Search inventory by item name, best matches first, including category info"""
         match_clause, match_params = _item_name_match(search_term)
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
@@ -1208,10 +1288,10 @@ class InventoryRepository:
                    FROM inventory i
                    LEFT JOIN categories c ON i.category_id = c.id
                    WHERE {match_clause}
-                   ORDER BY i.item""",
+                   ORDER BY sr_sort(i.item), i.item""",
                 match_params
             )
-            return [dict(row) for row in cursor.fetchall()]
+            return _best_matches_first([dict(row) for row in cursor.fetchall()], search_term)
 
     def get_by_barcode(self, barcode: str) -> Optional[Dict[str, Any]]:
         """Get inventory item by barcode"""
@@ -1253,10 +1333,39 @@ class InventoryRepository:
             )
             return cursor.rowcount > 0
     
-    def update_price(self, item_id: int, new_price: float) -> bool:
+    @staticmethod
+    def _begin_price_change(cursor: sqlite3.Cursor, item_id: int, new_price: float, source: str,
+                            changed_by: Optional[int], reference: str = "") -> None:
+        """Records a price change; the caller sets the price on the same
+        cursor. Takes the write lock first so nobody can change it between."""
+        if not cursor.connection.in_transaction:
+            cursor.execute("BEGIN IMMEDIATE")
+        row = cursor.execute("SELECT item, price FROM inventory WHERE id = ?", (item_id,)).fetchone()
+        if row is None or row["price"] == new_price:
+            return
+        cursor.execute(
+            """INSERT INTO price_history (item_id, item, old_price, new_price, source, reference, changed_by, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (item_id, row["item"], row["price"], new_price, source, reference, changed_by,
+             datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        )
+
+    def get_price_history(self, item_id: int) -> List[Dict[str, Any]]:
+        """Every recorded price change of one item, newest first."""
+        with self.db.get_connection() as conn:
+            rows = conn.execute(
+                """SELECT ph.*, COALESCE(NULLIF(u.full_name, ''), u.username) AS changed_by_name
+                   FROM price_history ph LEFT JOIN users u ON u.id = ph.changed_by
+                   WHERE ph.item_id = ? ORDER BY ph.id DESC""",
+                (item_id,)
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def update_price(self, item_id: int, new_price: float, changed_by: Optional[int] = None) -> bool:
         """Update item price"""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
+            self._begin_price_change(cursor, item_id, new_price, "edit", changed_by)
             cursor.execute(
                 """UPDATE inventory 
                    SET price = ?,
@@ -1267,10 +1376,12 @@ class InventoryRepository:
             return cursor.rowcount > 0
     
     def update(self, item_id: int, price: float, quantity_delta: float,
-               vat_rate: Optional[float] = None) -> bool:
-        """Update price and quantity; optionally also vat_rate"""
+               vat_rate: Optional[float] = None, changed_by: Optional[int] = None,
+               invoice_number: str = "") -> bool:
+        """Receive goods: update price and quantity; optionally also vat_rate"""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
+            self._begin_price_change(cursor, item_id, price, "invoice", changed_by, invoice_number)
             if vat_rate is not None:
                 cursor.execute(
                     """UPDATE inventory
@@ -1294,10 +1405,26 @@ class InventoryRepository:
 
     def update_item(self, item_id: int, name: str, barcode: Optional[str],
                     price: float, quantity: float, vat_rate: float,
-                    item_type: str = 'other', category_id: Optional[int] = 1) -> bool:
-        """Update all fields of an inventory item"""
+                    item_type: str = 'other', category_id: Optional[int] = 1,
+                    expected_price: Optional[float] = None, changed_by: Optional[int] = None) -> bool:
+        """Update all fields of an inventory item.
+
+        expected_price is the price the edit form was opened with. If the
+        user left it alone, the stored price stays, whatever it is by now;
+        if they changed it but someone else did too, nothing is saved and
+        PriceConflictError is raised."""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
+            cursor.execute("BEGIN IMMEDIATE")
+            row = cursor.execute("SELECT price FROM inventory WHERE id = ?", (item_id,)).fetchone()
+            if row is None:
+                return False
+            if expected_price is not None:
+                if price == expected_price:
+                    price = row["price"]
+                elif row["price"] not in (expected_price, price):
+                    raise PriceConflictError(expected_price, row["price"])
+            self._begin_price_change(cursor, item_id, price, "edit", changed_by)
             cursor.execute(
                 """UPDATE inventory
                    SET item = ?,
@@ -1332,7 +1459,7 @@ class InventoryRepository:
                        FROM inventory i
                        LEFT JOIN categories c ON i.category_id = c.id
                        WHERE {match_clause}
-                       ORDER BY i.item""",
+                       ORDER BY sr_sort(i.item), i.item""",
                     match_params
                 )
             else:
@@ -1341,10 +1468,10 @@ class InventoryRepository:
                        FROM inventory i
                        LEFT JOIN categories c ON i.category_id = c.id
                        WHERE i.category_id = ? AND {match_clause}
-                       ORDER BY i.item""",
+                       ORDER BY sr_sort(i.item), i.item""",
                     [category_id] + match_params
                 )
-            return [dict(row) for row in cursor.fetchall()]
+            return _best_matches_first([dict(row) for row in cursor.fetchall()], search_term)
 
 
 class CategoryRepository:
@@ -1478,7 +1605,7 @@ class CategoryRepository:
                        FROM inventory i
                        LEFT JOIN categories c ON i.category_id = c.id
                        WHERE fold_sr(i.item) LIKE ?
-                       ORDER BY i.item""",
+                       ORDER BY sr_sort(i.item), i.item""",
                     (folded_term,)
                 )
             else:
@@ -1487,7 +1614,7 @@ class CategoryRepository:
                        FROM inventory i
                        LEFT JOIN categories c ON i.category_id = c.id
                        WHERE i.category_id = ? AND fold_sr(i.item) LIKE ?
-                       ORDER BY i.item""",
+                       ORDER BY sr_sort(i.item), i.item""",
                     (category_id, folded_term)
                 )
             return [dict(row) for row in cursor.fetchall()]
@@ -1537,9 +1664,9 @@ class SalesRepository:
             cursor = conn.cursor()
             cursor.execute(
                 """SELECT * FROM sold_items 
-                   WHERE item LIKE ?
+                   WHERE fold_sr(item) LIKE ?
                    ORDER BY time DESC""",
-                (f"%{search_term}%",)
+                (fold_like(search_term),)
             )
             return [dict(row) for row in cursor.fetchall()]
 
@@ -1627,9 +1754,10 @@ class UnifiedSalesRepository:
                 where.append("(s.customer_id = ? OR s.sponsor_buyer_id = ?)")
                 params.extend([buyer_id, buyer_id])
             if buyer_q:
-                where.append("(c1.name LIKE ? OR c1.company_name LIKE ? OR c1.pib LIKE ? OR c2.name LIKE ? OR s.buyer_pib LIKE ?)")
+                where.append("(fold_sr(c1.name) LIKE ? OR fold_sr(c1.company_name) LIKE ? OR c1.pib LIKE ? OR fold_sr(c2.name) LIKE ? OR s.buyer_pib LIKE ?)")
                 like = f"%{buyer_q}%"
-                params.extend([like, like, like, like, like])
+                folded = fold_like(buyer_q)
+                params.extend([folded, folded, like, folded, like])
             where_sql = ("WHERE " + " AND ".join(where)) if where else ""
             cursor.execute(
                 f"""SELECT s.*, COALESCE(NULLIF(c1.company_name, ''), c1.name, c2.name, s.buyer_pib) AS buyer_name
@@ -2978,24 +3106,24 @@ class CustomerRepository:
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             if loyalty_only:
-                cursor.execute("SELECT * FROM customers WHERE is_loyalty_buyer = 1 ORDER BY name")
+                cursor.execute("SELECT * FROM customers WHERE is_loyalty_buyer = 1 ORDER BY sr_sort(name), name")
             elif include_loyalty:
-                cursor.execute("SELECT * FROM customers ORDER BY name")
+                cursor.execute("SELECT * FROM customers ORDER BY sr_sort(name), name")
             else:
-                cursor.execute("SELECT * FROM customers WHERE is_loyalty_buyer = 0 OR is_loyalty_buyer IS NULL ORDER BY name")
+                cursor.execute("SELECT * FROM customers WHERE is_loyalty_buyer = 0 OR is_loyalty_buyer IS NULL ORDER BY sr_sort(name), name")
             return [dict(row) for row in cursor.fetchall()]
 
     def search(self, search_term: str, include_loyalty: bool = False, loyalty_only: bool = False) -> List[Dict[str, Any]]:
         """Search customers by name or company (same loyalty-visibility rules as get_all)."""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
-            base = "SELECT * FROM customers WHERE (name LIKE ? OR company_name LIKE ?)"
-            params: List[Any] = [f"%{search_term}%", f"%{search_term}%"]
+            base = "SELECT * FROM customers WHERE (fold_sr(name) LIKE ? OR fold_sr(company_name) LIKE ?)"
+            params: List[Any] = [fold_like(search_term), fold_like(search_term)]
             if loyalty_only:
                 base += " AND is_loyalty_buyer = 1"
             elif not include_loyalty:
                 base += " AND (is_loyalty_buyer = 0 OR is_loyalty_buyer IS NULL)"
-            cursor.execute(base + " ORDER BY name", params)
+            cursor.execute(base + " ORDER BY sr_sort(name), name", params)
             return [dict(row) for row in cursor.fetchall()]
     
     def get_by_id(self, customer_id: int) -> Optional[Dict[str, Any]]:
@@ -3155,6 +3283,55 @@ class CustomerPaymentRepository:
             cursor.execute("UPDATE customers SET credit_balance = ? WHERE id = ?", (credit, customer_id))
             return payment_id
 
+    def delete(self, customer_id: int, payment_id: int) -> bool:
+        """Undo a payment logged by mistake, including the bills it settled:
+        its amount comes back out of credit_balance, and while that leaves
+        the balance short, the newest auto-settled bill is reopened (the
+        reverse of create's oldest-first order). Bills with a paid_at were
+        confirmed by hand in History, not by a payment, so they stay paid.
+
+        credit_balance may legitimately end up negative when the settled
+        bills were since removed by the year rollover - the next payment then
+        covers that shortfall first."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT amount FROM customer_payments WHERE id = ? AND customer_id = ?",
+                (payment_id, customer_id)
+            )
+            payment = cursor.fetchone()
+            if not payment:
+                return False
+            cursor.execute("DELETE FROM customer_payments WHERE id = ?", (payment_id,))
+
+            cursor.execute("SELECT credit_balance FROM customers WHERE id = ?", (customer_id,))
+            row = cursor.fetchone()
+            credit = ((row['credit_balance'] if row else 0) or 0) - payment['amount']
+
+            cursor.execute(
+                """SELECT s.id, s.total_amount - CASE WHEN s.sale_type = 'sponsor' THEN COALESCE((
+                              SELECT SUM(r.refund_amount) FROM refunds r
+                              WHERE r.original_sale_id = s.id
+                                AND r.reason IN ('sponsor_return', 'sponsor_settle')), 0)
+                          ELSE 0 END AS owed
+                   FROM sales s
+                   WHERE s.paid = 1 AND s.paid_at IS NULL
+                     AND ((s.customer_id = ? AND s.payment_type = 'wire_transfer')
+                       OR (s.sponsor_buyer_id = ? AND s.sale_type = 'sponsor'))
+                   ORDER BY s.created_at DESC, s.id DESC""",
+                (customer_id, customer_id)
+            )
+            for bill in cursor.fetchall():
+                if credit > -0.005:  # float dust, not a real shortfall
+                    break
+                if bill['owed'] <= 0:
+                    continue
+                cursor.execute("UPDATE sales SET paid = 0 WHERE id = ?", (bill['id'],))
+                credit += bill['owed']
+
+            cursor.execute("UPDATE customers SET credit_balance = ? WHERE id = ?", (credit, customer_id))
+            return True
+
     def get_all(self, customer_id: int, start: Optional[str] = None, end: Optional[str] = None) -> List[Dict[str, Any]]:
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
@@ -3192,15 +3369,15 @@ class SupplierRepository:
     def get_all(self) -> List[Dict[str, Any]]:
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM suppliers ORDER BY name")
+            cursor.execute("SELECT * FROM suppliers ORDER BY sr_sort(name), name")
             return [dict(row) for row in cursor.fetchall()]
 
     def search(self, search_term: str) -> List[Dict[str, Any]]:
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT * FROM suppliers WHERE name LIKE ? ORDER BY name",
-                (f"%{search_term}%",)
+                "SELECT * FROM suppliers WHERE fold_sr(name) LIKE ? ORDER BY sr_sort(name), name",
+                (fold_like(search_term),)
             )
             return [dict(row) for row in cursor.fetchall()]
 
@@ -3299,6 +3476,16 @@ class SupplierPaymentRepository:
                 (supplier_id, amount, payment_date, notes, created_by)
             )
             return cursor.lastrowid
+
+    def delete(self, supplier_id: int, payment_id: int) -> bool:
+        """Remove a payment logged by mistake."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM supplier_payments WHERE id = ? AND supplier_id = ?",
+                (payment_id, supplier_id)
+            )
+            return cursor.rowcount > 0
 
     def get_all(self, supplier_id: int, start: Optional[str] = None, end: Optional[str] = None) -> List[Dict[str, Any]]:
         with self.db.get_connection() as conn:

@@ -11,6 +11,8 @@ import { QuantityPromptDialog } from "@/components/pos/QuantityPromptDialog";
 import { OnScreenKeyboard } from "@/components/pos/OnScreenKeyboard";
 import { useEscapeToClose } from "@/hooks/useEscapeToClose";
 import { PaymentDialog } from "@/components/pos/PaymentDialog";
+import { LoyaltyBuyerList } from "@/components/pos/LoyaltyBuyerList";
+import { useBuyerTypeahead } from "@/hooks/useBuyerTypeahead";
 import { inventoryApi, Category, InventoryItem, TopSellerItem } from "@/api/inventory";
 import { tablesApi, TablePayment, TableOrderItem, OrderChangeResult } from "@/api/tables";
 import { customersApi } from "@/api/customers";
@@ -64,7 +66,6 @@ const TableOrderPage = () => {
   const [receiptJournal, setReceiptJournal] = useState<string | null>(null);
   const [receiptSaleId, setReceiptSaleId] = useState<number | null>(null);
   const [internalConfirmOpen, setInternalConfirmOpen] = useState(false);
-  const [loyaltyBuyerId, setLoyaltyBuyerId] = useState<number | null>(null);
   const [pendingQuantityProduct, setPendingQuantityProduct] = useState<Product | null>(null);
   const [editingOrderItem, setEditingOrderItem] = useState<TableOrderItem | null>(null);
   const [searchFocused, setSearchFocused] = useState(false);
@@ -149,7 +150,7 @@ const TableOrderPage = () => {
 
   const { data: inventoryData } = useQuery({
     queryKey: ["inventory", search, categoryId],
-    queryFn: () => inventoryApi.list({ q: search, category_id: categoryId, per_page: 200 }),
+    queryFn: () => inventoryApi.list({ q: search, category_id: categoryId }),
     placeholderData: (prev: any) => prev,
     enabled: !isHome,
   });
@@ -173,6 +174,7 @@ const TableOrderPage = () => {
   );
 
   function sortPinnedFirst(list: Product[]): Product[] {
+    if (search.trim()) return list; // the server puts the best matches first
     const pinned = list.filter((p) => pinnedIds.has(Number(p.id)));
     const rest = list.filter((p) => !pinnedIds.has(Number(p.id)));
     return [...pinned, ...rest];
@@ -225,9 +227,10 @@ const TableOrderPage = () => {
   function handleOrderChanged({ storno }: OrderChangeResult) {
     invalidateOrder();
     if (!storno) return;
+    const [sentTo, tell] = storno.destination === "bar" ? ["у шанк", "шанку"] : ["у кухињу", "кухињи"];
     toast(storno.printed
-      ? { description: "Сторно послат у кухињу" }
-      : { variant: "destructive", description: `Сторно није одштампан - јавите кухињи! (${storno.message})` });
+      ? { description: `Сторно послат ${sentTo}` }
+      : { variant: "destructive", description: `Сторно није одштампан - јавите ${tell}! (${storno.message})` });
     if (!storno.printed || licenseStatus?.demo_mode) {
       setPreview({ text: storno.ticket_text, title: licenseStatus?.demo_mode ? "Преглед (DEMO режим)" : "Сторно није одштампан" });
     }
@@ -316,13 +319,13 @@ const TableOrderPage = () => {
     onError: (e: any) => onErr(e, "Грешка при штампању"),
   });
   const settleInternalMutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (buyerId: number | null) =>
       tablesApi.settleInternal(id, {
         payment_type: "cash",
         cash_amount: total,
         amount_tendered: total,
         change_given: 0,
-        sponsor_buyer_id: loyaltyBuyerId,
+        sponsor_buyer_id: buyerId,
       }),
     onSuccess: () => {
       toast({ description: "Сто ослобођен" });
@@ -481,10 +484,30 @@ const TableOrderPage = () => {
     return n.toLocaleString("sr-RS", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
-  const unsentFoodCount = items.filter((it) => it.status === "ordered" && it.item_type === "food").length;
+  // Drinks are only sent when the store has a printer for them.
+  const drinkTickets = settings?.drink_tickets ?? false;
+  const unsentCount = items.filter(
+    (it) => it.status === "ordered" && (it.item_type === "food" || (drinkTickets && it.item_type === "drink")),
+  ).length;
 
   useEscapeToClose(!!preview, () => setPreview(null));
   useEscapeToClose(!!receiptJournal, () => { setReceiptJournal(null); setReceiptSaleId(null); finishTableSession(); });
+  const confirmInternal = (buyerId: number | null) => {
+    if (settleInternalMutation.isPending) return;
+    setInternalConfirmOpen(false);
+    settleInternalMutation.mutate(buyerId);
+  };
+  const { filter: buyerFilter, visible: visibleBuyers, selectedId: selectedBuyerId, pick: pickBuyer } =
+    useBuyerTypeahead({ open: internalConfirmOpen, buyers: loyaltyBuyers, onConfirm: confirmInternal });
+
+  const secretPaymentAction =
+    features.hidden_mode && items.length > 0
+      ? () => {
+          setPaymentOpen(false);
+          setInternalConfirmOpen(true);
+        }
+      : undefined;
+
   useEscapeToClose(internalConfirmOpen, () => setInternalConfirmOpen(false));
   useEscapeToClose(!!reasonPrompt, () => setReasonPrompt(null));
 
@@ -547,15 +570,15 @@ const TableOrderPage = () => {
           <div className="flex items-center gap-1.5">
             <button
               onClick={() => printKitchenMutation.mutate()}
-              disabled={printKitchenMutation.isPending || unsentFoodCount === 0}
-              title="Пошаљи нова јела у кухињу"
+              disabled={printKitchenMutation.isPending || unsentCount === 0}
+              title={drinkTickets ? "Пошаљи нове ставке у кухињу и шанк" : "Пошаљи нова јела у кухињу"}
               className="relative flex items-center gap-1 rounded-md bg-secondary px-2 py-1.5 text-xs font-medium text-secondary-foreground hover:bg-muted transition-colors touch-target disabled:opacity-30 disabled:cursor-not-allowed"
             >
               <ChefHat className="h-3.5 w-3.5" />
-              Кухиња
-              {unsentFoodCount > 0 && (
+              {drinkTickets ? "Кухиња/шанк" : "Кухиња"}
+              {unsentCount > 0 && (
                 <span className="absolute -top-1.5 -right-1.5 h-4 min-w-4 px-1 rounded-full bg-primary text-primary-foreground text-[10px] leading-4 text-center">
-                  {unsentFoodCount}
+                  {unsentCount}
                 </span>
               )}
             </button>
@@ -672,7 +695,7 @@ const TableOrderPage = () => {
             </button>
             {revealed && (
               <button
-                onClick={() => { setLoyaltyBuyerId(null); setInternalConfirmOpen(true); }}
+                onClick={() => setInternalConfirmOpen(true)}
                 disabled={items.length === 0}
                 title="Продаја без рачуна"
                 className="rounded-lg bg-amber-500/15 px-4 text-amber-500 hover:bg-amber-500/25 transition-colors touch-target disabled:opacity-30 disabled:cursor-not-allowed"
@@ -699,15 +722,8 @@ const TableOrderPage = () => {
         total={total}
         onClose={() => setPaymentOpen(false)}
         onConfirm={handlePay}
-        onSecretDoubleTap={
-          features.hidden_mode && items.length > 0
-            ? () => {
-                setPaymentOpen(false);
-                setLoyaltyBuyerId(null);
-                setInternalConfirmOpen(true);
-              }
-            : undefined
-        }
+        onSecretDoubleTap={secretPaymentAction}
+        onSecretKey={secretPaymentAction}
       />
 
       <AnimatePresence>
@@ -784,7 +800,7 @@ const TableOrderPage = () => {
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm rounded-2xl border border-border bg-card shadow-card overflow-hidden p-6 space-y-4"
+              className="w-full max-w-lg rounded-2xl border border-border bg-card shadow-card overflow-hidden p-6 space-y-4"
             >
               <h3 className="text-lg font-bold text-foreground font-display">Затворити сто?</h3>
               <p className="text-sm text-muted-foreground">
@@ -792,28 +808,7 @@ const TableOrderPage = () => {
               </p>
 
               {loyaltyBuyers.length > 0 && (
-                <div className="space-y-1.5">
-                  <button
-                    onClick={() => setLoyaltyBuyerId(null)}
-                    className={`w-full flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-left transition-colors ${
-                      loyaltyBuyerId === null ? "bg-primary/20 border border-primary" : "bg-secondary/50 hover:bg-secondary"
-                    }`}
-                  >
-                    Без купца
-                  </button>
-                  {loyaltyBuyers.map((b) => (
-                    <button
-                      key={b.id}
-                      onClick={() => setLoyaltyBuyerId(b.id)}
-                      className={`w-full flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-left transition-colors ${
-                        loyaltyBuyerId === b.id ? "bg-primary/20 border border-primary" : "bg-secondary/50 hover:bg-secondary"
-                      }`}
-                    >
-                      <Crown className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-                      {b.name}
-                    </button>
-                  ))}
-                </div>
+                <LoyaltyBuyerList buyers={visibleBuyers} filter={buyerFilter} selectedId={selectedBuyerId} onPick={pickBuyer} />
               )}
 
               <div className="flex gap-3">
@@ -825,8 +820,7 @@ const TableOrderPage = () => {
                 </button>
                 <button
                   onClick={() => {
-                    setInternalConfirmOpen(false);
-                    settleInternalMutation.mutate();
+                    confirmInternal(selectedBuyerId);
                   }}
                   disabled={settleInternalMutation.isPending}
                   className="flex-1 rounded-lg gradient-primary py-2.5 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all disabled:opacity-50 touch-target glow-primary"

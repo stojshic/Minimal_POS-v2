@@ -7,6 +7,8 @@ import { ProductGrid } from "@/components/pos/ProductGrid";
 import { ProductList } from "@/components/pos/ProductList";
 import { CartPanel } from "@/components/pos/CartPanel";
 import { PaymentDialog } from "@/components/pos/PaymentDialog";
+import { LoyaltyBuyerList } from "@/components/pos/LoyaltyBuyerList";
+import { useBuyerTypeahead } from "@/hooks/useBuyerTypeahead";
 import { QuantityPromptDialog } from "@/components/pos/QuantityPromptDialog";
 import { OnScreenKeyboard } from "@/components/pos/OnScreenKeyboard";
 import { useEscapeToClose } from "@/hooks/useEscapeToClose";
@@ -208,16 +210,12 @@ function InternalSaleDialog({
   onConfirm: (loyaltyBuyerId: number | null) => void;
   loading: boolean;
 }) {
-  const [loyaltyBuyerId, setLoyaltyBuyerId] = useState<number | null>(null);
   const { data: loyaltyBuyers = [] } = useQuery({
     queryKey: ["loyalty-buyers"],
     queryFn: () => customersApi.list(undefined, { loyaltyOnly: true }),
     enabled: open,
   });
-
-  useEffect(() => {
-    if (open) setLoyaltyBuyerId(null);
-  }, [open]);
+  const { filter, visible, selectedId, pick } = useBuyerTypeahead({ open, buyers: loyaltyBuyers, onConfirm });
 
   useEscapeToClose(open, onClose);
 
@@ -241,7 +239,7 @@ function InternalSaleDialog({
           animate={{ scale: 1, opacity: 1 }}
           exit={{ scale: 0.95, opacity: 0 }}
           onClick={(e) => e.stopPropagation()}
-          className="w-full max-w-sm rounded-2xl border border-border bg-card shadow-card overflow-hidden p-6 space-y-4"
+          className="w-full max-w-lg rounded-2xl border border-border bg-card shadow-card overflow-hidden p-6 space-y-4"
         >
           <h3 className="text-lg font-bold text-foreground font-display">Продаја без рачуна?</h3>
           <p className="text-sm text-muted-foreground">
@@ -249,28 +247,7 @@ function InternalSaleDialog({
           </p>
 
           {loyaltyBuyers.length > 0 && (
-            <div className="space-y-1.5">
-              <button
-                onClick={() => setLoyaltyBuyerId(null)}
-                className={`w-full flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-left transition-colors ${
-                  loyaltyBuyerId === null ? "bg-primary/20 border border-primary" : "bg-secondary/50 hover:bg-secondary"
-                }`}
-              >
-                Без купца
-              </button>
-              {loyaltyBuyers.map((b) => (
-                <button
-                  key={b.id}
-                  onClick={() => setLoyaltyBuyerId(b.id)}
-                  className={`w-full flex items-center gap-2 rounded-lg px-3 py-2 text-sm text-left transition-colors ${
-                    loyaltyBuyerId === b.id ? "bg-primary/20 border border-primary" : "bg-secondary/50 hover:bg-secondary"
-                  }`}
-                >
-                  <Crown className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-                  {b.name}
-                </button>
-              ))}
-            </div>
+            <LoyaltyBuyerList buyers={visible} filter={filter} selectedId={selectedId} onPick={pick} />
           )}
 
           <div className="flex gap-3">
@@ -281,7 +258,7 @@ function InternalSaleDialog({
               Откажи
             </button>
             <button
-              onClick={() => onConfirm(loyaltyBuyerId)}
+              onClick={() => onConfirm(selectedId)}
               disabled={loading}
               className="flex-1 rounded-lg gradient-primary py-2.5 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all disabled:opacity-50 touch-target glow-primary"
             >
@@ -341,7 +318,7 @@ const Index = () => {
   const { data: inventoryData } = useQuery({
     queryKey: ["inventory", search, effectiveCategoryId],
     queryFn: () =>
-      inventoryApi.list({ q: search, category_id: effectiveCategoryId, per_page: 200 }),
+      inventoryApi.list({ q: search, category_id: effectiveCategoryId }),
     placeholderData: (prev: any) => prev,
     enabled: !isTopSellers,
   });
@@ -383,6 +360,7 @@ const Index = () => {
   }
 
   function sortPinnedFirst(items: Product[]): Product[] {
+    if (search.trim()) return items; // the server puts the best matches first
     const pinned = items.filter((p) => pinnedIds.has(Number(p.id)));
     const rest = items.filter((p) => !pinnedIds.has(Number(p.id)));
     return [...pinned, ...rest];
@@ -591,6 +569,14 @@ const Index = () => {
     }
   }
 
+  const secretPaymentAction =
+    revealed && cart.items.length > 0
+      ? () => {
+          setPaymentOpen(false);
+          setInternalSaleOpen(true);
+        }
+      : undefined;
+
   const internalSaleMutation = useMutation({
     mutationFn: (loyaltyBuyerId: number | null) =>
       salesApi.createInternal(
@@ -733,7 +719,7 @@ const Index = () => {
         open={internalSaleOpen}
         total={cart.total}
         onClose={() => setInternalSaleOpen(false)}
-        onConfirm={(loyaltyBuyerId) => internalSaleMutation.mutate(loyaltyBuyerId)}
+        onConfirm={(loyaltyBuyerId) => { if (!internalSaleMutation.isPending) internalSaleMutation.mutate(loyaltyBuyerId); }}
         loading={internalSaleMutation.isPending}
       />
 
@@ -752,6 +738,8 @@ const Index = () => {
         total={cart.total}
         onClose={() => setPaymentOpen(false)}
         onConfirm={handleConfirm}
+        onSecretDoubleTap={secretPaymentAction}
+        onSecretKey={secretPaymentAction}
       />
 
       <SaleReceiptDialog

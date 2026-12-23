@@ -1,9 +1,11 @@
+import { foldSerbian } from "@/lib/foldSerbian";
 import { marzaFromProdajnaVrednost, prodajnaVrednostFromMarza } from "@/lib/marza";
 import { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Plus, Trash2, FileText, Search, History, X, Printer } from "lucide-react";
+import { Plus, Trash2, Pencil, FileText, Search, History, X, Printer } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { invoicesApi, InvoiceHeader } from "@/api/invoices";
+import { invoicesApi, InvoiceDetails, InvoiceHeader } from "@/api/invoices";
+import { DeleteInvoiceDialog } from "@/components/DeleteInvoiceDialog";
 import { inventoryApi, InventoryItem as InventoryApiItem } from "@/api/inventory";
 import { suppliersApi, Supplier } from "@/api/suppliers";
 import { useToast } from "@/hooks/use-toast";
@@ -131,8 +133,14 @@ function InvoiceDetailsDialog({ invoiceId, onClose }: { invoiceId: number | null
   );
 }
 
-function InvoiceHistoryTab() {
+interface InvoiceHistoryTabProps {
+  onEdit: (invoiceId: number) => void;
+  onDeleted: (invoiceId: number) => void;
+}
+
+function InvoiceHistoryTab({ onEdit, onDeleted }: InvoiceHistoryTabProps) {
   const [openId, setOpenId] = useState<number | null>(null);
+  const [deleting, setDeleting] = useState<InvoiceHeader | null>(null);
   const { data: invoices = [], isLoading } = useQuery({
     queryKey: ["invoices"],
     queryFn: () => invoicesApi.list(),
@@ -150,15 +158,16 @@ function InvoiceHistoryTab() {
             <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground">Датум</th>
             <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground">Време</th>
             <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground">Валута</th>
+            <th className="px-4 py-3 w-24"></th>
           </tr>
         </thead>
         <tbody>
           {isLoading && (
-            <tr><td colSpan={5} className="text-center py-8 text-muted-foreground text-sm">Учитавање...</td></tr>
+            <tr><td colSpan={6} className="text-center py-8 text-muted-foreground text-sm">Учитавање...</td></tr>
           )}
           {!isLoading && sorted.length === 0 && (
             <tr>
-              <td colSpan={5}>
+              <td colSpan={6}>
                 <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
                   <History className="h-12 w-12 mb-3 opacity-30" />
                   <p className="text-sm">Нема сачуваних фактура</p>
@@ -171,7 +180,7 @@ function InvoiceHistoryTab() {
               key={inv.id}
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
-              transition={{ delay: idx * 0.02 }}
+              transition={{ delay: Math.min(idx, 20) * 0.02 }}
               onClick={() => setOpenId(inv.id)}
               className="border-t border-border hover:bg-secondary/30 transition-colors cursor-pointer"
             >
@@ -180,11 +189,30 @@ function InvoiceHistoryTab() {
               <td className="px-4 py-3 text-muted-foreground">{inv.date}</td>
               <td className="px-4 py-3 text-muted-foreground">{inv.time}</td>
               <td className="px-4 py-3 text-muted-foreground">{inv.due_date || "—"}</td>
+              <td className="px-4 py-2" onClick={(e) => e.stopPropagation()}>
+                <div className="flex justify-end gap-1">
+                  <button onClick={() => onEdit(inv.id)} title="Измени фактуру"
+                    className="rounded-md p-2 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors">
+                    <Pencil className="h-4 w-4" />
+                  </button>
+                  <button onClick={() => setDeleting(inv)} title="Обриши фактуру"
+                    className="rounded-md p-2 text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors">
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </td>
             </motion.tr>
           ))}
         </tbody>
       </table>
       <InvoiceDetailsDialog invoiceId={openId} onClose={() => setOpenId(null)} />
+      {deleting && (
+        <DeleteInvoiceDialog
+          invoice={deleting}
+          onClose={() => setDeleting(null)}
+          onDeleted={() => { onDeleted(deleting.id); setDeleting(null); }}
+        />
+      )}
     </div>
   );
 }
@@ -200,6 +228,33 @@ interface InvoiceItem {
   prodajnaVrednost: number; // Prodajna vrednost (total selling value) - click-to-override
   nabavnaCena: number; // derived = nabavnaVrednost / quantity, click-to-override
   prodajnaCena: number; // derived = prodajnaVrednost / quantity - tab stop 4, usually hand-rounded
+  /** Picked from Zalihe: its Продајна цена only changes when the user edits
+   * it or Маржа - quantity and purchase edits recompute Маржа instead. */
+  existing?: boolean;
+  /** Set on the rows of a saved invoice that is being changed. */
+  lineId?: number;
+}
+
+function rowsFromInvoice(details: InvoiceDetails): InvoiceItem[] {
+  return details.items.map((line) => {
+    const nabavnaCena = line.purchase_price ?? 0;
+    const nabavnaVrednost = round2(nabavnaCena * line.quantity);
+    const vatRate = round2((line.vat_rate ?? 0.2) * 100);
+    return {
+      id: `line-${line.id}`,
+      lineId: line.id,
+      existing: true,
+      barcode: line.barcode ?? "",
+      name: line.item,
+      quantity: line.quantity,
+      vatRate,
+      nabavnaVrednost,
+      nabavnaCena,
+      marza: marzaFromProdajnaVrednost(line.total, nabavnaVrednost, vatRate),
+      prodajnaCena: line.price,
+      prodajnaVrednost: line.total,
+    };
+  });
 }
 
 function cenaFromVrednost(vrednost: number, quantity: number): number {
@@ -223,6 +278,12 @@ function prodajnaFromMarza(
   return { prodajnaVrednost, prodajnaCena: cenaFromVrednost(prodajnaVrednost, quantity) };
 }
 
+/** For an existing item: hold Продајна цена, bring the total and Маржа in line. */
+function withPriceKept(item: InvoiceItem): InvoiceItem {
+  const prodajnaVrednost = item.prodajnaCena * item.quantity;
+  return { ...item, prodajnaVrednost, marza: marzaFromProdajnaVrednost(prodajnaVrednost, item.nabavnaVrednost, item.vatRate) };
+}
+
 // "Valuta placanja" (due date) auto-populates one week after the receiving
 // date - plain ISO (YYYY-MM-DD) arithmetic, matching DatePicker's format.
 // Reads back the LOCAL date fields (not toISOString, which converts to UTC
@@ -239,8 +300,14 @@ function addDays(isoDate: string, days: number): string {
 // invoice.date/due_date are stored dd.mm.yyyy (matching every other date on
 // this invoice), while the DatePicker works in ISO - convert at the boundary.
 function isoToSerbianDate(isoDate: string): string {
+  if (!isoDate) return "";
   const [y, m, d] = isoDate.split("-");
   return `${d}.${m}.${y}`;
+}
+
+function serbianToIsoDate(date: string): string {
+  const [d, m, y] = date.split(".");
+  return y ? `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}` : "";
 }
 
 // Plain number field with no spinner arrows (ПДВ keeps its normal <select>).
@@ -261,6 +328,8 @@ const InvoicePage = () => {
   const qc = useQueryClient();
   const [tab, setTab] = useState<"new" | "history">("new");
   const [items, setItems] = useState<InvoiceItem[]>([]);
+  // The saved invoice being changed; null while entering a new one.
+  const [editing, setEditing] = useState<{ id: number; number: string } | null>(null);
   const [supplier, setSupplier] = useState("");
   const [supplierResults, setSupplierResults] = useState<Supplier[] | null>(null);
   const [newSupplierForm, setNewSupplierForm] = useState<NewSupplierForm | null>(null);
@@ -282,7 +351,7 @@ const InvoicePage = () => {
   // adjustable afterward via its own picker.
   function handleInvoiceDateChange(value: string) {
     setInvoiceDate(value);
-    setDueDate(addDays(value, 7));
+    if (!editing) setDueDate(addDays(value, 7));
   }
 
   function setFieldRef(itemId: string, field: RowField) {
@@ -318,8 +387,8 @@ const InvoicePage = () => {
   }
 
   const saveMutation = useMutation({
-    mutationFn: () =>
-      invoicesApi.create({
+    mutationFn: () => {
+      const input = {
         invoice_number: invoiceNumber.trim(),
         supplier: supplier.trim(),
         date: isoToSerbianDate(invoiceDate),
@@ -331,17 +400,59 @@ const InvoicePage = () => {
           barcode: i.barcode || undefined,
           vat_rate: i.vatRate / 100,
           purchase_price: i.nabavnaCena,
+          line_id: i.lineId,
         })),
-      }),
-    onSuccess: (data: { invoice_id: number }) => {
-      toast({ description: "Фактура сачувана и залихе ажуриране" });
-      setItems([]); setSupplier(""); setSupplierResults(null); setInvoiceNumber("");
-      setLastSavedInvoiceId(data.invoice_id);
-      qc.invalidateQueries({ queryKey: ["invoices"] });
+      };
+      return editing ? invoicesApi.update(editing.id, input) : invoicesApi.create(input);
+    },
+    onSuccess: (data: { invoice_id?: number; price_not_applied?: string[] }) => {
+      const keptPrices = data.price_not_applied ?? [];
+      toast({
+        description: keptPrices.length
+          ? `Фактура сачувана. Продајна цена у залихама није мењана, јер је у међувремену промењена: ${keptPrices.join(", ")}`
+          : "Фактура сачувана и залихе ажуриране",
+      });
+      if (editing) setTab("history");
+      clearForm();
+      setLastSavedInvoiceId(data.invoice_id ?? null);
+      // Stock, prices and the supplier's balance changed too.
+      qc.invalidateQueries();
     },
     onError: (e: any) =>
       toast({ variant: "destructive", description: e?.response?.data?.detail || "Грешка при чувању" }),
   });
+
+  function clearForm() {
+    const today = new Date().toISOString().split("T")[0];
+    setEditing(null);
+    setItems([]); setSupplier(""); setSupplierResults(null); setInvoiceNumber("");
+    if (editing) { setInvoiceDate(today); setDueDate(addDays(today, 7)); }
+  }
+
+  async function startEditing(invoiceId: number) {
+    if (items.length > 0 && !confirm("Унос који није сачуван биће изгубљен. Наставити?")) return;
+    try {
+      const details = await invoicesApi.get(invoiceId);
+      const { header } = details;
+      if (header.supplier !== supplier) skipNextSupplierSearch.current = true;
+      setEditing({ id: invoiceId, number: header.invoice });
+      setSupplier(header.supplier);
+      setSupplierResults(null);
+      setInvoiceNumber(header.invoice);
+      setInvoiceDate(serbianToIsoDate(header.date));
+      setDueDate(serbianToIsoDate(header.due_date ?? ""));
+      setItems(rowsFromInvoice(details));
+      setLastSavedInvoiceId(null);
+      setTab("new");
+    } catch {
+      toast({ variant: "destructive", description: "Грешка при учитавању фактуре" });
+    }
+  }
+
+  function cancelEditing() {
+    clearForm();
+    setTab("history");
+  }
 
   async function handleViewLastSavedPdf() {
     if (lastSavedInvoiceId === null) return;
@@ -399,7 +510,7 @@ const InvoicePage = () => {
   }, [supplier]);
 
   const supplierExactMatch = (supplierResults ?? []).some(
-    (s) => s.name.toLowerCase() === supplier.trim().toLowerCase()
+    (s) => foldSerbian(s.name) === foldSerbian(supplier.trim())
   );
 
   const addItem = () => {
@@ -417,16 +528,13 @@ const InvoicePage = () => {
   // Changing Количина keeps the typed vrednosti fixed (that's what the
   // invoice actually says was paid/charged) and recomputes the cene.
   const setQuantity = (id: string, quantity: number) => {
-    setItems((prev) => prev.map((item) =>
-      item.id === id
-        ? {
-            ...item,
-            quantity,
-            nabavnaCena: cenaFromVrednost(item.nabavnaVrednost, quantity),
-            prodajnaCena: cenaFromVrednost(item.prodajnaVrednost, quantity),
-          }
-        : item
-    ));
+    setItems((prev) => prev.map((item) => {
+      if (item.id !== id) return item;
+      const next = { ...item, quantity, nabavnaCena: cenaFromVrednost(item.nabavnaVrednost, quantity) };
+      return item.existing
+        ? withPriceKept(next)
+        : { ...next, prodajnaCena: cenaFromVrednost(item.prodajnaVrednost, quantity) };
+    }));
   };
 
   // Набавна вредност feeds Marza's formula - recompute the selling side from
@@ -435,6 +543,9 @@ const InvoicePage = () => {
   const setNabavnaVrednost = (id: string, value: number) => {
     setItems((prev) => prev.map((item) => {
       if (item.id !== id) return item;
+      if (item.existing) {
+        return withPriceKept({ ...item, nabavnaVrednost: value, nabavnaCena: cenaFromVrednost(value, item.quantity) });
+      }
       const { prodajnaVrednost, prodajnaCena } = prodajnaFromMarza(value, item.marza, item.vatRate, item.quantity);
       return { ...item, nabavnaVrednost: value, nabavnaCena: cenaFromVrednost(value, item.quantity), prodajnaVrednost, prodajnaCena };
     }));
@@ -445,6 +556,8 @@ const InvoicePage = () => {
   const setMarza = (id: string, value: number) => {
     setItems((prev) => prev.map((item) => {
       if (item.id !== id) return item;
+      // A margin on no purchase value would make the stored price 0.
+      if (item.existing && !item.nabavnaVrednost) return { ...item, marza: value };
       const { prodajnaVrednost, prodajnaCena } = prodajnaFromMarza(item.nabavnaVrednost, value, item.vatRate, item.quantity);
       return { ...item, marza: value, prodajnaVrednost, prodajnaCena };
     }));
@@ -456,6 +569,7 @@ const InvoicePage = () => {
     setItems((prev) => prev.map((item) => {
       if (item.id !== id) return item;
       const nabavnaVrednost = value * item.quantity;
+      if (item.existing) return withPriceKept({ ...item, nabavnaCena: value, nabavnaVrednost });
       const { prodajnaVrednost, prodajnaCena } = prodajnaFromMarza(nabavnaVrednost, item.marza, item.vatRate, item.quantity);
       return { ...item, nabavnaCena: value, nabavnaVrednost, prodajnaVrednost, prodajnaCena };
     }));
@@ -511,6 +625,7 @@ const InvoicePage = () => {
         prodajnaVrednost: found.price,
         nabavnaCena: 0,
         prodajnaCena: found.price,
+        existing: true,
       },
     ]);
     setSearchTerm("");
@@ -602,7 +717,8 @@ const InvoicePage = () => {
 
   // Broj fakture and Dobavljac are both required to receive goods - without
   // either one, Sacuvaj stays disabled (re-checked server-side too).
-  const canSave = invoiceNumber.trim() !== "" && supplier.trim() !== "" && items.length > 0;
+  const canSave = invoiceNumber.trim() !== "" && supplier.trim() !== "" && items.length > 0
+    && (!editing || items.every((i) => i.name.trim() !== ""));
 
   return (
     <div className="flex flex-col h-[calc(100vh-var(--topbar-h,48px))] overflow-hidden p-4 lg:p-6">
@@ -610,7 +726,9 @@ const InvoicePage = () => {
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 mb-6">
         <div>
           <h1 className="text-2xl font-bold text-foreground font-display">Пријем робе</h1>
-          <p className="text-sm text-muted-foreground">Унос фактуре од добављача</p>
+          <p className="text-sm text-muted-foreground">
+            {editing ? `Измена фактуре ${editing.number}` : "Унос фактуре од добављача"}
+          </p>
         </div>
         <div className="flex gap-2">
           <button
@@ -619,8 +737,8 @@ const InvoicePage = () => {
               tab === "new" ? "bg-primary text-primary-foreground" : "border border-border text-muted-foreground hover:bg-muted"
             }`}
           >
-            <FileText className="h-4 w-4" />
-            Нова
+            {editing ? <Pencil className="h-4 w-4" /> : <FileText className="h-4 w-4" />}
+            {editing ? "Измена" : "Нова"}
           </button>
           <button
             onClick={() => setTab("history")}
@@ -640,6 +758,16 @@ const InvoicePage = () => {
               Калкулација (PDF)
             </button>
           )}
+          {tab === "new" && editing && (
+            <button
+              onClick={cancelEditing}
+              disabled={saveMutation.isPending}
+              className="flex items-center gap-2 rounded-lg border border-border px-4 py-2.5 text-sm font-medium text-foreground hover:bg-muted transition-colors touch-target"
+            >
+              <X className="h-4 w-4" />
+              Одустани
+            </button>
+          )}
           {tab === "new" && (
             <button
               onClick={() => saveMutation.mutate()}
@@ -655,7 +783,7 @@ const InvoicePage = () => {
       </div>
 
       {tab === "history" ? (
-        <InvoiceHistoryTab />
+        <InvoiceHistoryTab onEdit={startEditing} onDeleted={(id) => { if (editing?.id === id) clearForm(); }} />
       ) : (
       <>
       {/* Invoice details */}
@@ -783,13 +911,13 @@ const InvoicePage = () => {
                 className="border-t border-border hover:bg-secondary/30 transition-colors"
               >
                 <td className="px-4 py-2">
-                  <input type="text" value={item.barcode}
+                  <input type="text" value={item.barcode} readOnly={item.lineId !== undefined}
                     onChange={(e) => updateItem(item.id, "barcode", e.target.value)}
                     placeholder="Баркод"
                     className="w-full bg-transparent text-foreground focus:outline-none font-mono text-xs" />
                 </td>
                 <td className="px-4 py-2">
-                  <input type="text" value={item.name}
+                  <input type="text" value={item.name} readOnly={item.lineId !== undefined}
                     onChange={(e) => updateItem(item.id, "name", e.target.value)}
                     placeholder="Назив артикла"
                     className="w-full bg-transparent text-foreground focus:outline-none" />

@@ -18,6 +18,9 @@ interface PaymentDialogProps {
    * calls it. Nothing in the UI hints at it - the caller decides (e.g. by
    * license) whether to pass it at all. */
   onSecretDoubleTap?: () => void;
+  /** Keyboard alternate for the same action (secret_action binding). Works
+   * even when the double-tap gesture is switched off. */
+  onSecretKey?: () => void;
 }
 
 const DOUBLE_TAP_MS = 450;
@@ -34,7 +37,7 @@ function sanitizeAmountInput(raw: string): string {
   return cleaned.slice(0, firstDot + 1) + cleaned.slice(firstDot + 1).replace(/\./g, "");
 }
 
-export function PaymentDialog({ open, total, onClose, onConfirm, onSecretDoubleTap }: PaymentDialogProps) {
+export function PaymentDialog({ open, total, onClose, onConfirm, onSecretDoubleTap, onSecretKey }: PaymentDialogProps) {
   const lastTapRef = useRef(0);
   const [method, setMethod] = useState<Method>("cash");
   const [cashAmount, setCashAmount] = useState("");
@@ -105,6 +108,9 @@ export function PaymentDialog({ open, total, onClose, onConfirm, onSecretDoubleT
         if (pickerOpen) return;
         e.preventDefault();
         onClose();
+      } else if (onSecretKey && matches(e, "secret_action")) {
+        e.preventDefault();
+        onSecretKey();
       } else if (matches(e, "select_buyer")) {
         e.preventDefault();
         setPickerOpen(true);
@@ -124,7 +130,7 @@ export function PaymentDialog({ open, total, onClose, onConfirm, onSecretDoubleT
     }
     window.addEventListener("keydown", handler, true);
     return () => window.removeEventListener("keydown", handler, true);
-  }, [open, matches, isLoyalty, canWireTransfer, pickerOpen, onClose]);
+  }, [open, matches, isLoyalty, canWireTransfer, pickerOpen, onClose, onSecretKey]);
 
   async function handleConfirm() {
     let payment: Payment;
@@ -222,7 +228,7 @@ export function PaymentDialog({ open, total, onClose, onConfirm, onSecretDoubleT
                 <div
                   className="px-6 py-4 border-b border-border bg-secondary/30 select-none"
                   onClick={() => {
-                    if (!onSecretDoubleTap) return;
+                    if (!onSecretDoubleTap || posPrefs?.secret_double_tap === false) return;
                     const now = Date.now();
                     if (now - lastTapRef.current < DOUBLE_TAP_MS) {
                       lastTapRef.current = 0;

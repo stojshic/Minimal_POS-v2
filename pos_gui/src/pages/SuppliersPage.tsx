@@ -6,6 +6,8 @@ import { suppliersApi, Supplier } from "@/api/suppliers";
 import { useToast } from "@/hooks/use-toast";
 import { DatePicker } from "@/components/ui/date-picker";
 import { openPdfBlob } from "@/lib/openPdfBlob";
+import { DeletePaymentButton } from "@/components/partners/DeletePaymentButton";
+import { PartnerBalancesButtons } from "@/components/partners/PartnerBalancesButtons";
 import { fmtDate } from "@/lib/format";
 
 interface SupplierForm {
@@ -388,7 +390,7 @@ function SupplierCardDialog({ supplier, onClose }: { supplier: Supplier | null; 
                     <tr key={idx} className="border-t border-border">
                       <td className="px-3 py-2 text-xs text-muted-foreground">{fmtDate(e.date)}</td>
                       <td className="px-3 py-2 text-xs text-muted-foreground font-mono">{e.ref}</td>
-                      <td className="px-3 py-2 text-xs text-foreground">{entryOpis(e)}</td>
+                      <td className="px-3 py-2 text-xs text-foreground">{entryOpis(e)}<DeletePaymentButton entry={e} /></td>
                       <td className="px-3 py-2 text-right text-xs">{e.duguje ? fmtMoney(e.duguje) : "-"}</td>
                       <td className="px-3 py-2 text-right text-xs">{e.potrazuje ? fmtMoney(e.potrazuje) : "-"}</td>
                       <td className="px-3 py-2 text-right text-xs font-medium">{fmtMoney(e.saldo)}</td>
@@ -462,13 +464,16 @@ const SuppliersPage = () => {
           <h1 className="text-2xl font-bold text-foreground font-display">Добављачи</h1>
           <p className="text-sm text-muted-foreground">{suppliers.length} добављача</p>
         </div>
-        <button
-          onClick={() => setEditSupplier(null)}
-          className="flex items-center gap-2 rounded-lg gradient-primary px-4 py-2.5 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all touch-target glow-primary"
-        >
-          <Plus className="h-4 w-4" />
-          Нови добављач
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <PartnerBalancesButtons own="suppliers" />
+          <button
+            onClick={() => setEditSupplier(null)}
+            className="flex items-center gap-2 rounded-lg gradient-primary px-4 py-2.5 text-sm font-bold text-primary-foreground hover:opacity-90 transition-all touch-target glow-primary"
+          >
+            <Plus className="h-4 w-4" />
+            Нови добављач
+          </button>
+        </div>
       </div>
 
       <div className="relative">

@@ -395,10 +395,11 @@ class OrderTicketPrinter:
         self,
         table_name: str,
         orders: List[Dict],
-        waiter_name: str = None
+        waiter_name: str = None,
+        title_prefix: str = ""
     ) -> str:
         """Generate ticket for bar (drink items only)"""
-        return self.generate_ticket(table_name, orders, "bar", waiter_name)
+        return self.generate_ticket(table_name, orders, "bar", waiter_name, title_prefix)
 
     def generate_combined_ticket(
         self,

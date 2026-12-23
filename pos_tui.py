@@ -3329,7 +3329,9 @@ class AddEditItemScreen(Screen):
                 item_id = self.item['id']
                 self.pos_service.inventory.update_item(
                     item_id, name, barcode, price, quantity, self.selected_vat,
-                    self.selected_item_type, category_id
+                    self.selected_item_type, category_id,
+                    expected_price=self.item['price'],
+                    changed_by=self.app.current_user['id'] if self.app.current_user else None
                 )
                 self.notify(f"✅ Artikal '{name}' ažuriran!", severity="success")
             else:
@@ -3674,7 +3676,8 @@ class OtpremniceScreen(Screen):
 
         success, message, invoice_id = self.pos_service.create_invoice_from_items(
             invoice_number,
-            items
+            items,
+            user_id=self.app.current_user['id'] if self.app.current_user else None
         )
 
         if success:
@@ -5242,7 +5245,10 @@ class ChangePriceScreen(Screen):
                 self.notify("Cena ne može biti negativna!", severity="error")
                 return
 
-            success = self.pos_service.inventory.update_price(self.item['id'], new_price)
+            success = self.pos_service.inventory.update_price(
+                self.item['id'], new_price,
+                changed_by=self.app.current_user['id'] if self.app.current_user else None
+            )
 
             if success:
                 self.notify(

@@ -68,11 +68,23 @@ export interface StockAdjustment {
   created_at: string;
 }
 
+export interface PriceChange {
+  id: number;
+  old_price: number;
+  new_price: number;
+  source: "edit" | "invoice" | "invoice_undo";
+  /** Invoice number, unless source is "edit". */
+  reference: string;
+  changed_by_name: string | null;
+  created_at: string;
+}
+
 export const inventoryApi = {
   list: (params?: {
     q?: string;
     category_id?: number | null;
     page?: number;
+    /** Leave out to get every item. */
     per_page?: number;
   }): Promise<InventoryListResponse> =>
     api.get("/inventory", { params }).then((r) => r.data),
@@ -94,7 +106,8 @@ export const inventoryApi = {
     return api.post("/inventory", { ...rest, name: item }).then((r) => r.data);
   },
 
-  update: (id: number, data: Partial<InventoryItem>): Promise<InventoryItem> => {
+  /** expected_price: the price the form was opened with, so an old form can't undo a newer price. */
+  update: (id: number, data: Partial<InventoryItem> & { expected_price?: number }): Promise<InventoryItem> => {
     const { item, ...rest } = data;
     return api
       .put(`/inventory/${id}`, { ...rest, ...(item !== undefined ? { name: item } : {}) })
@@ -126,6 +139,9 @@ export const inventoryApi = {
     api
       .get("/inventory/adjustments", { params: item_id ? { item_id } : {} })
       .then((r) => r.data),
+
+  getPriceHistory: (item_id: number): Promise<PriceChange[]> =>
+    api.get(`/inventory/${item_id}/price-history`).then((r) => r.data),
 
   getInvoicesForItem: (item_id: number): Promise<ItemInvoiceRow[]> =>
     api.get(`/inventory/${item_id}/invoices`).then((r) => r.data),
