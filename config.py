@@ -1,19 +1,13 @@
 """
-Configuration for POS system
-Store this info or load from settings file
+Technical configuration. Store settings (name, address, PIB, printers, fiscal
+device...) are NOT here: they are entered in Podesavanja and live in the
+database, see store_settings.py. The app never writes to this file.
 """
 
 STORE_CONFIG = {
-    "store_type": "restaurant",  # "shop" for retail POS, "restaurant" for table-based service
-    "name": "Moja Prodavnica",  # Your store name
-    "address": "Dejana Brankova 26, Bela Crkva",  # Store address
-    "pib": "115369643",  # Your PIB
-    "mb": "",  # Your MB (matični broj)
-    "pfr_number": "V3AC3FM4-V3AC3FM4",  # Fiscal device number
-    "cashier": "Kasir 1",
-    "touch_screen_mode": True,  # UI tuned for tapping (shop+restaurant); off = keyboard/mouse-oriented
-    "use_categories": True,  # show category tabs/filters; off = one flat item list
-    "on_screen_keyboard": "bottom",  # "off" | "under_search" (under Pretraga) | "bottom" (pinned to screen bottom)
+    # "shop" for retail POS, "restaurant" for table-based service. The license
+    # decides this; used only until it does, and for a new database's categories.
+    "store_type": "restaurant",
 }
 
 # Serbian VAT rates
@@ -56,7 +50,6 @@ RESTAURANT_CATEGORIES = [
 # POS System Configuration
 CONFIG = {
     "low_stock_threshold": 10.0,     # Items below this trigger warnings
-    "allow_oversell": True,          # Allow selling items with negative stock
     "show_low_stock_banner": True,   # Show persistent low stock banner
     "auto_print_receipt": False,     # Automatically print to printer (not implemented yet)
     "left_side": 23,    # For 42-char printers: left_side: 20, middle_side: 8, right_side: 14
@@ -71,7 +64,6 @@ CONFIG = {
 
 # REST API Configuration (used by pos_api.py)
 API_CONFIG = {
-    "secret_key": "change-me-in-production-use-a-long-random-string",
     "token_expiry_hours": 12,
 }
 
@@ -91,45 +83,17 @@ LICENSE_CONFIG = {
     "warning_days": 10,  # start showing "license expires in N days" at this threshold
 }
 
-# Intraster/Union E-SDC fiscal device (see httpkreator/ for the vendor's own
-# docs, and fiscal_device.py / fiscal_device_service.py for the integration).
-# When disabled or unreachable, receipt_printer.FiscalReceipt's text-only
-# simulation is used instead - the sale itself is never blocked either way.
-# Broj PFR, PIN fiskalnog uređaja and IP adresa uređaja are normally set by
-# the admin in Podešavanja > Podaci o fiskalnoj kasi (stored in the settings
-# table, see pos_api.py's get_services) - the values below are just the
-# dev-machine defaults used until the admin fills in those fields. The
-# device's own port is always 8086 (the admin only enters its IP).
+# Intraster/Union E-SDC fiscal device (see fiscal_device.py and
+# fiscal_device_service.py). Its IP, PIN and Broj PFR are entered in
+# Podesavanja > Podaci o fiskalnoj kasi.
 FISCAL_DEVICE_CONFIG = {
-    "enabled": True,
-    "base_url": "http://192.168.0.137:8086",  # device's own LAN IP:port - see its screen, mode 5-LPFR
     "request_timeout": 5,
 }
 
-# Thermal printer configuration (used by api_server.py / waiter app, and by
-# pos_api.py's table-order kitchen/bill printing). "width" is the characters
-# per line the physical printer fits: 32 for 58mm/"56mm" printers, 48 for 80mm
-# printers (42 if using a narrower/"Font B" print mode). The admin chooses
-# how orders get printed in Podešavanja (store_printer_mode: "dual" - these
-# two printers, "single" - one shared printer using the "kitchen" entry
-# below, or "fiscal" - no thermal printer at all, routed as free text to the
-# fiscal device instead) and can override "ip" per printer there too; the
-# values below are just the dev-machine defaults.
+# Kitchen/bar thermal printers. Their addresses are entered in Podesavanja.
+# "width" is the characters per line the printer fits: 32 for 58mm printers,
+# 48 for 80mm (42 with a narrower "Font B" print mode).
 PRINTER_CONFIG = {
-    "kitchen": {
-        "enabled": True,
-        "ip": "192.168.1.100",
-        "port": 9100,
-        "width": 32,
-        "connection": "lan",  # "lan" or "usb"
-        "usb_path": "",  # e.g. /dev/usb/lp0, used when connection == "usb"
-    },
-    "bar": {
-        "enabled": True,
-        "ip": "192.168.1.101",
-        "port": 9100,
-        "width": 32,
-        "connection": "lan",
-        "usb_path": "",
-    },
+    "kitchen": {"port": 9100, "width": 32},
+    "bar": {"port": 9100, "width": 32},
 }

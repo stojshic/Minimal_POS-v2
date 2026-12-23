@@ -16,13 +16,13 @@ from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, 
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 
-from config import STORE_CONFIG
 
 
 class PDFInvoiceGenerator:
     """Generates A4 PDF invoices"""
 
-    def __init__(self, output_dir: str = "invoices"):
+    def __init__(self, output_dir: str = "invoices", store: Optional[Dict] = None):
+        self.store = store or {}  # see store_settings.store_details()
         self.output_dir = output_dir
         self._ensure_output_dir()
         self._register_fonts()
@@ -169,9 +169,9 @@ class PDFInvoiceGenerator:
         """Build two-column table with store and customer info"""
         # Store info
         store_lines = [
-            f"<b>{STORE_CONFIG['name']}</b>",
-            STORE_CONFIG['address'],
-            f"PIB: {STORE_CONFIG['pib']}",
+            f"<b>{self.store.get('name', '')}</b>",
+            self.store.get('address', ''),
+            f"PIB: {self.store.get('pib', '')}",
         ]
         store_text = '<br/>'.join(store_lines)
 

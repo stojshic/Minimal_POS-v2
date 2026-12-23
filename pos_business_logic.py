@@ -9,7 +9,7 @@ from typing import List, Optional, Tuple, Dict, Any
 from datetime import datetime, date
 from receipt_printer import FiscalReceipt, OrderTicketPrinter, ReportTicketPrinter
 from fiscal_device import FiscalDeviceError
-from config import STORE_CONFIG
+from store_settings import store_details
 
 logger = logging.getLogger(__name__)
 
@@ -184,6 +184,15 @@ class LicenseService:
         status = self.get_status()
         return bool(status.get("features", {}).get(name, False))
 
+    def licensed_for(self, name: str) -> Optional[bool]:
+        """Whether the last known license includes an add-on; None when there
+        is no valid license to tell. Reads only the cache - this is asked on
+        every request from another device, so it never waits for the network."""
+        status = self._load_cache()
+        if not status.get("valid"):
+            return None
+        return bool(status.get("features", {}).get(name, False))
+
     def get_features(self) -> dict:
         """All add-on flags at once, for the GUI (/api/license/status)."""
         return {name: self.has_feature(name) for name in self.FEATURE_NAMES}
@@ -239,7 +248,7 @@ class POSService:
         self.unified_sales = unified_sales_repo  # New UnifiedSalesRepository
         self.settings = settings_repo
         self.license_service = license_service
-        self.fiscal_printer = FiscalReceipt(STORE_CONFIG, settings_repo)
+        self.fiscal_printer = FiscalReceipt(settings_repo=settings_repo)
         self.fiscal_device = fiscal_device_service  # Real device - see fiscal_device_service.py
         self.fiscal_invoices = fiscal_invoice_repo  # Saves the device's raw response - see FiscalInvoiceRepository
 
@@ -332,11 +341,12 @@ class POSService:
                 "taxBaseAmount": round(amounts["base"], 2), "taxAmount": round(amounts["tax"], 2),
             })
 
+        store = store_details(self.settings)
         parts = [
             "=" * 10 + " ФИСКАЛНИ РАЧУН (DEMO) " + "=" * 9,
-            center(STORE_CONFIG["pib"]),
-            center(STORE_CONFIG["name"]),
-            center(STORE_CONFIG["address"]),
+            center(store["pib"]),
+            center(store["name"]),
+            center(store["address"]),
             "",
             line("ЕСИР број:", "1/1.0"),
             line("Реф.број:", invoice_number),
@@ -2716,8 +2726,8 @@ class ReportPrintService:
     report data itself - the caller re-derives that server-side and hands
     it over, same as every other report endpoint."""
 
-    def __init__(self, printer, store_config: dict, settings_repo=None, fiscal_device=None, license_service=None):
-        self.store_config = store_config
+    def __init__(self, printer, settings_repo=None, fiscal_device=None, license_service=None):
+        self.settings_repo = settings_repo
         self._print_router = TicketPrintRouter(printer, settings_repo, fiscal_device, printer_type='kitchen',
                                                 license_service=license_service)
 
@@ -2728,11 +2738,11 @@ class ReportPrintService:
         return {"printed": success, "message": msg, "ticket_text": ticket_text}
 
     def print_sales_report(self, report: dict, title: str, internal: Optional[dict] = None) -> Dict[str, Any]:
-        ticket_printer = ReportTicketPrinter(self.store_config, width=self._print_router.ticket_width())
+        ticket_printer = ReportTicketPrinter(store_details(self.settings_repo), width=self._print_router.ticket_width())
         return self._print(ticket_printer.generate_sales_report(report, title, internal=internal))
 
     def print_top_sellers(self, items: list, days: int) -> Dict[str, Any]:
-        ticket_printer = ReportTicketPrinter(self.store_config, width=self._print_router.ticket_width())
+        ticket_printer = ReportTicketPrinter(store_details(self.settings_repo), width=self._print_router.ticket_width())
         return self._print(ticket_printer.generate_top_sellers_report(items, days))
 
 

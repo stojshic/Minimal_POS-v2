@@ -22,7 +22,8 @@ from pos_business_logic import (
         UserService, RefundService, TableService, CategoryService,
         StockAdjustmentService, LicenseService
 )
-from config import STORE_CONFIG, CONFIG, LICENSE_CONFIG, FISCAL_DEVICE_CONFIG
+from config import STORE_CONFIG, CONFIG, LICENSE_CONFIG
+import store_settings
 from fiscal_device_service import create_fiscal_device_service
 from receipt_printer import OrderTicketPrinter
 import csv
@@ -1568,7 +1569,7 @@ class TableOrderScreen(Screen):
             result = self.app.pos.sell_items(
                 items=sale_items,
                 payment_info=payment_info,
-                allow_oversell=CONFIG["allow_oversell"]
+                allow_oversell=self.app.allow_oversell
             )
 
             if not result.success:
@@ -6212,7 +6213,7 @@ class ReceiptViewerScreen(Screen):
         try:
             from pdf_invoice import PDFInvoiceGenerator
 
-            generator = PDFInvoiceGenerator()
+            generator = PDFInvoiceGenerator(store=store_settings.store_details(self.app.settings))
             filepath = generator.generate_invoice(
                 sale_id=self.sale_id,
                 items=items,
@@ -6463,6 +6464,8 @@ class POSApp(App):
 
         # Settings repository (for persistent counters, etc.)
         settings_repo = SettingsRepository(db)
+        store_settings.import_config_settings(settings_repo)
+        self.allow_oversell = store_settings.get_flag(settings_repo, "allow_negative_stock")
 
         # License check (cached, at most once/day) - gates fiscal vs. training receipts
         self.license_service = LicenseService(
@@ -6480,7 +6483,11 @@ class POSApp(App):
             unified_sales_repo,
             settings_repo=settings_repo,
             license_service=self.license_service,
-            fiscal_device_service=create_fiscal_device_service(FISCAL_DEVICE_CONFIG),
+            fiscal_device_service=create_fiscal_device_service(
+                store_settings.fiscal_device_config(settings_repo),
+                pin=settings_repo.get("store_pin"),
+                pfr_number=settings_repo.get("store_pfr_number"),
+            ),
             fiscal_invoice_repo=FiscalInvoiceRepository(db),
         )
         self.settings = settings_repo  # Store for direct access
@@ -6976,7 +6983,7 @@ class POSApp(App):
         # Check for low stock warning
         remaining_stock = item['quantity'] - quantity
 
-        if remaining_stock < 0 and CONFIG["allow_oversell"]:
+        if remaining_stock < 0 and self.app.allow_oversell:
             # Ask for confirmation with callback
             self.push_screen(
                 ConfirmDialog(
@@ -6990,7 +6997,7 @@ class POSApp(App):
                 lambda confirmed: self.handle_oversell_confirmation(confirmed, item, quantity)
             )
             return  # ← Stop here, callback will handle the rest
-        elif remaining_stock < 0 and not CONFIG["allow_oversell"]:
+        elif remaining_stock < 0 and not self.app.allow_oversell:
             self.handle_oversell_confirmation(False, item, 999)
             return
 
@@ -7156,7 +7163,7 @@ class POSApp(App):
             result = self.pos.sell_items(
                 items=self.cart,
                 payment_info=payment_info,
-                allow_oversell=CONFIG["allow_oversell"]
+                allow_oversell=self.app.allow_oversell
             )
 
             if not result.success:
@@ -7675,9 +7682,8 @@ class SalesHistoryScreen(Screen):
         else:
             # Regenerate receipt if not stored
             from receipt_printer import FiscalReceipt
-            from config import STORE_CONFIG
 
-            printer = FiscalReceipt(STORE_CONFIG)
+            printer = FiscalReceipt({**store_settings.store_details(self.app.settings), "cashier": "Kasir 1"})
             printer.receipt_counter = sale['receipt_number']
 
             # Prepare items for receipt

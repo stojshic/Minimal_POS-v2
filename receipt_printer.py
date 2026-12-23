@@ -7,6 +7,8 @@ import qrcode
 import textwrap
 from io import BytesIO
 
+from store_settings import store_details
+
 
 def table_display_number(table_name: str) -> str:
     """Strips a leading "Sto"/"Сто" word (either script, any case) from a
@@ -26,14 +28,23 @@ def table_display_number(table_name: str) -> str:
 class FiscalReceipt:
     """Generates Serbian fiscal receipts"""
 
-    def __init__(self, store_config: dict, settings_repo=None):
-        self.config = store_config
+    def __init__(self, store_config: Optional[dict] = None, settings_repo=None):
+        """store_config: what to print in the header; when not given, the
+        currently saved store settings."""
+        self._store_config = store_config
         self.settings_repo = settings_repo
         # Load receipt counter from DB if available, otherwise use 1
         if settings_repo:
             self.receipt_counter = settings_repo.get_int('receipt_counter', 1)
         else:
             self.receipt_counter = 1  # Fallback for standalone use
+
+    @property
+    def config(self) -> dict:
+        if self._store_config is not None:
+            return self._store_config
+        cashier = self.settings_repo.get("store_cashier") if self.settings_repo else None
+        return {**store_details(self.settings_repo), "cashier": cashier or "Kasir 1"}
 
     def generate_qr_ascii(self, data: str) -> str:
         """Generate ASCII art QR code for terminal display"""

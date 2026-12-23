@@ -13,11 +13,10 @@ import subprocess
 import sys
 import threading
 import app_paths
-from urllib.parse import urlparse
 from datetime import datetime, timedelta
 from typing import Optional, List, Literal
 
-from fastapi import FastAPI, HTTPException, Depends, Query, Response
+from fastapi import FastAPI, HTTPException, Depends, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.staticfiles import StaticFiles
@@ -25,8 +24,9 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from jose import JWTError, jwt
 
-from config import API_CONFIG, POS_API_CONFIG, STORE_CONFIG, CONFIG, LICENSE_CONFIG, PRINTER_CONFIG, FISCAL_DEVICE_CONFIG
-from config_writer import set_config_values
+from config import API_CONFIG, POS_API_CONFIG, STORE_CONFIG, LICENSE_CONFIG
+import network_access
+import store_settings
 from fiscal_device import FiscalDeviceClient, FiscalDeviceError, describe_status_code
 from fiscal_device_service import create_fiscal_device_service
 from pdf_kalkulacija import generate_kalkulacija
@@ -90,6 +90,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+network_access.restrict_single_user_version(
+    app, lambda: network_access.is_single_pc_version(get_services()["license"], get_services()["user_repo"])
+)
+
 security = HTTPBearer()
 
 # ============================================================
@@ -131,33 +135,11 @@ def get_services() -> dict:
         kitchen_log_repo = KitchenLogRepository(db)
         fiscal_invoice_repo = FiscalInvoiceRepository(db)
 
+        store_settings.import_config_settings(settings_repo)
+
         # Kitchen/bar thermal printer IPs are admin-editable (Podešavanja >
-        # Štampa naručbina), overlaid on the config.py dev-machine defaults.
-        printer_config = {
-            "kitchen": {**PRINTER_CONFIG.get("kitchen", {})},
-            "bar": {**PRINTER_CONFIG.get("bar", {})},
-        }
-        kitchen_ip = settings_repo.get("store_printer_kitchen_ip")
-        if kitchen_ip:
-            printer_config["kitchen"]["ip"] = kitchen_ip
-            printer_config["kitchen"]["enabled"] = True
-        bar_ip = settings_repo.get("store_printer_bar_ip")
-        if bar_ip:
-            printer_config["bar"]["ip"] = bar_ip
-            printer_config["bar"]["enabled"] = True
-        kitchen_connection = settings_repo.get("store_printer_kitchen_connection")
-        if kitchen_connection:
-            printer_config["kitchen"]["connection"] = kitchen_connection
-        kitchen_usb_path = settings_repo.get("store_printer_kitchen_usb_path")
-        if kitchen_usb_path is not None:
-            printer_config["kitchen"]["usb_path"] = kitchen_usb_path
-        bar_connection = settings_repo.get("store_printer_bar_connection")
-        if bar_connection:
-            printer_config["bar"]["connection"] = bar_connection
-        bar_usb_path = settings_repo.get("store_printer_bar_usb_path")
-        if bar_usb_path is not None:
-            printer_config["bar"]["usb_path"] = bar_usb_path
-        printer = KitchenBarPrinter(printer_config)
+        # Štampa naručbina).
+        printer = KitchenBarPrinter(store_settings.printer_config(settings_repo))
 
         license_service = LicenseService(
             settings_repo,
@@ -170,17 +152,11 @@ def get_services() -> dict:
         # it caches PIN-verified state and tax-label lookups, so sales and
         # refunds/reprints must agree on that state. PIN/PFR/IP come from the
         # admin-editable settings table (Podaci o fiskalnoj kasi) when saved,
-        # falling back to FISCAL_DEVICE_PIN/config.py otherwise. The device's
-        # port is always 8086 - only its IP is admin-editable.
-        fiscal_ip = settings_repo.get("store_fiscal_device_ip")
-        fiscal_config = dict(FISCAL_DEVICE_CONFIG)
-        if fiscal_ip:
-            fiscal_config["base_url"] = f"http://{fiscal_ip}:8086"
-            fiscal_config["enabled"] = True
+        # with FISCAL_DEVICE_PIN as a fallback for the PIN.
         fiscal_device = create_fiscal_device_service(
-            fiscal_config,
+            store_settings.fiscal_device_config(settings_repo),
             pin=settings_repo.get("store_pin"),
-            pfr_number=settings_repo.get("store_pfr_number") or STORE_CONFIG.get("pfr_number"),
+            pfr_number=settings_repo.get("store_pfr_number"),
         )
 
         pos_service = POSService(
@@ -220,7 +196,7 @@ def get_services() -> dict:
                                                 kitchen_log_repo=kitchen_log_repo),
             "order_adjustment": order_adjustment_repo,
             "kitchen_log":   kitchen_log_repo,
-            "report_print":  ReportPrintService(printer, STORE_CONFIG, settings_repo=settings_repo, fiscal_device=fiscal_device,
+            "report_print":  ReportPrintService(printer, settings_repo=settings_repo, fiscal_device=fiscal_device,
                                                  license_service=license_service),
             "refund":        RefundService(
                 sales_repo, inv_repo, refund_repo, unified_repo,
@@ -235,6 +211,7 @@ def get_services() -> dict:
             "fiscal_invoice": fiscal_invoice_repo,
             "user_repo":     user_repo,
             "settings":      settings_repo,
+            "auth_secret":   store_settings.auth_secret(settings_repo),
             "customer":      customer_repo,
             "customer_payment": customer_payment_repo,
             "supplier":      supplier_repo,
@@ -249,7 +226,6 @@ def get_services() -> dict:
 # JWT Authentication
 # ============================================================
 
-_SECRET_KEY = API_CONFIG.get("secret_key", "change-this-secret-key-in-production")
 _ALGORITHM  = "HS256"
 _TOKEN_TTL  = int(API_CONFIG.get("token_expiry_hours", 12))
 
@@ -257,7 +233,7 @@ _TOKEN_TTL  = int(API_CONFIG.get("token_expiry_hours", 12))
 def _create_token(data: dict) -> str:
     payload = data.copy()
     payload["exp"] = datetime.utcnow() + timedelta(hours=_TOKEN_TTL)
-    return jwt.encode(payload, _SECRET_KEY, algorithm=_ALGORITHM)
+    return jwt.encode(payload, get_services()["auth_secret"], algorithm=_ALGORITHM)
 
 
 def verify_token(
@@ -265,7 +241,7 @@ def verify_token(
 ) -> dict:
     try:
         payload = jwt.decode(
-            credentials.credentials, _SECRET_KEY, algorithms=[_ALGORITHM]
+            credentials.credentials, get_services()["auth_secret"], algorithms=[_ALGORITHM]
         )
         if payload.get("user_id") is None:
             raise HTTPException(status_code=401, detail="Invalid token")
@@ -715,7 +691,7 @@ def login(req: LoginRequest):
 
 
 @app.post("/api/auth/kiosk-login")
-def kiosk_login():
+def kiosk_login(request: Request):
     """A truly single-user install - no multi_cashier license, and no
     second account ever created - skips the login screen entirely: the
     frontend calls this automatically on load, with no credential check at
@@ -723,7 +699,10 @@ def kiosk_login():
     the actual user list, not just the license flag, so this stops being
     offered the moment there's more than one active account to tell apart
     (even a second admin) - at that point there's someone real behind each
-    login, and the real login/PIN screen takes back over."""
+    login, and the real login/PIN screen takes back over. Only on the
+    computer the app runs on, never from another device or website."""
+    if not network_access.is_same_pc(request) or network_access.is_foreign_site(request):
+        return {"success": False, "message": "Kiosk prijava radi samo na računaru sa programom"}
     svc = get_services()
     if svc["license"].has_feature("multi_cashier"):
         return {"success": False, "message": "Kiosk prijava nije dostupna za ovu licencu"}
@@ -1266,7 +1245,7 @@ def process_sale(
     items = [{"id": i.id, "quantity": i.quantity} for i in req.items]
     result = svc["pos"].sell_items(
         items, payment,
-        allow_oversell=bool(svc["settings"].get_int("store_allow_negative_stock", int(CONFIG.get("allow_oversell", True))))
+        allow_oversell=store_settings.get_flag(svc["settings"], "allow_negative_stock")
     )
     if not result.success:
         raise HTTPException(status_code=400, detail=result.message)
@@ -1304,7 +1283,7 @@ def process_internal_sale(
     items = [{"id": i.id, "quantity": i.quantity} for i in req.items]
     result = svc["pos"].sell_items(
         items, payment, fiscal=False,
-        allow_oversell=bool(svc["settings"].get_int("store_allow_negative_stock", int(CONFIG.get("allow_oversell", True))))
+        allow_oversell=store_settings.get_flag(svc["settings"], "allow_negative_stock")
     )
     if not result.success:
         raise HTTPException(status_code=400, detail=result.message)
@@ -1654,8 +1633,7 @@ def a4_report(
     the browser, so the print dialog opens on the device being used, not on
     the PC running this server."""
     svc = get_services()
-    store_name = svc["settings"].get("store_name") or STORE_CONFIG.get("name", "")
-    return {"store_name": store_name, **svc["report"].generate_a4_report(start, end)}
+    return {"store_name": store_settings.store_details(svc["settings"])["name"], **svc["report"].generate_a4_report(start, end)}
 
 
 @app.get("/api/reports/wire-transfers")
@@ -2145,7 +2123,7 @@ def get_customer_card_pdf(
     matched_suppliers = svc["supplier"].get_by_pib(customer.get("pib") or "")
     supplier = matched_suppliers[0] if matched_suppliers else None
     ledger = _build_partner_ledger(svc, customer, supplier, start or None, end or None)
-    pdf_bytes = generate_customer_card(customer, ledger, start or None, end or None)
+    pdf_bytes = generate_customer_card(customer, ledger, start or None, end or None, store=store_settings.store_details(svc["settings"]))
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -2303,7 +2281,7 @@ def get_supplier_card_pdf(
     matched_customers = svc["customer"].get_by_pib(supplier.get("pib") or "")
     customer = matched_customers[0] if matched_customers else None
     ledger = _build_partner_ledger(svc, customer, supplier, start or None, end or None)
-    pdf_bytes = generate_supplier_card(supplier, ledger, start or None, end or None)
+    pdf_bytes = generate_supplier_card(supplier, ledger, start or None, end or None, store=store_settings.store_details(svc["settings"]))
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -2437,7 +2415,7 @@ def get_invoice_kalkulacija_pdf(
     invoice = svc["invoice"].get_invoice_details(invoice_id)
     if not invoice:
         raise HTTPException(status_code=404, detail="Invoice not found")
-    pdf_bytes = generate_kalkulacija(invoice["header"], invoice["items"])
+    pdf_bytes = generate_kalkulacija(invoice["header"], invoice["items"], store_settings.store_details(svc["settings"]))
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
@@ -2553,65 +2531,34 @@ def delete_user(
 # Settings
 # ============================================================
 
-def _store_on_screen_keyboard(svc: dict) -> str:
-    """Store-wide keyboard mode: the default for users who haven't picked one."""
-    raw = svc["settings"].get("store_on_screen_keyboard")
-    if raw in ("off", "under_search", "bottom"):
-        return raw
-    if raw is not None:
-        # Old on/off storage ("1"/"0"), when "on" meant "under_search".
-        return "under_search" if raw == "1" else "off"
-    return STORE_CONFIG.get("on_screen_keyboard", "off")
-
-
 @app.get("/api/settings")
 def get_settings(token_data: dict = Depends(verify_token)):
     svc = get_services()
-    # Merge config.py defaults with any saved overrides from settings table
-    result = dict(STORE_CONFIG)
-    result.pop("cashier", None)
     # Which product this store bought (shop vs. restaurant) is decided by the
     # license, not locally - otherwise anyone could unlock restaurant mode
     # for free by editing config.py themselves. config.py's own store_type
-    # above is only the fallback for before this ever checks in (new install,
+    # is only the fallback for before this ever checks in (new install,
     # DEMO, offline) or an old schema/RPC that doesn't return one yet.
     license_store_type = svc["license"].get_status().get("store_type")
-    if license_store_type in ("shop", "restaurant"):
-        result["store_type"] = license_store_type
-    for key in ("name", "address", "pib", "mb", "pfr_number"):
-        saved = svc["settings"].get(f"store_{key}")
-        if saved is not None:
-            result[key] = saved
+    result = {
+        "store_type": license_store_type if license_store_type in ("shop", "restaurant")
+        else STORE_CONFIG.get("store_type", "shop"),
+        **store_settings.store_details(svc["settings"]),
+    }
     # The PIN itself is never returned (it's a device credential) - only
     # whether one has been saved, so the admin UI can show its state.
     result["pin_configured"] = bool(svc["settings"].get("store_pin"))
-    # Same config.py-default-until-overridden cascade as name/address/pib/
-    # pfr_number above: get_services() already falls back to these config.py
-    # values when the settings table has nothing saved, so the admin UI must
-    # show the same value it's actually using - otherwise manually editing
-    # config.py (e.g. on a fresh install, before ever opening Settings) would
-    # silently work for the device/printers while this page kept showing an
-    # empty field, as if it weren't configured.
-    config_fiscal_ip = urlparse(FISCAL_DEVICE_CONFIG.get("base_url", "")).hostname or ""
-    result["fiscal_device_ip"] = svc["settings"].get("store_fiscal_device_ip") or config_fiscal_ip
+    printers = store_settings.printer_config(svc["settings"])
+    result["fiscal_device_ip"] = svc["settings"].get("store_fiscal_device_ip") or ""
     result["fiscal_printer_width"] = svc["settings"].get_int("store_fiscal_printer_width", 40)
     result["printer_mode"] = svc["settings"].get("store_printer_mode") or "dual"
-    result["printer_kitchen_ip"] = svc["settings"].get("store_printer_kitchen_ip") or PRINTER_CONFIG.get("kitchen", {}).get("ip", "")
-    result["printer_bar_ip"] = svc["settings"].get("store_printer_bar_ip") or PRINTER_CONFIG.get("bar", {}).get("ip", "")
-    result["printer_kitchen_connection"] = svc["settings"].get("store_printer_kitchen_connection") or PRINTER_CONFIG.get("kitchen", {}).get("connection", "lan")
-    result["printer_kitchen_usb_path"] = svc["settings"].get("store_printer_kitchen_usb_path") or PRINTER_CONFIG.get("kitchen", {}).get("usb_path", "")
-    result["printer_bar_connection"] = svc["settings"].get("store_printer_bar_connection") or PRINTER_CONFIG.get("bar", {}).get("connection", "lan")
-    result["printer_bar_usb_path"] = svc["settings"].get("store_printer_bar_usb_path") or PRINTER_CONFIG.get("bar", {}).get("usb_path", "")
-    result["touch_screen_mode"] = bool(svc["settings"].get_int(
-        "store_touch_screen_mode", int(STORE_CONFIG.get("touch_screen_mode", True))
-    ))
-    result["use_categories"] = bool(svc["settings"].get_int(
-        "store_use_categories", int(STORE_CONFIG.get("use_categories", True))
-    ))
-    result["on_screen_keyboard"] = _store_on_screen_keyboard(svc)
-    result["allow_negative_stock"] = bool(svc["settings"].get_int(
-        "store_allow_negative_stock", int(CONFIG.get("allow_oversell", True))
-    ))
+    for name, printer in printers.items():
+        for field in ("ip", "connection", "usb_path"):
+            result[f"printer_{name}_{field}"] = printer[field]
+    result["touch_screen_mode"] = store_settings.get_flag(svc["settings"], "touch_screen_mode")
+    result["use_categories"] = store_settings.get_flag(svc["settings"], "use_categories")
+    result["on_screen_keyboard"] = store_settings.on_screen_keyboard(svc["settings"])
+    result["allow_negative_stock"] = store_settings.get_flag(svc["settings"], "allow_negative_stock")
     result["auto_logout_seconds"] = svc["settings"].get_int("store_auto_logout_seconds", DEFAULT_AUTO_LOGOUT_SECONDS)
     return result
 
@@ -2626,9 +2573,7 @@ def update_settings(
     fields = {k: v for k, v in req.dict().items() if v is not None}
     # Blank/omitted PIN means "leave it unchanged" (like a password field) -
     # it's never echoed back by GET /api/settings, so the form always starts
-    # blank regardless of whether one is already saved. The PIN itself has
-    # no config.py counterpart either (it only ever lives in the settings
-    # DB or the FISCAL_DEVICE_PIN env var) - never mirrored below.
+    # blank regardless of whether one is already saved.
     pin = fields.pop("pin", None)
     for key, value in fields.items():
         if isinstance(value, bool):
@@ -2642,39 +2587,6 @@ def update_settings(
                 detail="PIN fiskalnog uređaja mora sadržati tačno 4 cifre (0-9).",
             )
         svc["settings"].set("store_pin", pin)
-
-    # Mirror the change into config.py too, so a fresh install reading only
-    # config.py (no settings DB entry yet) picks up what was last actually
-    # configured rather than the original placeholder values. Best-effort:
-    # the settings DB write above is the real source of truth regardless.
-    config_updates: dict = {}
-    for key in ("name", "address", "pib", "mb", "pfr_number", "touch_screen_mode", "use_categories", "on_screen_keyboard"):
-        if key in fields:
-            config_updates[("STORE_CONFIG", (key,))] = fields[key]
-    if "fiscal_device_ip" in fields:
-        ip = fields["fiscal_device_ip"]
-        config_updates[("FISCAL_DEVICE_CONFIG", ("base_url",))] = f"http://{ip}:8086" if ip else ""
-        config_updates[("FISCAL_DEVICE_CONFIG", ("enabled",))] = bool(ip)
-    if "allow_negative_stock" in fields:
-        config_updates[("CONFIG", ("allow_oversell",))] = fields["allow_negative_stock"]
-    for key, dict_name, sub_key in (
-        ("printer_kitchen_ip", "PRINTER_CONFIG", "kitchen"),
-        ("printer_bar_ip", "PRINTER_CONFIG", "bar"),
-    ):
-        if key in fields:
-            ip = fields[key]
-            config_updates[(dict_name, (sub_key, "ip"))] = ip
-            config_updates[(dict_name, (sub_key, "enabled"))] = bool(ip)
-    for key, dict_name, sub_key, sub_field in (
-        ("printer_kitchen_connection", "PRINTER_CONFIG", "kitchen", "connection"),
-        ("printer_kitchen_usb_path", "PRINTER_CONFIG", "kitchen", "usb_path"),
-        ("printer_bar_connection", "PRINTER_CONFIG", "bar", "connection"),
-        ("printer_bar_usb_path", "PRINTER_CONFIG", "bar", "usb_path"),
-    ):
-        if key in fields:
-            config_updates[(dict_name, (sub_key, sub_field))] = fields[key]
-    if config_updates:
-        set_config_values(config_updates)
 
     # fiscal_device/printer/license_service are built once from these very
     # settings (see get_services) and cached for the process's lifetime -
@@ -2791,7 +2703,7 @@ def get_pos_preferences(token_data: dict = Depends(verify_token)):
         saved = {}
     prefs = {**PosPreferences().dict(), **saved}
     if prefs["on_screen_keyboard"] is None:
-        prefs["on_screen_keyboard"] = _store_on_screen_keyboard(svc)
+        prefs["on_screen_keyboard"] = store_settings.on_screen_keyboard(svc["settings"])
     return prefs
 
 
@@ -3226,8 +3138,11 @@ if os.path.exists(_GUI_DIST):
         """Return a static file if it exists, otherwise serve index.html (SPA routing)."""
         if path.startswith("api/"):
             raise HTTPException(status_code=404, detail="Not found")
-        file_path = os.path.join(_GUI_DIST, path)
-        if os.path.isfile(file_path):
+        # `path` comes from the network: "../" or an absolute path in it must
+        # never reach files outside the built frontend (data.db, config.py...).
+        root = os.path.realpath(_GUI_DIST)
+        file_path = os.path.realpath(os.path.join(root, path))
+        if file_path.startswith(root + os.sep) and os.path.isfile(file_path):
             return FileResponse(file_path, headers=_NO_CACHE_HEADERS)
         return FileResponse(os.path.join(_GUI_DIST, "index.html"), headers=_NO_CACHE_HEADERS)
 

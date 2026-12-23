@@ -7,6 +7,7 @@ only renders what it's given.
 import os
 from io import BytesIO
 from typing import Dict, Optional
+from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
@@ -15,8 +16,6 @@ from reportlab.lib.units import mm
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
-
-from config import STORE_CONFIG
 
 
 def _register_font() -> str:
@@ -79,6 +78,7 @@ def generate_supplier_card(
     ledger: Dict,
     start: Optional[str] = None,
     end: Optional[str] = None,
+    store: Optional[Dict] = None,
 ) -> bytes:
     font_name = _register_font()
     styles = getSampleStyleSheet()
@@ -102,7 +102,8 @@ def generate_supplier_card(
 
     elements = []
 
-    store_lines = f"<b>{STORE_CONFIG.get('name', '')}</b><br/>{STORE_CONFIG.get('address', '')}"
+    store = store or {}
+    store_lines = f"<b>{escape(store.get('name') or '')}</b><br/>{escape(store.get('address') or '')}"
     header_table = Table(
         [[Paragraph(store_lines, styles["CHeader"]), Paragraph("Strana: 1", styles["CHeaderRight"])]],
         colWidths=[130 * mm, 40 * mm],

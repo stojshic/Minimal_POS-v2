@@ -981,6 +981,13 @@ class SettingsRepository:
             )
             return cursor.rowcount > 0
 
+    def set_default(self, key: str, value: str) -> str:
+        """Save `value` unless the key already has one; returns what is saved.
+        A single statement, so two servers starting together agree on it."""
+        with self.db.get_connection() as conn:
+            conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (key, value))
+            return conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()["value"]
+
     def increment(self, key: str) -> int:
         """Increment a numeric setting and return the new value"""
         with self.db.get_connection() as conn:

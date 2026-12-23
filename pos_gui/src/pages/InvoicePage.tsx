@@ -1,3 +1,4 @@
+import { marzaFromProdajnaVrednost, prodajnaVrednostFromMarza } from "@/lib/marza";
 import { useState, useEffect, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Plus, Trash2, FileText, Search, History, X, Printer } from "lucide-react";
@@ -78,7 +79,7 @@ function InvoiceDetailsDialog({ invoiceId, onClose }: { invoiceId: number | null
                         <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Кол.</th>
                         <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Набавна цена</th>
                         <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Набавна вредност</th>
-                        <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Маржа</th>
+                        <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Маржа (%)</th>
                         <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">ПДВ</th>
                         <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Продајна цена</th>
                         <th className="text-right px-3 py-2 text-xs font-medium text-muted-foreground">Продајна вредност</th>
@@ -195,7 +196,7 @@ interface InvoiceItem {
   quantity: number;
   vatRate: number; // percent (20/10/0) - click-to-edit only, used at print time
   nabavnaVrednost: number; // Nabavna vrednost (total purchase value) - tab stop 2
-  marza: number; // Marza (our trade margin, excl. VAT, on the total) - tab stop 3, drives prodajna*
+  marza: number; // Marza (percent of the purchase value, before VAT - see lib/marza) - tab stop 3, drives prodajna*
   prodajnaVrednost: number; // Prodajna vrednost (total selling value) - click-to-override
   nabavnaCena: number; // derived = nabavnaVrednost / quantity, click-to-override
   prodajnaCena: number; // derived = prodajnaVrednost / quantity - tab stop 4, usually hand-rounded
@@ -212,25 +213,14 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-// Marza is our trade margin excl. VAT, on the total purchase value - entering
-// it derives the selling side (same relationship the printed Kalkulacija's
-// "Razlika u ceni" column computes the other way around).
 function prodajnaFromMarza(
   nabavnaVrednost: number,
   marza: number,
   vatRate: number,
   quantity: number
 ): { prodajnaVrednost: number; prodajnaCena: number } {
-  const netoProdajna = nabavnaVrednost + marza;
-  const prodajnaVrednost = netoProdajna * (1 + vatRate / 100);
+  const prodajnaVrednost = prodajnaVrednostFromMarza(nabavnaVrednost, marza, vatRate);
   return { prodajnaVrednost, prodajnaCena: cenaFromVrednost(prodajnaVrednost, quantity) };
-}
-
-// Inverse of prodajnaFromMarza - keeps Marza showing the actual margin after
-// a manual click-to-override on the selling side (cena or vrednost).
-function marzaFromProdajnaVrednost(prodajnaVrednost: number, nabavnaVrednost: number, vatRate: number): number {
-  const netoProdajna = prodajnaVrednost / (1 + vatRate / 100);
-  return netoProdajna - nabavnaVrednost;
 }
 
 // "Valuta placanja" (due date) auto-populates one week after the receiving
@@ -492,6 +482,7 @@ const InvoicePage = () => {
   };
 
   const setVatRate = (id: string, value: number) => {
+    // The selling price stays as entered; Marza shows what is left of it.
     setItems((prev) => prev.map((item) => {
       if (item.id !== id) return item;
       const marza = marzaFromProdajnaVrednost(item.prodajnaVrednost, item.nabavnaVrednost, value);
@@ -516,7 +507,7 @@ const InvoicePage = () => {
         quantity: 1,
         vatRate,
         nabavnaVrednost: 0,
-        marza: marzaFromProdajnaVrednost(found.price, 0, vatRate),
+        marza: 0,
         prodajnaVrednost: found.price,
         nabavnaCena: 0,
         prodajnaCena: found.price,
@@ -775,7 +766,7 @@ const InvoicePage = () => {
               <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Кол.</th>
               <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Набавна цена</th>
               <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Набавна вредност</th>
-              <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Маржа</th>
+              <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Маржа (%)</th>
               <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">ПДВ</th>
               <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Продајна цена</th>
               <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Продајна вредност</th>
@@ -852,7 +843,7 @@ const InvoicePage = () => {
                     className={NUMBER_INPUT_CLASS} />
                 </td>
                 <td className="px-4 py-2 text-right">
-                  <input type="number" value={item.prodajnaVrednost || ""}
+                  <input type="number" value={item.prodajnaVrednost ? round2(item.prodajnaVrednost) : ""}
                     tabIndex={-1}
                     onChange={(e) => setProdajnaVrednost(item.id, parseFloat(e.target.value) || 0)}
                     placeholder="0"

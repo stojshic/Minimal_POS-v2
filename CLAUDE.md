@@ -56,7 +56,8 @@ Textual-based terminal interface with 30+ Screen classes. Key screens:
 - `InvoiceManagementScreen`, `ImportInvoiceScreen`
 
 ### Supporting Modules
-- `config.py`: Store configuration (name, address, PIB, VAT rates, system settings)
+- `config.py`: Technical configuration only (ports, license server, default categories); never written by the app
+- `store_settings.py`: Store settings (name, PIB, printers, fiscal device) read from the database `settings` table
 - `receipt_printer.py`: Fiscal receipt generation with QR codes
 - `pdf_utils.py`: PDF generation with Serbian font support
 

@@ -8,7 +8,6 @@ import sys
 from typing import Optional, Tuple
 
 import windows_printer
-from config import PRINTER_CONFIG
 
 
 class ESCPOSCommands:
@@ -283,17 +282,17 @@ class ThermalPrinter:
 class KitchenBarPrinter:
     """
     High-level printer manager for kitchen and bar ticket printing.
-    Uses configuration from config.py.
+    Its configuration comes from store_settings.printer_config().
     """
 
-    def __init__(self, config: dict = None):
+    def __init__(self, config: dict):
         """
         Initialize with printer configuration.
 
         Args:
-            config: Printer config dict, defaults to PRINTER_CONFIG from config.py
+            config: Printer config dict, see store_settings.printer_config()
         """
-        self.config = config or PRINTER_CONFIG
+        self.config = config
 
     def _get_printer(self, printer_type: str) -> Optional[ThermalPrinter]:
         """Get printer instance if enabled."""

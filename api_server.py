@@ -15,7 +15,9 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from jose import JWTError, jwt
 
-from config import API_CONFIG, PRINTER_CONFIG
+from config import API_CONFIG, LICENSE_CONFIG
+import network_access
+import store_settings
 from pos_db_layer import (
     Database,
     UserRepository,
@@ -26,7 +28,7 @@ from pos_db_layer import (
     TableOrderRepository,
     SettingsRepository,
 )
-from pos_business_logic import UserService, TableService
+from pos_business_logic import LicenseService, UserService, TableService
 from thermal_printer import KitchenBarPrinter
 
 # ============================================================
@@ -46,6 +48,10 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+)
+
+network_access.restrict_single_user_version(
+    app, lambda: network_access.is_single_pc_version(get_services()['license'], get_services()['user_repo'])
 )
 
 # Security
@@ -71,6 +77,8 @@ def get_services():
     global _services
     if _services is None:
         db = get_db()
+        settings_repo = SettingsRepository(db)
+        store_settings.import_config_settings(settings_repo)
         _services = {
             'user': UserService(UserRepository(db)),
             'table': TableService(
@@ -78,20 +86,30 @@ def get_services():
                 TableSessionRepository(db),
                 TableOrderRepository(db),
                 InventoryRepository(db),
-                SettingsRepository(db)
+                settings_repo
             ),
             'category': CategoryRepository(db),
             'inventory': InventoryRepository(db),
-            'printer': KitchenBarPrinter(PRINTER_CONFIG),
+            'settings': settings_repo,
+            'user_repo': UserRepository(db),
+            'license': LicenseService(
+                settings_repo, supabase_url=LICENSE_CONFIG["supabase_url"], supabase_key=LICENSE_CONFIG["supabase_key"]
+            ),
+            'auth_secret': store_settings.auth_secret(settings_repo),
         }
     return _services
+
+
+def get_printer() -> KitchenBarPrinter:
+    """Built per use, so a change in Podesavanja (saved by the other server,
+    pos_api.py) works without a restart."""
+    return KitchenBarPrinter(store_settings.printer_config(get_services()['settings']))
 
 
 # ============================================================
 # JWT Authentication
 # ============================================================
 
-SECRET_KEY = API_CONFIG.get('secret_key', 'change-me')
 ALGORITHM = "HS256"
 TOKEN_EXPIRY_HOURS = API_CONFIG.get('token_expiry_hours', 12)
 
@@ -101,14 +119,14 @@ def create_access_token(data: dict) -> str:
     to_encode = data.copy()
     expire = datetime.utcnow() + timedelta(hours=TOKEN_EXPIRY_HOURS)
     to_encode.update({"exp": expire})
-    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+    return jwt.encode(to_encode, get_services()['auth_secret'], algorithm=ALGORITHM)
 
 
 def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)) -> dict:
     """Verify JWT token and return user data"""
     token = credentials.credentials
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        payload = jwt.decode(token, get_services()['auth_secret'], algorithms=[ALGORITHM])
         user_id = payload.get("user_id")
         if user_id is None:
             raise HTTPException(status_code=401, detail="Invalid token")
@@ -477,7 +495,7 @@ def send_to_kitchen(table_id: int, token_data: dict = Depends(verify_token)):
     timestamp = datetime.now().strftime("%H:%M")
 
     # Print to kitchen and bar
-    printer = services['printer']
+    printer = get_printer()
     results = printer.print_order_tickets(table_name, waiter_name, items, timestamp)
 
     # Build response message
@@ -513,8 +531,7 @@ def send_to_kitchen(table_id: int, token_data: dict = Depends(verify_token)):
 @app.get("/api/printers/status")
 def get_printer_status(token_data: dict = Depends(verify_token)):
     """Get status of configured printers"""
-    services = get_services()
-    return services['printer'].test_printers()
+    return get_printer().test_printers()
 
 
 # ============================================================
