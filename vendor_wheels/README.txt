@@ -14,29 +14,10 @@ on ~35 small downloads from PyPI.
 
 Regenerating this folder
 -------------------------
-Markers like "sys_platform != 'win32'" (which exclude Linux/macOS-only
-packages such as uvloop) are evaluated using the CURRENT interpreter by
-plain pip, so running "pip download" for Windows wheels from a Linux/macOS
-dev machine resolves the wrong dependency set. Use uv instead, which
-supports resolving as if running on a different platform:
-
-    pip install -q uv
-
-    # 1. Resolve the full dependency closure as Windows would see it.
-    uv pip compile requirements.txt --python-platform windows \
-        --python-version 3.12 -o /tmp/locked.txt
-
-    # 2. Download the exact pinned wheels (no further dependency
-    #    resolution, so there's no marker-evaluation mismatch this time).
-    grep -v "^#" /tmp/locked.txt | grep -v "^ " > /tmp/pinned.txt
-    rm -f vendor_wheels/*.whl
-    pip download --platform win_amd64 --python-version 3.12 \
-        --implementation cp --abi cp312 --only-binary=:all: --no-deps \
-        -r /tmp/pinned.txt -d vendor_wheels
-
-Re-run this whenever requirements.txt changes, or to target a different
-Python version (match whatever version run_all.ps1's customers actually
-have - adjust --python-version/--abi above to match, e.g. cp311 for 3.11).
+Run ./build_wheels.sh (needs uv: "pip install uv"). It downloads the wheels
+for the Python version set at the top of run_all.ps1 - the one run_all.ps1
+installs on a customer PC - and checks that they can be installed without
+internet. The release workflow runs it for every release.
 
 The wheels themselves are never committed to git (see .gitignore) - only
 this README is tracked. A deployment zip for a customer PC should include

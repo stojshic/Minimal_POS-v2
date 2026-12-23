@@ -15,6 +15,8 @@ export interface InventoryItem {
 export type MenuGroup = "food" | "drink";
 
 export interface Category {
+  /** Only in listCategories responses. */
+  item_count?: number;
   id: number;
   name: string;
   icon?: string;

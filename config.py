@@ -36,9 +36,8 @@ SHOP_DEFAULT_CATEGORIES = [
     {"name": "Ostalo", "icon": "🏷️", "display_order": 99},
 ]
 
-# Canonical restaurant-mode categories, ensured (created if missing by name,
-# never deleted/renamed) on every startup when STORE_CONFIG["store_type"] is
-# "restaurant". Split into two menu rows (Hrana/Piće) in the table-order screen.
+# Default categories seeded once per database when STORE_CONFIG["store_type"]
+# is "restaurant" - deleting or renaming them is permanent. Split into two menu rows (Hrana/Piće) in the table-order screen.
 RESTAURANT_CATEGORIES = [
     {"name": "Predjela",      "icon": "🥗", "menu_group": "food",  "display_order": 10},
     {"name": "Čorbe",         "icon": "🍲", "menu_group": "food",  "display_order": 11},

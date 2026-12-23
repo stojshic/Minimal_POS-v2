@@ -1,2 +1,5 @@
 -r requirements.txt
+# pos_tui.py / pos_cli_demo.py only - neither ships to customers
+textual
+pandas
 pytest

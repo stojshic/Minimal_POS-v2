@@ -29,7 +29,7 @@ function TicketRows({ lines }: { lines: KitchenLine[] }) {
                 <span className="ml-2 rounded bg-destructive px-1.5 py-0.5 text-[10px] font-bold text-destructive-foreground">СТОРНО</span>
               )}
               {!row.printed && <span className="ml-2 text-xs text-destructive">није одштампано</span>}
-              {row.reason && <p className="text-xs text-muted-foreground">Разлог: {row.reason}</p>}
+              {storno && row.reason && <p className="text-xs text-muted-foreground">Разлог: {row.reason}</p>}
             </td>
             <td className={`px-3 text-right font-mono ${color} ${pad}`}>
               {storno && "−"}{row.quantity.toLocaleString("sr-RS")}

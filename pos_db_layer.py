@@ -663,8 +663,7 @@ class Database:
             if 'category_id' not in columns:
                 cursor.execute("ALTER TABLE inventory ADD COLUMN category_id INTEGER REFERENCES categories(id)")
 
-            # Deterministic, idempotent category seeding driven by config.py's
-            # STORE_CONFIG["store_type"] - no runtime toggle, no button.
+            # Default categories for config.py's STORE_CONFIG["store_type"], once.
             self._ensure_store_categories(cursor)
 
             # Assign existing items to "Bez kategorije" (id=1) if they have no category
@@ -907,42 +906,48 @@ class Database:
             """)
 
     def _ensure_store_categories(self, cursor: sqlite3.Cursor) -> None:
-        """Deterministic, idempotent category seeding driven by
-        STORE_CONFIG['store_type']. Never deletes or renames a user's own
-        categories, and never overrides an admin's own menu_group choice on a
-        pre-existing, same-named category."""
-        # Always ensure "Bez kategorije" exists first, so it gets id=1 on a
-        # fresh DB (inventory.category_id defaults to 1, and
-        # CategoryRepository.delete reassigns items to id 1).
+        """Seeds the default categories for STORE_CONFIG['store_type'] once
+        per database, then never again - so a category the user deleted,
+        renamed or regrouped stays that way across restarts."""
+        # id 1 is special: inventory.category_id defaults to it, and
+        # CategoryRepository.delete moves items to it. Inserted by id, so
+        # renaming it doesn't bring back a second one.
         cursor.execute(
-            "INSERT OR IGNORE INTO categories (name, display_order, is_active, icon, show_in_restaurant) "
-            "VALUES ('Bez kategorije', 0, 1, '📦', 0)"
+            "INSERT OR IGNORE INTO categories (id, name, display_order, is_active, icon, show_in_restaurant) "
+            "VALUES (1, 'Bez kategorije', 0, 1, '📦', 0)"
         )
 
-        if STORE_CONFIG.get("store_type") == "restaurant":
-            for cat in RESTAURANT_CATEGORIES:
-                cursor.execute(
-                    "INSERT OR IGNORE INTO categories "
-                    "(name, display_order, is_active, icon, show_in_restaurant, menu_group) "
-                    "VALUES (?, ?, 1, ?, 1, ?)",
-                    (cat["name"], cat["display_order"], cat["icon"], cat["menu_group"])
-                )
+        is_restaurant = STORE_CONFIG.get("store_type") == "restaurant"
+        seeded_key = "categories_seeded_restaurant" if is_restaurant else "categories_seeded_shop"
+        cursor.execute("SELECT 1 FROM settings WHERE key = ?", (seeded_key,))
+        if cursor.fetchone():
+            return
+
+        # Databases from before this marker were already seeded if they have
+        # any food/drink category (restaurant) or any category at all (shop).
+        already_seeded_sql = (
+            "SELECT 1 FROM categories WHERE menu_group IS NOT NULL LIMIT 1" if is_restaurant
+            else "SELECT 1 FROM categories WHERE id != 1 LIMIT 1"
+        )
+        if not cursor.execute(already_seeded_sql).fetchone():
+            self._seed_categories(cursor, is_restaurant)
+        cursor.execute("INSERT INTO settings (key, value) VALUES (?, '1')", (seeded_key,))
+
+    @staticmethod
+    def _seed_categories(cursor: sqlite3.Cursor, is_restaurant: bool) -> None:
+        for cat in RESTAURANT_CATEGORIES if is_restaurant else SHOP_DEFAULT_CATEGORIES:
+            cursor.execute(
+                "INSERT OR IGNORE INTO categories "
+                "(name, display_order, is_active, icon, show_in_restaurant, menu_group) "
+                "VALUES (?, ?, 1, ?, ?, ?)",
+                (cat["name"], cat["display_order"], cat["icon"], int(is_restaurant), cat.get("menu_group"))
+            )
+            if is_restaurant:
+                # A shop that became a restaurant may already have the name.
                 cursor.execute(
                     "UPDATE categories SET menu_group = ? WHERE name = ? AND menu_group IS NULL",
                     (cat["menu_group"], cat["name"])
                 )
-        else:
-            cursor.execute("SELECT COUNT(*) FROM categories")
-            if cursor.fetchone()[0] <= 1:
-                # Nothing but "Bez kategorije" exists yet - fresh shop install
-                for cat in SHOP_DEFAULT_CATEGORIES:
-                    if cat["name"] == "Bez kategorije":
-                        continue
-                    cursor.execute(
-                        "INSERT OR IGNORE INTO categories (name, display_order, is_active, icon, show_in_restaurant) "
-                        "VALUES (?, ?, 1, ?, 0)",
-                        (cat["name"], cat["display_order"], cat["icon"])
-                    )
 
 
 class SettingsRepository:
@@ -1342,17 +1347,15 @@ class CategoryRepository:
         self.db = db
 
     def get_all(self, include_inactive: bool = False) -> List[Dict[str, Any]]:
-        """Get all categories ordered by display_order"""
+        """Get all categories ordered by display_order, each with its item_count"""
+        where = "" if include_inactive else "WHERE c.is_active = 1"
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
-            if include_inactive:
-                cursor.execute(
-                    "SELECT * FROM categories ORDER BY display_order, name"
-                )
-            else:
-                cursor.execute(
-                    "SELECT * FROM categories WHERE is_active = 1 ORDER BY display_order, name"
-                )
+            cursor.execute(
+                f"""SELECT c.*, (SELECT COUNT(*) FROM inventory i WHERE i.category_id = c.id) AS item_count
+                    FROM categories c {where}
+                    ORDER BY c.display_order, c.name"""
+            )
             return [dict(row) for row in cursor.fetchall()]
 
     def get_by_id(self, category_id: int) -> Optional[Dict[str, Any]]:

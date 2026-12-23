@@ -11,7 +11,8 @@ import { useFeatures } from "@/hooks/useFeatures";
 import { useHiddenMode } from "@/contexts/HiddenModeContext";
 import { useToast } from "@/hooks/use-toast";
 import { useEscapeToClose } from "@/hooks/useEscapeToClose";
-import { periodBounds, toISO } from "@/lib/reportPeriod";
+import { isoWeek, periodBounds, toISO } from "@/lib/reportPeriod";
+import { fmtDate } from "@/lib/format";
 import { printA4Report } from "@/lib/printA4Report";
 import { InternalSalesSection } from "@/components/reports/InternalSalesSection";
 import { DatePicker } from "@/components/ui/date-picker";
@@ -20,7 +21,8 @@ import { DatePicker } from "@/components/ui/date-picker";
 // shared DATE(created_at, '-5 hours') boundary the backend's reports use
 // throughout (see pos_db_layer.py), so "today" still means last night's
 // still-open business day until 5am.
-const today = () => toISO(new Date(Date.now() - 5 * 60 * 60 * 1000));
+const businessNow = () => new Date(Date.now() - 5 * 60 * 60 * 1000);
+const today = () => toISO(businessNow());
 const thisYear = new Date().getFullYear();
 const thisMonth = new Date().getMonth() + 1;
 
@@ -319,7 +321,9 @@ const ReportsPage = () => {
   const [tab, setTab] = useState<Tab>("daily");
   const [date, setDate] = useState(today());
   const [year, setYear] = useState(thisYear);
-  const [week, setWeek] = useState(1);
+  // Its own year, not the monthly tab's - see isoWeek.
+  const [weekYear, setWeekYear] = useState(() => isoWeek(businessNow()).year);
+  const [week, setWeek] = useState(() => isoWeek(businessNow()).week);
   const [month, setMonth] = useState(thisMonth);
   const [periodStart, setPeriodStart] = useState(weekAgo());
   const [periodEnd, setPeriodEnd] = useState(today());
@@ -336,7 +340,7 @@ const ReportsPage = () => {
   });
   const canRevealInternal = isAdmin || (internalRevealPermission?.value ?? "everyone") === "everyone";
 
-  const bounds = periodBounds(tab, { date, year, week, month, periodStart, periodEnd });
+  const bounds = periodBounds(tab, { date, year: tab === "weekly" ? weekYear : year, week, month, periodStart, periodEnd });
 
   // Admin-only: swaps everything below the summary cards for the kitchen log.
   const [kitchenView, setKitchenView] = useState(false);
@@ -379,8 +383,8 @@ const ReportsPage = () => {
     enabled: tab === "daily",
   });
   const { data: weekly, isLoading: l2 } = useQuery({
-    queryKey: ["report-weekly", year, week],
-    queryFn: () => reportsApi.weekly(year, week),
+    queryKey: ["report-weekly", weekYear, week],
+    queryFn: () => reportsApi.weekly(weekYear, week),
     select: normalizeReport,
     enabled: tab === "weekly",
   });
@@ -428,7 +432,7 @@ const ReportsPage = () => {
       // Ctrl+F12 reveal is active and the viewer is allowed to see them;
       // the server re-checks the permission itself regardless.
       const includeInternal = revealed && canRevealInternal;
-      if (tab === "weekly") return reportsApi.printWeekly(year, week, includeInternal, bounds?.start, bounds?.end);
+      if (tab === "weekly") return reportsApi.printWeekly(weekYear, week, includeInternal, bounds?.start, bounds?.end);
       if (tab === "monthly") return reportsApi.printMonthly(year, month, includeInternal, bounds?.start, bounds?.end);
       if (tab === "period") return reportsApi.printPeriod(periodStart, periodEnd, includeInternal);
       if (tab === "top") return reportsApi.printTopSellers(topDays, 20);
@@ -487,11 +491,14 @@ const ReportsPage = () => {
             <DatePicker value={date} onChange={setDate} />
           )}
           {tab === "weekly" && (<>
-            <input type="number" value={year} onChange={(e) => setYear(+e.target.value)} min={2020} max={2030}
+            <input type="number" value={weekYear} onChange={(e) => setWeekYear(+e.target.value)} min={2020} max={2030}
               className="w-24 rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary" />
             <span className="text-sm text-muted-foreground">Нед.</span>
             <input type="number" value={week} onChange={(e) => setWeek(+e.target.value)} min={1} max={53}
               className="w-16 rounded-lg border border-border bg-card px-3 py-2 text-sm text-foreground focus:outline-none focus:border-primary" />
+            {bounds && (
+              <span className="text-sm text-muted-foreground">{fmtDate(bounds.start)} – {fmtDate(bounds.end)}</span>
+            )}
           </>)}
           {tab === "monthly" && (<>
             <input type="number" value={year} onChange={(e) => setYear(+e.target.value)} min={2020} max={2030}

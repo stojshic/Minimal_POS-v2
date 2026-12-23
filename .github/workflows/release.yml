@@ -46,11 +46,7 @@ jobs:
         # to be rebuilt here the same way a dev would locally.
         run: |
           pip install -q uv
-          uv pip compile requirements.txt --python-platform windows --python-version 3.12 -o /tmp/locked.txt
-          grep -v "^#" /tmp/locked.txt | grep -v "^ " > /tmp/pinned.txt
-          pip download --platform win_amd64 --python-version 3.12 \
-            --implementation cp --abi cp312 --only-binary=:all: --no-deps \
-            -r /tmp/pinned.txt -d vendor_wheels
+          ./build_wheels.sh
 
       - name: Build full customer package (first install)
         run: python make_zip.py "MinimalPOS-${GITHUB_REF_NAME}-full.zip"

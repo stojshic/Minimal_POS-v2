@@ -11,6 +11,17 @@ export function toISO(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
+/** ISO-8601 week (Monday-Sunday) containing the given day. `year` is the
+ * year that week belongs to, which around New Year can differ from the
+ * calendar year (1 Jan 2027 is in week 53 of 2026). */
+export function isoWeek(d: Date): { year: number; week: number } {
+  // A week belongs to the year its Thursday falls in.
+  const thursday = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 3 - ((d.getDay() + 6) % 7));
+  const year = thursday.getFullYear();
+  const dayOfYear = Math.round((thursday.getTime() - new Date(year, 0, 1).getTime()) / 86_400_000);
+  return { year, week: Math.floor(dayOfYear / 7) + 1 };
+}
+
 /** Start/end date (inclusive, YYYY-MM-DD) for a Reports page tab's current
  * selection, or null for tabs with no date-range equivalent ("top", "cash"). */
 export function periodBounds(

@@ -47,6 +47,7 @@ EXCLUDE_ROOT_FILES = {
     "run_bundled.spec",  # PyInstaller spec, built on Windows separately
     "build_exe.bat",  # drives the PyInstaller build above
     "installer.iss",  # Inno Setup script for the separate installer/.exe pipeline
+    "build_wheels.sh",  # fills vendor_wheels/ before this script runs
     "requirements-dev.txt",  # dev-only (pytest etc.)
     "mockup_sales.html",  # superseded static mockup
 }

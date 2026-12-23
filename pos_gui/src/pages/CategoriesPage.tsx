@@ -174,6 +174,21 @@ function CategoryDialog({
   );
 }
 
+/** Deleting moves the items to "Bez kategorije", which normally isn't a food
+ * category - and the kitchen only gets food. */
+function deleteQuestion(cat: Category, isRestaurant: boolean): string {
+  const question = `Обриши категорију "${cat.name}"?`;
+  if (!cat.item_count) return question;
+  const lines = [
+    question,
+    `Артикала у њој: ${cat.item_count}. Сви прелазе у „Bez kategorije“.`,
+  ];
+  if (isRestaurant && cat.menu_group === "food") {
+    lines.push("ПАЖЊА: та јела можда више неће стизати у кухињу док их не пребаците у другу категорију хране.");
+  }
+  return lines.join("\n\n");
+}
+
 const CategoriesPage = () => {
   const { toast } = useToast();
   const qc = useQueryClient();
@@ -182,6 +197,7 @@ const CategoriesPage = () => {
   const { data: categories = [], isLoading } = useQuery({
     queryKey: ["categories-mgmt"],
     queryFn: () => inventoryApi.listCategories(),
+    staleTime: 0, // item counts change in Залихе - the delete warning needs them current
   });
 
   const { data: settings } = useQuery({
@@ -215,7 +231,7 @@ const CategoriesPage = () => {
   }
 
   function handleDelete(cat: Category) {
-    if (!confirm(`Обриши категорију "${cat.name}"?`)) return;
+    if (!confirm(deleteQuestion(cat, isRestaurant))) return;
     deleteMutation.mutate(cat.id);
   }
 
