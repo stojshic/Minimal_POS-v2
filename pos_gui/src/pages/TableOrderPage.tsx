@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useParams, useNavigate } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { motion, AnimatePresence } from "framer-motion";
-import { ArrowLeft, Minus, Plus, Trash2, Receipt, ShoppingCart, ChefHat, Printer, X, Crown, Send } from "lucide-react";
+import { ArrowLeft, Minus, Plus, Trash2, Receipt, ShoppingCart, ChefHat, Wine, Printer, X, Crown, Send, type LucideIcon } from "lucide-react";
 import { SearchBar } from "@/components/pos/SearchBar";
 import { CategoryTabs } from "@/components/pos/CategoryTabs";
 import { ProductGrid } from "@/components/pos/ProductGrid";
@@ -11,10 +11,11 @@ import { QuantityPromptDialog } from "@/components/pos/QuantityPromptDialog";
 import { OnScreenKeyboard } from "@/components/pos/OnScreenKeyboard";
 import { useEscapeToClose } from "@/hooks/useEscapeToClose";
 import { PaymentDialog } from "@/components/pos/PaymentDialog";
+import { TicketPreview } from "@/components/pos/TicketPreview";
 import { LoyaltyBuyerList } from "@/components/pos/LoyaltyBuyerList";
 import { useBuyerTypeahead } from "@/hooks/useBuyerTypeahead";
 import { inventoryApi, Category, InventoryItem, TopSellerItem } from "@/api/inventory";
-import { tablesApi, TablePayment, TableOrderItem, OrderChangeResult } from "@/api/tables";
+import { tablesApi, TablePayment, TableOrderItem, OrderChangeResult, PrintResult } from "@/api/tables";
 import { customersApi } from "@/api/customers";
 import { settingsApi } from "@/api/settings";
 import { salesApi } from "@/api/sales";
@@ -27,6 +28,13 @@ import { useGridCapacity } from "@/hooks/useGridCapacity";
 import { useFeatures } from "@/hooks/useFeatures";
 import { useShortcuts } from "@/hooks/useShortcuts";
 import { tableDisplayNumber } from "@/lib/tableLabel";
+
+type PrintTarget = "kitchen" | "bar" | "bill";
+const PRINT_CALLS: Record<PrintTarget, (tableId: number) => Promise<PrintResult>> = {
+  kitchen: tablesApi.printKitchen,
+  bar: tablesApi.printBar,
+  bill: tablesApi.printBill,
+};
 
 function toProduct(item: InventoryItem, catIconMap: Record<number, string>): Product {
   return {
@@ -62,7 +70,7 @@ const TableOrderPage = () => {
   const [search, setSearch] = useState("");
   const [categoryId, setCategoryId] = useState<number | null>(null);
   const [paymentOpen, setPaymentOpen] = useState(false);
-  const [preview, setPreview] = useState<{ text: string; title: string } | null>(null);
+  const [preview, setPreview] = useState<{ text: string; title: string; large?: boolean; tableClosed?: boolean } | null>(null);
   const [receiptJournal, setReceiptJournal] = useState<string | null>(null);
   const [receiptSaleId, setReceiptSaleId] = useState<number | null>(null);
   const [internalConfirmOpen, setInternalConfirmOpen] = useState(false);
@@ -232,7 +240,7 @@ const TableOrderPage = () => {
       ? { description: `Сторно послат ${sentTo}` }
       : { variant: "destructive", description: `Сторно није одштампан - јавите ${tell}! (${storno.message})` });
     if (!storno.printed || licenseStatus?.demo_mode) {
-      setPreview({ text: storno.ticket_text, title: licenseStatus?.demo_mode ? "Преглед (DEMO режим)" : "Сторно није одштампан" });
+      setPreview({ text: storno.ticket_text, large: storno.large, title: licenseStatus?.demo_mode ? "Преглед (DEMO режим)" : "Сторно није одштампан" });
     }
   }
 
@@ -297,24 +305,14 @@ const TableOrderPage = () => {
   // what would have been sent instead, same reasoning as the on-screen sale
   // receipt (SaleReceiptDialog) being demo-only. Outside demo mode, the
   // preview is still the existing "no printer configured" fallback.
-  const printKitchenMutation = useMutation({
-    mutationFn: () => tablesApi.printKitchen(id),
+  const printMutation = useMutation({
+    mutationFn: (target: PrintTarget) => PRINT_CALLS[target](id),
     onSuccess: (r) => {
       toast({ description: r.message });
       if ((!r.printed || licenseStatus?.demo_mode) && r.ticket_text) {
-        setPreview({ text: r.ticket_text, title: licenseStatus?.demo_mode ? "Преглед (DEMO режим)" : "Преглед (штампач није подешен)" });
+        setPreview({ text: r.ticket_text, large: r.large, title: licenseStatus?.demo_mode ? "Преглед (DEMO режим)" : "Преглед (није одштампано)" });
       }
       invalidateOrder();
-    },
-    onError: (e: any) => onErr(e, "Грешка при штампању"),
-  });
-  const printBillMutation = useMutation({
-    mutationFn: () => tablesApi.printBill(id),
-    onSuccess: (r) => {
-      toast({ description: r.message });
-      if ((!r.printed || licenseStatus?.demo_mode) && r.ticket_text) {
-        setPreview({ text: r.ticket_text, title: licenseStatus?.demo_mode ? "Преглед (DEMO режим)" : "Преглед (штампач није подешен)" });
-      }
     },
     onError: (e: any) => onErr(e, "Грешка при штампању"),
   });
@@ -327,13 +325,23 @@ const TableOrderPage = () => {
         change_given: 0,
         sponsor_buyer_id: buyerId,
       }),
-    onSuccess: () => {
-      toast({ description: "Сто ослобођен" });
+    onSuccess: (r) => {
+      toast(r.print_ok
+        ? { description: "Сто ослобођен" }
+        : { variant: "destructive", description: "Сто ослобођен, али предрачун није одштампан" });
       qc.invalidateQueries({ queryKey: ["restaurant-tables-status"] });
       qc.invalidateQueries({ queryKey: ["table-order", id] });
       qc.invalidateQueries({ queryKey: ["top-sellers-items"] });
       hide();
-      finishTableSession();
+      // Same as the receipt above: closing the preview is what leaves the table.
+      if (r.ticket_text && (r.demo_mode || !r.print_ok)) {
+        setPreview({
+          text: r.ticket_text, large: r.large, tableClosed: true,
+          title: r.demo_mode ? "Преглед (DEMO режим)" : "Предрачун није одштампан",
+        });
+      } else {
+        finishTableSession();
+      }
     },
     onError: (e: any) => onErr(e, "Грешка при затварању стола"),
   });
@@ -458,6 +466,11 @@ const TableOrderPage = () => {
     navigate("/", { replace: true });
   }
 
+  function closePreview() {
+    setPreview(null);
+    if (preview?.tableClosed) finishTableSession();
+  }
+
   // Same "checkout" shortcut Index.tsx (shop) binds, mirrored here so it
   // also opens payment on the table-order screen - toggle_cart_slot/
   // clear_cart don't apply here (no A/B baskets or single "clear" action
@@ -484,13 +497,22 @@ const TableOrderPage = () => {
     return n.toLocaleString("sr-RS", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   }
 
-  // Drinks are only sent when the store has a printer for them.
+  // Each button prints, and counts, only what it hasn't printed yet.
   const drinkTickets = settings?.drink_tickets ?? false;
-  const unsentCount = items.filter(
-    (it) => it.status === "ordered" && (it.item_type === "food" || (drinkTickets && it.item_type === "drink")),
-  ).length;
+  const hasOrderTicket = (it: TableOrderItem) => it.item_type === "food" || (drinkTickets && it.item_type === "drink");
+  const countUnsent = (type: string) => items.filter((it) => it.status === "ordered" && it.item_type === type).length;
+  const printButtons: { target: PrintTarget; label: string; title: string; icon: LucideIcon; count: number }[] = [
+    { target: "kitchen", label: "Кухиња", title: "Пошаљи нова јела у кухињу", icon: ChefHat, count: countUnsent("food") },
+    ...(drinkTickets
+      ? [{ target: "bar" as const, label: "Шанк", title: "Пошаљи нова пића у шанк", icon: Wine, count: countUnsent("drink") }]
+      : []),
+    {
+      target: "bill", label: "Рачун", title: "Штампај нове ставке са ценама", icon: Printer,
+      count: items.filter((it) => it.quantity > it.billed_quantity).length,
+    },
+  ];
 
-  useEscapeToClose(!!preview, () => setPreview(null));
+  useEscapeToClose(!!preview, () => closePreview());
   useEscapeToClose(!!receiptJournal, () => { setReceiptJournal(null); setReceiptSaleId(null); finishTableSession(); });
   const confirmInternal = (buyerId: number | null) => {
     if (settleInternalMutation.isPending) return;
@@ -562,35 +584,31 @@ const TableOrderPage = () => {
       </div>
 
       <div className="flex h-full w-80 flex-col border-l border-border bg-card shrink-0">
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <div className="flex items-center gap-2">
-            <ShoppingCart className="h-5 w-5 text-primary" />
-            <h2 className="font-display font-semibold text-foreground">Поручено</h2>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={() => printKitchenMutation.mutate()}
-              disabled={printKitchenMutation.isPending || unsentCount === 0}
-              title={drinkTickets ? "Пошаљи нове ставке у кухињу и шанк" : "Пошаљи нова јела у кухињу"}
-              className="relative flex items-center gap-1 rounded-md bg-secondary px-2 py-1.5 text-xs font-medium text-secondary-foreground hover:bg-muted transition-colors touch-target disabled:opacity-30 disabled:cursor-not-allowed"
-            >
-              <ChefHat className="h-3.5 w-3.5" />
-              {drinkTickets ? "Кухиња/шанк" : "Кухиња"}
-              {unsentCount > 0 && (
-                <span className="absolute -top-1.5 -right-1.5 h-4 min-w-4 px-1 rounded-full bg-primary text-primary-foreground text-[10px] leading-4 text-center">
-                  {unsentCount}
-                </span>
-              )}
-            </button>
-            <button
-              onClick={() => printBillMutation.mutate()}
-              disabled={printBillMutation.isPending || items.length === 0}
-              title="Штампај рачун са ценама"
-              className="flex items-center gap-1 rounded-md bg-secondary px-2 py-1.5 text-xs font-medium text-secondary-foreground hover:bg-muted transition-colors touch-target disabled:opacity-30 disabled:cursor-not-allowed"
-            >
-              <Printer className="h-3.5 w-3.5" />
-              Рачун
-            </button>
+        <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
+          {!drinkTickets && (
+            <div className="flex items-center gap-2">
+              <ShoppingCart className="h-5 w-5 text-primary" />
+              <h2 className="font-display font-semibold text-foreground">Поручено</h2>
+            </div>
+          )}
+          <div className={`flex items-center gap-2 ${drinkTickets ? "flex-1" : ""}`}>
+            {printButtons.map(({ target, label, title, icon: Icon, count }) => (
+              <button
+                key={target}
+                onClick={() => printMutation.mutate(target)}
+                disabled={printMutation.isPending || count === 0}
+                title={title}
+                className={`relative flex items-center justify-center gap-1 rounded-md bg-secondary px-2 py-1.5 text-xs font-medium text-secondary-foreground hover:bg-muted transition-colors touch-target disabled:opacity-30 disabled:cursor-not-allowed ${drinkTickets ? "flex-1" : ""}`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {label}
+                {count > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 h-4 min-w-4 px-1 rounded-full bg-primary text-primary-foreground text-[10px] leading-4 text-center">
+                    {count}
+                  </span>
+                )}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -629,10 +647,10 @@ const TableOrderPage = () => {
                 <div className="flex items-start justify-between gap-2">
                   <span className="text-sm font-medium text-foreground leading-tight">
                     {it.item_name}
-                    {it.item_type === "food" && it.status !== "ordered" && (
+                    {hasOrderTicket(it) && it.status !== "ordered" && (
                       <span className="ml-1.5 text-[10px] text-success align-middle">✓ послато</span>
                     )}
-                    {it.item_type === "food" && it.status === "ordered" && it.sent_quantity > 0 && (
+                    {hasOrderTicket(it) && it.status === "ordered" && it.sent_quantity > 0 && (
                       <span className="ml-1.5 text-[10px] text-success align-middle">✓ {it.sent_quantity} послато</span>
                     )}
                   </span>
@@ -731,20 +749,20 @@ const TableOrderPage = () => {
           <motion.div
             initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
             className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm p-4"
-            onClick={() => setPreview(null)}
+            onClick={() => closePreview()}
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-sm rounded-2xl border border-border bg-card shadow-card overflow-hidden max-h-[85vh] flex flex-col"
+              className="w-full max-w-md rounded-2xl border border-border bg-card shadow-card overflow-hidden max-h-[85vh] flex flex-col"
             >
               <div className="flex items-center justify-between border-b border-border px-4 py-3 shrink-0">
                 <h3 className="text-sm font-bold text-foreground">{preview.title}</h3>
-                <button onClick={() => setPreview(null)} className="text-muted-foreground hover:text-foreground">
+                <button onClick={() => closePreview()} className="text-muted-foreground hover:text-foreground">
                   <X className="h-4 w-4" />
                 </button>
               </div>
-              <pre className="flex-1 overflow-auto p-4 text-xs font-mono text-foreground whitespace-pre-wrap">{preview.text}</pre>
+              <TicketPreview text={preview.text} large={preview.large} />
             </motion.div>
           </motion.div>
         )}

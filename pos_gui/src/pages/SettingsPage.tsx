@@ -207,6 +207,8 @@ const SettingsPage = () => {
     name: "", address: "", pib: "", mb: "", pfr_number: "", pin: "",
     fiscal_device_ip: "", fiscal_printer_width: 40 as 40 | 48, printer_mode: "dual" as PrinterMode,
     bill_printer: "kitchen" as BillPrinter,
+    // undefined = not touched, so saving the form leaves the choice as it was
+    print_bar_orders: undefined as boolean | undefined,
     printer_kitchen_ip: "", printer_bar_ip: "",
     printer_kitchen_connection: "lan" as PrinterConnection, printer_kitchen_usb_path: "",
     printer_bar_connection: "lan" as PrinterConnection, printer_bar_usb_path: "",
@@ -469,6 +471,7 @@ const SettingsPage = () => {
         fiscal_printer_width: serverSettings.fiscal_printer_width || 40,
         printer_mode: serverSettings.printer_mode || "dual",
         bill_printer: serverSettings.bill_printer || "kitchen",
+        print_bar_orders: undefined,
         printer_kitchen_ip: serverSettings.printer_kitchen_ip || "",
         printer_bar_ip: serverSettings.printer_bar_ip || "",
         printer_kitchen_connection: serverSettings.printer_kitchen_connection || "lan",
@@ -536,6 +539,7 @@ const SettingsPage = () => {
         ]
       : [{ value: "kitchen" as const, label: "Исти штампач као наруџбине" }]),
   ];
+  const printBarOrders = form.print_bar_orders ?? serverSettings?.drink_tickets ?? false;
   // Same fallback as the server: a bar choice means nothing without two printers.
   const billPrinter = billPrinterOptions.some((o) => o.value === form.bill_printer) ? form.bill_printer : "kitchen";
 
@@ -842,7 +846,7 @@ const SettingsPage = () => {
                   <div className="grid grid-cols-1 gap-2">
                     {([
                       { value: "dual" as const, label: "Два штампача (кухиња и шанк одвојено)" },
-                      { value: "single" as const, label: "Један штампач (кухиња и шанк заједно)" },
+                      { value: "single" as const, label: "Један штампач (кухиња и шанк на одвојеним папирима)" },
                       { value: "fiscal" as const, label: "Фискални уређај (слободан текст, без посебног штампача)" },
                     ]).map(({ value, label }) => (
                       <button
@@ -856,6 +860,29 @@ const SettingsPage = () => {
                       >
                         {label}
                         {form.printer_mode === value && <span className="ml-auto text-xs text-primary font-normal">Активно</span>}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-xs text-muted-foreground mb-2 block">Штампа наруџбина за шанк (пића)</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {([
+                      { value: true, label: "Штампај" },
+                      { value: false, label: "Не штампај" },
+                    ]).map(({ value, label }) => (
+                      <button
+                        key={label}
+                        onClick={() => setForm((prev) => ({ ...prev, print_bar_orders: value }))}
+                        aria-pressed={printBarOrders === value}
+                        className={`rounded-lg border px-4 py-3 text-sm font-medium transition-all touch-target ${
+                          printBarOrders === value
+                            ? "border-primary bg-primary/10 text-primary"
+                            : "border-border bg-secondary/30 text-foreground hover:bg-secondary"
+                        }`}
+                      >
+                        {label}
                       </button>
                     ))}
                   </div>

@@ -97,6 +97,34 @@ class Database:
         finally:
             conn.close()
 
+    @staticmethod
+    def _keep_one_open_session_per_table(cursor) -> None:
+        """Two requests opening a table at the same moment used to create two
+        open sessions, and the floor plan could read the empty one and show
+        an occupied table as free. Joins any such pair into the oldest
+        session, then has the database refuse a second one."""
+        cursor.execute("""
+            SELECT extra.id, MIN(keep.id)
+            FROM table_sessions extra
+            JOIN table_sessions keep
+              ON keep.table_id = extra.table_id AND keep.status = 'open' AND keep.id < extra.id
+            WHERE extra.status = 'open'
+            GROUP BY extra.id
+        """)
+        for extra_id, keep_id in cursor.fetchall():
+            cursor.execute("UPDATE table_orders SET session_id = ? WHERE session_id = ?", (keep_id, extra_id))
+            cursor.execute("DELETE FROM table_sessions WHERE id = ?", (extra_id,))
+            cursor.execute(
+                """UPDATE table_sessions SET total_amount =
+                       (SELECT COALESCE(SUM(total_price), 0) FROM table_orders WHERE session_id = ?)
+                   WHERE id = ?""",
+                (keep_id, keep_id)
+            )
+        cursor.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_one_open_session_per_table "
+            "ON table_sessions(table_id) WHERE status = 'open'"
+        )
+
     def backup(self, backup_dir: Optional[str] = None) -> Tuple[bool, str]:
         """
         Create a backup of the database.
@@ -812,6 +840,12 @@ class Database:
                 # Backfill: under the old one-row-per-send-batch model, any
                 # row not still in 'ordered' had its entire quantity sent.
                 cursor.execute("UPDATE table_orders SET sent_quantity = quantity WHERE status != 'ordered'")
+            if 'billed_quantity' not in columns:
+                # How much of this row "Racun" has already printed. Independent
+                # of sent_quantity (kitchen/bar) - see claim_for_bill.
+                cursor.execute("ALTER TABLE table_orders ADD COLUMN billed_quantity REAL NOT NULL DEFAULT 0")
+
+            self._keep_one_open_session_per_table(cursor)
 
             # Initialize default restaurant tables if none exist
             cursor.execute("SELECT COUNT(*) FROM restaurant_tables")
@@ -3692,15 +3726,18 @@ class TableSessionRepository:
             return dict(row) if row else None
 
     def open_session(self, table_id: int, waiter_id: int = None) -> int:
-        """Open a new session for a table"""
+        """Open a session for a table. If another request opened one a moment
+        earlier, returns that one - a table never has two."""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 """INSERT INTO table_sessions (table_id, waiter_id, status, opened_at)
-                   VALUES (?, ?, 'open', ?)""",
+                   VALUES (?, ?, 'open', ?)
+                   ON CONFLICT DO NOTHING""",
                 (table_id, waiter_id, datetime.now().isoformat())
             )
-            return cursor.lastrowid
+            cursor.execute("SELECT id FROM table_sessions WHERE table_id = ? AND status = 'open'", (table_id,))
+            return cursor.fetchone()[0]
 
     def close_session(self, session_id: int, payment_type: str = 'cash') -> bool:
         """Close a session (table paid and leaving)"""
@@ -4025,6 +4062,30 @@ class TableOrderRepository:
                 order_ids
             )
 
+    def claim_for_bill(self, orders: List[Dict[str, Any]]) -> List[int]:
+        """Record these rows' quantity as printed on the bill. Returns the ids
+        actually claimed: a row whose billed_quantity changed since it was
+        read is skipped, so a double click can't print the same line twice."""
+        claimed = []
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            for o in orders:
+                cursor.execute(
+                    "UPDATE table_orders SET billed_quantity = ? WHERE id = ? AND billed_quantity = ?",
+                    (o['quantity'], o['id'], o['billed_quantity'])
+                )
+                if cursor.rowcount > 0:
+                    claimed.append(o['id'])
+        return claimed
+
+    def release_bill_claim(self, orders: List[Dict[str, Any]]) -> None:
+        """Undo claim_for_bill for the same rows (the bill didn't print)."""
+        with self.db.get_connection() as conn:
+            conn.cursor().executemany(
+                "UPDATE table_orders SET billed_quantity = ? WHERE id = ? AND billed_quantity = ?",
+                [(o['billed_quantity'], o['id'], o['quantity']) for o in orders]
+            )
+
     def lower_sent(self, order_id: int, quantity: float) -> bool:
         """After a line was reduced below what the kitchen has: the kitchen
         is now making exactly `quantity`, so nothing is left to send. Returns
@@ -4118,7 +4179,7 @@ class TableOrderRepository:
             cursor.execute("""
                 SELECT o.id, o.session_id, o.item_id, o.item_name, o.quantity,
                        o.unit_price, o.total_price, o.status, o.notes, o.created_at,
-                       o.locked_quantity, o.sent_quantity,
+                       o.locked_quantity, o.sent_quantity, o.billed_quantity,
                        CASE
                            WHEN c.menu_group IN ('food', 'drink') THEN c.menu_group
                            WHEN i.item_type IN ('food', 'drink') THEN i.item_type

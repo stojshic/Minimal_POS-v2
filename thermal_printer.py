@@ -22,6 +22,8 @@ class ESCPOSCommands:
     DOUBLE_HEIGHT_ON = b'\x1b\x21\x10'
     DOUBLE_WIDTH_ON = b'\x1b\x21\x20'
     DOUBLE_SIZE_ON = b'\x1b\x21\x30'  # Both double height and width
+    LARGE_TEXT = b'\x1b\x21\x18'  # Double height + bold
+    LARGE_TITLE = b'\x1b\x21\x38'  # Double size + bold
     NORMAL_SIZE = b'\x1b\x21\x00'
 
     # Alignment
@@ -36,6 +38,10 @@ class ESCPOSCommands:
     FEED_LINES = b'\x1b\x64'  # + number of lines
     CUT_PAPER = b'\x1d\x56\x00'  # Full cut
     CUT_PAPER_PARTIAL = b'\x1d\x56\x01'  # Partial cut
+    # The cutter sits about 4 lines above the print head, so the end of the
+    # ticket has to be fed past it first - or it stays in the printer and
+    # comes out on top of the next ticket.
+    FEED_AND_CUT = FEED_LINES + b'\x06' + CUT_PAPER_PARTIAL
 
     # Character set (for Serbian characters)
     CHARSET_PC852 = b'\x1b\x74\x12'  # Central European
@@ -124,41 +130,53 @@ class ThermalPrinter:
             except OSError:
                 pass
 
-    def print_ticket(self, text: str, cut: bool = True) -> Tuple[bool, str]:
+    def print_ticket(self, text: str, cut: bool = True, large: bool = True) -> Tuple[bool, str]:
         """
         Print a ticket to the thermal printer.
 
         Args:
-            text: The ticket text to print (plain text, will be formatted)
+            text: The ticket text to print, already laid out for self.width
             cut: Whether to cut paper after printing
+            large: Bigger text (see _enlarge); False prints it as it is
 
         Returns:
             (success, message) tuple
         """
-        # Build the print data
         data = bytearray()
-
-        # Initialize printer
         data.extend(ESCPOSCommands.INIT)
         data.extend(ESCPOSCommands.DEFAULT_LINE_SPACING)
         data.extend(ESCPOSCommands.CHARSET_PC852)
 
-        # Encode and send the text
-        # Try UTF-8 first, fall back to ASCII with replacements
-        try:
-            encoded_text = text.encode('cp852')  # Central European for Serbian
-        except UnicodeEncodeError:
-            # Fall back to ASCII, replacing non-ASCII chars
-            encoded_text = text.encode('ascii', errors='replace')
-
-        data.extend(encoded_text)
-
-        # Feed some lines and cut
+        text = text.rstrip("\n")
+        data.extend(self._enlarge(text) if large else self._encode(text) + b'\n')
         if cut:
-            data.extend(b'\n\n\n')  # Feed 3 lines
-            data.extend(ESCPOSCommands.CUT_PAPER_PARTIAL)
+            data.extend(ESCPOSCommands.FEED_AND_CUT)
 
         return self._send(bytes(data))
+
+    def _enlarge(self, text: str) -> bytes:
+        """The ticket with double-height bold text, which keeps the same
+        characters per line, and a title that is double width as well. The
+        rule above the title is dropped: the paper above it is already blank,
+        since the cutter sits higher than the print head."""
+        def is_rule(line: str) -> bool:
+            return bool(line) and not line.strip("=-")
+
+        lines = text.split("\n")
+        titled = len(lines) > 2 and is_rule(lines[0]) and is_rule(lines[2])
+        data = bytearray()
+        if titled:
+            title, lines = lines[1].strip(), lines[2:]
+            if len(title) <= self.width // 2:
+                data.extend(ESCPOSCommands.LARGE_TITLE + self._encode(title.center(self.width // 2).rstrip()) + b'\n')
+            else:
+                data.extend(ESCPOSCommands.LARGE_TEXT + self._encode(title.center(self.width).rstrip()) + b'\n')
+        for line in lines:
+            plain = is_rule(line) or not line.strip()
+            data.extend(ESCPOSCommands.NORMAL_SIZE if plain else ESCPOSCommands.LARGE_TEXT)
+            data.extend(self._encode(line) + b'\n')
+        data.extend(ESCPOSCommands.NORMAL_SIZE)
+        return bytes(data)
 
     def print_formatted_ticket(
         self,
@@ -211,10 +229,10 @@ class ThermalPrinter:
                 if len(line) > self.width:
                     line = line[:self.width-1] + ">"
 
-                data.extend(ESCPOSCommands.BOLD_ON)
+                data.extend(ESCPOSCommands.LARGE_TEXT)
                 data.extend(self._encode(line))
                 data.extend(b'\n')
-                data.extend(ESCPOSCommands.BOLD_OFF)
+                data.extend(ESCPOSCommands.NORMAL_SIZE)
 
                 # Notes indented
                 if notes:
@@ -236,8 +254,7 @@ class ThermalPrinter:
 
             # Feed and cut
             if cut:
-                data.extend(b'\n\n\n')
-                data.extend(ESCPOSCommands.CUT_PAPER_PARTIAL)
+                data.extend(ESCPOSCommands.FEED_AND_CUT)
 
             return self._send(bytes(data))
 
@@ -315,13 +332,13 @@ class KitchenBarPrinter:
         """Characters per line for the given printer (32 for 58mm, 48 for 80mm)."""
         return self.config.get(printer_type, {}).get('width', 32)
 
-    def print_text(self, printer_type: str, text: str) -> Tuple[bool, str]:
+    def print_text(self, printer_type: str, text: str, large: bool = True) -> Tuple[bool, str]:
         """Send already-formatted ticket text (e.g. from OrderTicketPrinter)
         as-is, instead of building a header/items/footer ticket."""
         printer = self._get_printer(printer_type)
         if not printer:
             return False, f"{printer_type} printer not configured or disabled"
-        return printer.print_ticket(text)
+        return printer.print_ticket(text, large=large)
 
     def print_kitchen_ticket(
         self,

@@ -98,8 +98,12 @@ def bill_printer(settings_repo) -> str:
 
 
 def drink_tickets_enabled(settings_repo) -> bool:
-    """Whether drinks are printed with the orders: always on a shared
-    printer, and on a separate bar printer once it is set up."""
+    """Whether drinks get order tickets (the "Sank" button). Until an admin
+    chooses: always on a shared printer, and on a separate bar printer once
+    it is set up."""
+    chosen = settings_repo.get("store_print_bar_orders") if settings_repo else None
+    if chosen is not None:
+        return chosen == "1"
     mode = printer_mode(settings_repo)
     return mode == "single" or (mode == "dual" and printer_config(settings_repo)["bar"]["enabled"])
 

@@ -25,7 +25,7 @@ class FakePrinter:
     def get_width(self, printer_type):
         return 32
 
-    def print_text(self, printer_type, ticket_text):
+    def print_text(self, printer_type, ticket_text, large=True):
         self.dispatched.append((printer_type, ticket_text))
         return True, "OK"
 
@@ -271,7 +271,7 @@ class TestStornoIsAutomatic:
 
     def test_failed_print_is_reported_and_logged(self, db):
         table_print, order_id, printer, _ = _setup(db, permission="allowed")
-        printer.print_text = lambda *_: (False, "offline")
+        printer.print_text = lambda *_, **__: (False, "offline")
         ok, _, storno = table_print.remove_order(order_id)
         assert ok and storno["printed"] is False and storno["message"] == "offline"
         assert table_print.kitchen_log.get_between(*self.ALL)[0]["printed"] == 0
@@ -279,7 +279,7 @@ class TestStornoIsAutomatic:
     def test_log_holds_orders_and_only_the_voided_amount(self, db):
         table_print, order_id, printer, _ = _setup(db, permission="allowed", sent_quantity=0)
         table_id = table_print.sessions.get_by_id(table_print.orders.get_by_id(order_id)["session_id"])["table_id"]
-        assert table_print.print_kitchen_incremental(table_id, "kasir1", user_id=1)["printed"]
+        assert table_print.print_new_orders(table_id, "food", "kasir1", user_id=1)["printed"]
         table_print.update_order_quantity(order_id, 3, reason="gost odustao", changed_by=1)
         rows = table_print.kitchen_log.get_between(*self.ALL)
         assert [(r["kind"], r["quantity"], r["reason"], r["table_name"]) for r in rows] == [

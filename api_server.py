@@ -491,6 +491,7 @@ def send_to_kitchen(table_id: int, token_data: dict = Depends(verify_token)):
             'item_type': o.get('item_type', 'other')
         }
         for o in orders
+        if o.get('item_type') != 'drink' or services['settings'].get("store_print_bar_orders") != "0"
     ]
 
     # Get waiter name

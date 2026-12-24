@@ -30,7 +30,8 @@ export interface StoreSettings {
   /** Characters per line: 32 (58mm roll) or 48 (80mm roll). */
   printer_kitchen_width: number;
   printer_bar_width: number;
-  /** Read-only: whether drinks are printed with the orders. */
+  /** Whether drinks get order tickets (the "Шанк" button). Changed through
+   * print_bar_orders; until then it follows the printers that are set up. */
   drink_tickets: boolean;
   /** UI tuned for tapping (big targets, no keyboard shortcuts) vs. a
    * keyboard/mouse-oriented layout. Applies to both shop and restaurant mode. */
@@ -58,6 +59,7 @@ export const settingsApi = {
     fiscal_printer_width: 40 | 48;
     printer_mode: PrinterMode;
     bill_printer: BillPrinter;
+    print_bar_orders: boolean;
     printer_kitchen_ip: string;
     printer_bar_ip: string;
     printer_kitchen_connection: PrinterConnection;

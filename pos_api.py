@@ -443,6 +443,7 @@ class StoreSettingsUpdate(BaseModel):
     fiscal_printer_width: Optional[int] = None  # 40 (58mm) or 48 (80mm/FP-700MX)
     printer_mode: Optional[str] = None  # "dual" | "single" | "fiscal"
     bill_printer: Optional[Literal["fiscal", "kitchen", "bar"]] = None  # predracun + reports
+    print_bar_orders: Optional[bool] = None  # drinks get order tickets (Šank button)
     printer_kitchen_ip: Optional[str] = None
     printer_bar_ip: Optional[str] = None
     printer_kitchen_connection: Optional[str] = None  # "lan" | "usb"
@@ -3234,17 +3235,26 @@ def print_kitchen(table_id: int, token_data: dict = Depends(verify_token)):
     """Send only not-yet-printed food items to the kitchen printer
     (incremental - already-sent items are never re-sent)."""
     svc = get_services()
-    return svc["table_print"].print_kitchen_incremental(
-        table_id, waiter_name=token_data.get("username"), user_id=token_data.get("user_id")
+    return svc["table_print"].print_new_orders(
+        table_id, "food", waiter_name=token_data.get("username"), user_id=token_data.get("user_id")
+    )
+
+
+@app.post("/api/tables/{table_id}/print-bar")
+def print_bar(table_id: int, token_data: dict = Depends(verify_token)):
+    """Same as print_kitchen, for drinks."""
+    svc = get_services()
+    return svc["table_print"].print_new_orders(
+        table_id, "drink", waiter_name=token_data.get("username"), user_id=token_data.get("user_id")
     )
 
 
 @app.post("/api/tables/{table_id}/print-bill")
 def print_bill(table_id: int, token_data: dict = Depends(verify_token)):
-    """Print the full current order with prices - repeatable, never marks
-    anything as sent to the kitchen."""
+    """Print, with prices, everything no earlier bill has printed yet -
+    never marks anything as sent to the kitchen or bar."""
     svc = get_services()
-    return svc["table_print"].print_full_bill(table_id, waiter_name=token_data.get("username"))
+    return svc["table_print"].print_new_bill(table_id, waiter_name=token_data.get("username"))
 
 
 @app.post("/api/tables/{table_id}/settle-internal")
@@ -3268,7 +3278,7 @@ def settle_internal(table_id: int, req: PaymentRequest, token_data: dict = Depen
     )
     if not result["success"]:
         raise HTTPException(status_code=400, detail=result["message"])
-    return result
+    return {**result, "demo_mode": svc["license"].is_demo_mode()}
 
 
 # ============================================================

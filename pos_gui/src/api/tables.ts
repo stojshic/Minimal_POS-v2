@@ -62,6 +62,8 @@ export interface TableOrderItem {
    * more of this item was added after the first batch was sent - only the
    * difference still needs to go to the kitchen. */
   sent_quantity: number;
+  /** How much of `quantity` "Рачун" has already printed. */
+  billed_quantity: number;
 }
 
 export interface TableOrder {
@@ -86,6 +88,8 @@ export interface PrintResult {
   count?: number;
   message: string;
   ticket_text: string;
+  /** Whether the printer enlarges the text (thermal printer, not the fiscal device). */
+  large?: boolean;
 }
 
 /** storno: set when the kitchen already had the item and was told about the reduction. */
@@ -123,9 +127,11 @@ export const tablesApi = {
     api.post(`/tables/${tableId}/close`, payment).then((r) => r.data),
   printKitchen: (tableId: number): Promise<PrintResult> =>
     api.post(`/tables/${tableId}/print-kitchen`).then((r) => r.data),
+  printBar: (tableId: number): Promise<PrintResult> =>
+    api.post(`/tables/${tableId}/print-bar`).then((r) => r.data),
   printBill: (tableId: number): Promise<PrintResult> =>
     api.post(`/tables/${tableId}/print-bill`).then((r) => r.data),
-  settleInternal: (tableId: number, payment: TablePayment): Promise<{ success: boolean; sale_id: number; message: string; print_ok: boolean; ticket_text: string }> =>
+  settleInternal: (tableId: number, payment: TablePayment): Promise<{ success: boolean; sale_id: number; message: string; print_ok: boolean; ticket_text: string; large: boolean; demo_mode: boolean }> =>
     api.post(`/tables/${tableId}/settle-internal`, payment).then((r) => r.data),
 
   // Merging
