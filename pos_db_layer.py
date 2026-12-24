@@ -6,11 +6,13 @@ import json
 import sqlite3
 import shutil
 import os
+import threading
 from contextlib import contextmanager
 from typing import List, Optional, Dict, Any, Tuple
 from datetime import datetime
 
 import app_paths
+import update_backup
 from config import STORE_CONFIG, SHOP_DEFAULT_CATEGORIES, RESTAURANT_CATEGORIES
 
 
@@ -77,9 +79,18 @@ def serbian_date_to_iso(date_str: str) -> str:
 class Database:
     """Main database handler with context manager support"""
 
+    _startup_lock = threading.Lock()
+
     def __init__(self, db_path: Optional[str] = None):
         self.db_path = db_path or os.path.join(app_paths.data_dir(), "data.db")
-        self.initialize_tables()
+        # One at a time: requests arriving together right after a start each
+        # get here, and must not copy or upgrade the database side by side.
+        with self._startup_lock:
+            backed_up = update_backup.backup_before_update(self.db_path)
+            self.initialize_tables()
+            if backed_up:
+                with self.get_connection() as conn:
+                    update_backup.record_version(conn)
 
     @contextmanager
     def get_connection(self):
