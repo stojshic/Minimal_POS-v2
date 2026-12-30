@@ -27,26 +27,16 @@ source .venv/bin/activate        # macOS / Linux
 pip install -r requirements.txt
 ```
 
-If you don't have a `requirements.txt` yet, install:
-- textual
-- pandas
-- qrcode
-- pillow
-
-Run the TUI locally:
+Build the GUI and run the app (http://localhost:8001):
 ```bash
-python pos_tui.py
-```
-
-Run the CLI demo:
-```bash
-python pos_cli_demo.py
+cd pos_gui && npm ci && npm run build && cd ..
+python pos_api.py
 ```
 
 ## Testing
 
-- Use `pytest` for tests (not included yet). Example:
-  - Install: `pip install pytest`
+- Use `pytest` for tests. Example:
+  - Install: `pip install -r requirements-dev.txt`
   - Run: `pytest tests/`
 
 If you add functionality, please include unit tests that cover the main logic paths (business logic and repos).

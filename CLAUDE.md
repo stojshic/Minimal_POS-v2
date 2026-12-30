@@ -4,16 +4,19 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-Minimal POS v2 is a Python-based Point-of-Sale system using Textual TUI framework with SQLite backend. It provides inventory management, sales processing, fiscal receipts (Serbian localization), invoices, reports, and refunds for small retail stores.
+Minimal POS v2 is a Point-of-Sale system with a Python/FastAPI backend, SQLite, and a React GUI. It provides inventory management, sales processing, fiscal receipts (Serbian localization), invoices, reports, and refunds for small retail stores.
 
 ## Running the Application
 
 ```bash
-# Main TUI application
-python pos_tui.py
+# API + built GUI on http://localhost:8001 (build first: cd pos_gui && npm run build)
+python pos_api.py
 
-# CLI demo (for testing business logic)
-python pos_cli_demo.py
+# Waiter app API (port 8000)
+python api_server.py
+
+# GUI dev server (port 8080)
+cd pos_gui && npm run dev
 ```
 
 Default login: `admin` / `admin123`
@@ -47,13 +50,12 @@ Pure business logic with no UI dependencies:
 
 Services receive repositories via constructor injection.
 
-### 3. UI Layer (`pos_tui.py`)
-Textual-based terminal interface with 30+ Screen classes. Key screens:
-- `LoginScreen`, `POSApp` (main menu)
-- `InventoryManagementScreen`, `AddItemScreen`, `UpdateItemScreen`
-- `SalesScreen`, `PaymentScreen`, `ReceiptViewerScreen`
-- `ReportsScreen`, `RefundsScreen`, `UserManagementScreen`
-- `InvoiceManagementScreen`, `ImportInvoiceScreen`
+### 3. API and UI
+- `pos_api.py`: FastAPI REST API for the till (port 8001), also serves `pos_gui/dist`
+- `api_server.py`: API for the waiter app (port 8000)
+- `pos_gui/`: React + TypeScript GUI (pages in `src/pages`, API clients in `src/api`)
+
+The old terminal UI lives outside this repository, in `../Minimal_POS-TUI`.
 
 ### Supporting Modules
 - `config.py`: Technical configuration only (ports, license server, default categories); never written by the app
@@ -66,7 +68,6 @@ Textual-based terminal interface with 30+ Screen classes. Key screens:
 - **Dependency Injection**: Services instantiated with repository dependencies
 - **Dataclasses**: `PaymentInfo`, `SaleResult`, `InvoiceItem` for structured data
 - **Type Hints**: Extensive use of `Optional`, `List`, `Dict`, `Tuple`
-- **Textual Screens**: Each major feature is a separate Screen subclass
 
 ## Database Schema
 

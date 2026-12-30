@@ -19,7 +19,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 
 
 def _register_font() -> str:
-    """Same DejaVu-or-Helvetica lookup pdf_invoice.py/pdf_kalkulacija.py use."""
+    """Same DejaVu-or-Helvetica lookup pdf_kalkulacija.py uses."""
     font_paths = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",

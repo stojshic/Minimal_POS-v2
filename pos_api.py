@@ -2,7 +2,7 @@
 MinimalPOS API — FastAPI server on port 8001.
 
 Provides REST endpoints for the React GUI (pos_gui/).
-Shares the same SQLite database and all business-logic services as the TUI.
+Serves the React GUI on top of the business-logic services.
 Port 8000 is reserved for the Waiter API (api_server.py).
 """
 

@@ -1,8 +1,8 @@
 # Minimal POS (v2)
 
 A small, minimal point-of-sale (POS) system implemented in Python. This project provides:
-- A Textual-based TUI (terminal UI) for day-to-day cashier usage.
-- A simple CLI demo for scripting or quick testing.
+- A React GUI for day-to-day cashier usage, served by a FastAPI backend.
+- A separate small web app for waiters.
 - A clean separation of database layer, business logic, and receipt generation.
 - Local SQLite storage (data.db) and simple fiscal receipt emulation with ASCII QR codes.
 
@@ -24,8 +24,9 @@ The app was designed as a minimal, easy-to-extend POS for small stores and as a 
 
 ## Contents / Important files
 
-- `pos_tui.py` — Full Textual TUI application (recommended for daily use).
-- `pos_cli_demo.py` — Simple CLI demo that exercises the backend.
+- `pos_api.py` — REST API for the till (port 8001); also serves the built GUI.
+- `api_server.py` — API for the waiter app (port 8000).
+- `pos_gui/` — React + TypeScript GUI.
 - `pos_business_logic.py` — Core business logic and services (POSService, reports, user service).
 - `pos_db_layer.py` — SQLite database layer and repositories (inventory, sales, payments, receipts, users).
 - `receipt_printer.py` — Fiscal receipt generator (ASCII receipt + QR).
@@ -37,11 +38,8 @@ The app was designed as a minimal, easy-to-extend POS for small stores and as a 
 ## Requirements
 
 - Python 3.10+ (3.8+ should work, but some modern features expect 3.10+)
-- Suggested Python packages:
-  - textual
-  - pandas
-  - qrcode
-  - pillow (dependency for qrcode)
+- Python packages from `requirements.txt`
+- Node.js, only to build the GUI
 - (Optional) virtualenv or venv for isolated install.
 
 Install dependencies (example):
@@ -51,17 +49,9 @@ python -m venv .venv
 source .venv/bin/activate      # Linux/macOS
 .\.venv\Scripts\activate       # Windows
 
-pip install textual pandas qrcode pillow
+pip install -r requirements.txt
+cd pos_gui && npm ci && npm run build
 ```
-
-If you prefer, create a `requirements.txt` containing:
-```
-textual
-pandas
-qrcode
-pillow
-```
-then run `pip install -r requirements.txt`.
 
 ---
 
@@ -99,55 +89,12 @@ Default admin credentials (change immediately after first login):
 
 ## Running
 
-CLI demo
 ```bash
-python pos_cli_demo.py
+python pos_api.py        # till: http://localhost:8001
+python api_server.py     # waiter app: http://localhost:8000
 ```
 
-Textual TUI (recommended)
-```bash
-python pos_tui.py
-```
-
-On first run the app will initialize `data.db` and present the login screen (TUI) or start the CLI demo.
-
----
-
-## Quick TUI usage & keybindings
-
-- Login with admin or a created cashier user.
-- Main keybindings (TUI):
-  - F1 — Help
-  - F2 — Sales (placeholder)
-  - F3 — Inventory (admin-only)
-  - F4 — Reports
-  - F5 — Checkout
-  - F8 — User management (admin)
-  - F9 — Logout
-  - Enter — Add selected inventory item to cart
-  - C — Clear cart
-  - - (minus) — Remove selected cart item
-  - E — Edit cart item quantity
-
-Barcode scan:
-- Enter or paste barcode into the search field; if barcode matches an inventory item, it will be added to the cart.
-
-Receipt viewing:
-- After a successful checkout, the app shows a receipt viewer that displays the generated fiscal receipt with VAT breakdown and an ASCII QR.
-
----
-
-## CLI demo highlights
-
-`pos_cli_demo.py` shows:
-- Searching inventory
-- Selling single items by ID or barcode
-- Payment flows (cash, card, split)
-- Creating invoices (input items and add to inventory)
-- Generating simple reports
-- Reprinting receipts
-
-The CLI is a simple demonstration and a helpful debug tool for the backend.
+On first run the app creates `data.db`. `run_tray.py` starts both with a tray icon.
 
 ---
 
@@ -175,7 +122,6 @@ If you'd like a CONTRIBUTING.md or help adding tests, let me know what style (py
 
 ## Troubleshooting
 
-- If `textual` UI fails to start, ensure you installed `textual` and are using a compatible terminal.
 - If you get DB permission issues, delete `data.db` and restart (development only — don't do this in production).
 - To change default admin password: either log in and use the user management screens, or edit the DB directly (not recommended) or change `default_password` logic in `pos_db_layer.py` before first initialization.
 

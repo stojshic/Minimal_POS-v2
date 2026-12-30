@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Builds the frontend and packages everything a customer PC needs to run
-MinimalPOS into a single zip - no TUI, no dev/test files, no docs, no
+MinimalPOS into a single zip - no dev/test files, no docs, no
 node_modules. Both run_all.bat (Windows) and run.sh (Linux/macOS) are
 included, so the same zip works on either without the customer needing to
 know which one to pick - just the one for their OS.
@@ -38,8 +38,6 @@ ZIP_ROOT_NAME = "MinimalPOS"
 
 # Individual root-level files that never belong on a customer PC.
 EXCLUDE_ROOT_FILES = {
-    "pos_tui.py",  # TUI - customer PCs only run the web GUI
-    "pos_cli_demo.py",  # dev/demo script for business-logic testing
     "make_zip.py",  # this script itself
     "build_demo_db.py",  # generates the demo data.db written into the zip below
     "run_all.sh",  # dev launcher (npm run dev); run.sh replaces it for customers
@@ -57,6 +55,7 @@ EXCLUDE_ROOT_FILES = {
 EXCLUDE_ROOT_DIRS = {
     "admin",  # separate license-admin web panel, not part of the customer app
     "tests",
+    "desktop",  # Rust source of the desktop window - trial, not shipped yet
     "exports",  # runtime-generated output
     "invoices",  # runtime-generated output
     "backups",  # real local database backups - never ship another store's data
