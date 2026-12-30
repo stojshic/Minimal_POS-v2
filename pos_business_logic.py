@@ -1474,6 +1474,22 @@ class UserService:
         """Get all users (admin only)"""
         return self.users.get_all_users()
 
+    def check_username(self, username: str, user_id: Optional[int] = None) -> str:
+        """Return the username ready to save, or raise ValueError if it is
+        empty or belongs to an account other than `user_id`."""
+        cleaned = username.strip()
+        if not cleaned:
+            raise ValueError("Корисничко име је обавезно")
+        for user in self.users.get_all_users():
+            if user['id'] != user_id and user['username'].lower() == cleaned.lower():
+                raise ValueError(f"Корисничко име „{cleaned}“ је већ заузето")
+        return cleaned
+
+    def current_username(self, token_data: dict) -> Optional[str]:
+        """A login token keeps the username from when it was issued; this is
+        the one the account has now."""
+        return self.users.get_username(token_data["user_id"]) or token_data.get("username")
+
     def delete_user(self, user_id: int) -> Tuple[bool, str]:
         """
         Delete user permanently

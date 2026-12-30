@@ -569,8 +569,9 @@ const Index = () => {
     }
   }
 
+  // Needs only the license add-on, not a prior reveal - same as TableOrderPage.
   const secretPaymentAction =
-    revealed && cart.items.length > 0
+    licenseStatus?.features?.hidden_mode && cart.items.length > 0
       ? () => {
           setPaymentOpen(false);
           setInternalSaleOpen(true);

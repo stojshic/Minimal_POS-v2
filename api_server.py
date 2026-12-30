@@ -134,7 +134,7 @@ def verify_token(credentials: HTTPAuthorizationCredentials = Depends(security)) 
         user_id = payload.get("user_id")
         if user_id is None:
             raise HTTPException(status_code=401, detail="Invalid token")
-        return payload
+        return {**payload, "username": get_services()['user'].current_username(payload)}
     except JWTError:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
 

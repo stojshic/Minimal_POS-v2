@@ -9,7 +9,8 @@ from jose import jwt
 import api_server
 import pos_api
 import store_settings
-from pos_db_layer import Database, SettingsRepository
+from pos_business_logic import UserService
+from pos_db_layer import Database, SettingsRepository, UserRepository
 
 OLD_CONFIG = {
     "STORE_CONFIG": {
@@ -94,7 +95,10 @@ def test_auth_secret_is_random_per_database_and_stays(tmp_path):
 
 @pytest.mark.parametrize("server", [pos_api, api_server])
 def test_only_tokens_signed_with_own_key_are_accepted(server, monkeypatch, settings):
-    monkeypatch.setattr(server, "_services", {"auth_secret": store_settings.auth_secret(settings)})
+    monkeypatch.setattr(server, "_services", {
+        "auth_secret": store_settings.auth_secret(settings),
+        "user": UserService(UserRepository(settings.db)),
+    })
     create = pos_api._create_token if server is pos_api else api_server.create_access_token
     who = {"user_id": 1, "username": "admin", "role": "admin"}
 

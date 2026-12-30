@@ -2985,6 +2985,19 @@ class UserRepository:
             cursor.execute("DELETE FROM users WHERE id = ?", (user_id,))
             return cursor.rowcount > 0
 
+    def get_username(self, user_id: int) -> Optional[str]:
+        """The user's current username, or None if the account is gone."""
+        with self.db.get_connection() as conn:
+            row = conn.execute("SELECT username FROM users WHERE id = ?", (user_id,)).fetchone()
+            return row[0] if row else None
+
+    def update_username(self, user_id: int, username: str) -> bool:
+        """Rename an account. Sales and orders point at the id, so they follow."""
+        with self.db.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("UPDATE users SET username = ? WHERE id = ?", (username, user_id))
+            return cursor.rowcount > 0
+
     def update_user_info(self, user_id: int, full_name: str, role: str) -> bool:
         """Update user full_name and role"""
         with self.db.get_connection() as conn:

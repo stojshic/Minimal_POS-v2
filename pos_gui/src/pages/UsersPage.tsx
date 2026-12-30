@@ -6,6 +6,7 @@ import { usersApi } from "@/api/users";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
 import { useFeatures } from "@/hooks/useFeatures";
+import { suggestUsername } from "@/lib/suggestUsername";
 
 interface UserForm {
   username: string;
@@ -18,24 +19,35 @@ interface UserForm {
 const emptyForm: UserForm = { username: "", full_name: "", role: "cashier", password: "", pin: "" };
 
 function UserDialog({
-  open, onClose, onSave, editId, initial,
+  open, onClose, onSave, editId, initial, takenUsernames,
 }: {
   open: boolean;
   onClose: () => void;
   onSave: (id: number | null, data: any) => Promise<void>;
   editId: number | null;
   initial: any | null;
+  takenUsernames: string[];
 }) {
   const [form, setForm] = useState<UserForm>(
     initial
       ? { username: initial.username, full_name: initial.full_name, role: initial.role, password: "", pin: "" }
       : emptyForm
   );
+  // An existing username, or one typed by hand, is never replaced by a suggestion.
+  const [usernameTouched, setUsernameTouched] = useState(!!editId);
   const [clearPin, setClearPin] = useState(false);
   const [loading, setLoading] = useState(false);
 
   function set(field: keyof UserForm, value: string) {
     setForm((prev) => ({ ...prev, [field]: value }));
+  }
+
+  function setFullName(value: string) {
+    setForm((prev) => ({
+      ...prev,
+      full_name: value,
+      username: usernameTouched ? prev.username : suggestUsername(value, takenUsernames),
+    }));
   }
 
   if (!open) return null;
@@ -44,8 +56,8 @@ function UserDialog({
     e.preventDefault();
     setLoading(true);
     try {
-      const data: any = { full_name: form.full_name, role: form.role };
-      if (!editId) { data.username = form.username; data.password = form.password; }
+      const data: any = { username: form.username, full_name: form.full_name, role: form.role };
+      if (!editId) { data.password = form.password; }
       else if (form.password) { data.password = form.password; }
       if (form.pin) data.pin = form.pin;
       else if (clearPin) data.pin = "";
@@ -79,16 +91,15 @@ function UserDialog({
           </div>
 
           <form onSubmit={handleSubmit} className="p-6 space-y-4">
-            {!editId && (
-              <div>
-                <label className="text-xs text-muted-foreground mb-1 block">Корисничко ime *</label>
-                <input value={form.username} onChange={(e) => set("username", e.target.value)} required autoFocus
-                  className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors" />
-              </div>
-            )}
             <div>
-              <label className="text-xs text-muted-foreground mb-1 block">Пуно ime</label>
-              <input value={form.full_name} onChange={(e) => set("full_name", e.target.value)} autoFocus={!!editId}
+              <label htmlFor="user-full-name" className="text-xs text-muted-foreground mb-1 block">Пуно име</label>
+              <input id="user-full-name" value={form.full_name} onChange={(e) => setFullName(e.target.value)} autoFocus autoComplete="off"
+                className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors" />
+            </div>
+            <div>
+              <label htmlFor="user-username" className="text-xs text-muted-foreground mb-1 block">Корисничко име *</label>
+              <input id="user-username" value={form.username} required autoComplete="off" autoCapitalize="none" spellCheck={false}
+                onChange={(e) => { setUsernameTouched(e.target.value !== ""); set("username", e.target.value); }}
                 className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors" />
             </div>
             <div>
@@ -279,6 +290,7 @@ const UsersPage = () => {
         onClose={() => setEditId(undefined)}
         onSave={handleSave}
         editId={editId ?? null}
+        takenUsernames={users.map((u: any) => u.username)}
         initial={editId ? users.find((u: any) => u.id === editId) ?? null : null}
       />
     </div>

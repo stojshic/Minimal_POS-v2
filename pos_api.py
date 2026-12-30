@@ -252,7 +252,7 @@ def verify_token(
         )
         if payload.get("user_id") is None:
             raise HTTPException(status_code=401, detail="Invalid token")
-        return payload
+        return {**payload, "username": get_services()["user"].current_username(payload)}
     except JWTError:
         raise HTTPException(status_code=401, detail="Invalid or expired token")
 
@@ -273,6 +273,13 @@ def require_feature(name: str):
             raise HTTPException(status_code=403, detail=f"Dodatak \"{name}\" nije aktivan za ovu licencu")
         return token_data
     return _check
+
+
+def require_hidden_mode(token_data: dict = Depends(verify_token)) -> None:
+    """Like require_feature("hidden_mode"), but the refusal doesn't name the
+    add-on - a store without it must never learn from the app that it exists."""
+    if not get_services()["license"].has_feature("hidden_mode"):
+        raise HTTPException(status_code=403, detail="Радња није доступна за ову лиценцу")
 
 
 # ============================================================
@@ -406,6 +413,7 @@ class CreateUser(BaseModel):
 
 
 class UpdateUser(BaseModel):
+    username: Optional[str] = None
     full_name: Optional[str] = None
     role: Optional[str] = None
     password: Optional[str] = None
@@ -1309,15 +1317,16 @@ def process_sale(
 def process_internal_sale(
     req: SaleRequest,
     token_data: dict = Depends(verify_token),
+    _licensed: None = Depends(require_hidden_mode),
 ):
-    """Hidden (Ctrl+F12) shop-mode action: sell WITHOUT a fiscal receipt -
+    """Hidden shop-mode action: sell WITHOUT a fiscal receipt -
     inventory and sale bookkeeping happen normally, but no receipt-number
     is consumed. Recorded as sale_type 'non_fiscal' (or 'sponsor' if a
     loyalty buyer is attached), visible only in the admin-only internal
     report. Mirrors /api/tables/{id}/settle-internal, for shop's flat cart
     instead of a table order - `fiscal=False` is fixed here, never read
-    from the request body, same trust boundary as the table version (the
-    hidden-ness is a frontend-only gate, not an extra backend permission)."""
+    from the request body. Any role may use it, but only with the
+    hidden_mode add-on, same as the table version."""
     svc = get_services()
     payment = PaymentInfo(
         payment_type=req.payment.payment_type,
@@ -2634,7 +2643,7 @@ def create_user(
         raise HTTPException(status_code=403, detail="Dodatak \"multi_cashier\" nije aktivan za ovu licencu")
     try:
         user_id = svc["user_repo"].create_user(
-            username=req.username,
+            username=svc["user"].check_username(req.username),
             password=req.password,
             full_name=req.full_name,
             role=req.role,
@@ -2661,6 +2670,13 @@ def update_user(
 
     effective_role = req.role if req.role is not None else user["role"]
     _validate_pin(req.pin, effective_role)
+
+    # First, so that a refused username leaves everything else unchanged too.
+    if req.username is not None and req.username != user["username"]:
+        try:
+            repo.update_username(user_id, svc["user"].check_username(req.username, user_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     if req.password is not None:
         repo.update_password(user_id, req.password)
@@ -3258,8 +3274,13 @@ def print_bill(table_id: int, token_data: dict = Depends(verify_token)):
 
 
 @app.post("/api/tables/{table_id}/settle-internal")
-def settle_internal(table_id: int, req: PaymentRequest, token_data: dict = Depends(verify_token)):
-    """Hidden (Ctrl+F12) action: settle a table WITHOUT a fiscal receipt -
+def settle_internal(
+    table_id: int,
+    req: PaymentRequest,
+    token_data: dict = Depends(verify_token),
+    _licensed: None = Depends(require_hidden_mode),
+):
+    """Hidden action: settle a table WITHOUT a fiscal receipt -
     prints the full bill, decrements inventory, frees the table, but never
     touches the fiscal receipt-number sequence. Recorded as sale_type
     'non_fiscal', only visible in the admin-only internal report."""
