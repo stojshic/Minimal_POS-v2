@@ -1,0 +1,25 @@
+name: Desktop window (trial)
+
+# Builds the Windows version of desktop/ for testing. Started by hand only and
+# never publishes a release, so nothing here reaches customers' updaters - the
+# .exe is downloaded from the run's own page.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MinimalPOS-window
+          path: desktop/target/release/minimalpos.exe

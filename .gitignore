@@ -66,3 +66,7 @@ Thumbs.db
 # Customer package builds (make_zip.py output) - never committed, built by
 # CI on tag push and attached to the GitHub Release instead.
 *.zip
+
+# Desktop window (Rust/Tauri) build output
+desktop/target/
+desktop/gen/
