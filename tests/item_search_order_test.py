@@ -57,10 +57,10 @@ def test_list_without_page_size_returns_every_item(tmp_path, monkeypatch):
         repo.add(f"Artikal {i:03}", 100, 1)
     repo.add("Žito", 100, 1)
     monkeypatch.setattr(pos_api, "get_services", lambda: {"inventory": repo})
-    everything = pos_api.list_inventory(q="", category_id=None, page=1, per_page=None, token_data={})
+    everything = pos_api.list_inventory(q="", category_id=None, page=1, per_page=None, pinned_first=False, token_data={})
     assert len(everything["items"]) == 246 and everything["pages"] == 1
     assert everything["items"][-1]["item"] == "Žito"
-    assert len(pos_api.list_inventory(q="", category_id=None, page=5, per_page=50, token_data={})["items"]) == 46
+    assert len(pos_api.list_inventory(q="", category_id=None, page=5, per_page=50, pinned_first=False, token_data={})["items"]) == 46
 
 
 def test_customers_and_suppliers_follow_the_same_order(tmp_path):

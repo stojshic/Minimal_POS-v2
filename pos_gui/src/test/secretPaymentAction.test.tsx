@@ -70,6 +70,18 @@ describe.each(["shop", "restaurant"] as const)("hidden payment action, %s", (mod
     await waitFor(() => expect(opened()).toBe(true));
   });
 
+  it("Enter confirms, except on the cancel button", async () => {
+    await openPayment(mode, true);
+    press();
+    const cancel = await screen.findByText("Откажи");
+    const sales = () => vi.mocked(api.post).mock.calls.filter(([url]) => /internal/.test(url));
+    fireEvent.keyDown(cancel, { key: "Enter", code: "Enter" });
+    expect(sales()).toHaveLength(0);
+    fireEvent.keyDown(document.body, { key: "Enter", code: "Enter" });
+    await waitFor(() => expect(sales()).toHaveLength(1));
+    expect(sales()[0][0]).toBe(mode === "shop" ? "/sales/internal" : "/tables/1/settle-internal");
+  });
+
   it("does nothing without the license add-on, even after Ctrl+F12", async () => {
     const total = await openPayment(mode, false);
     fireEvent.keyDown(window, { code: "F12", key: "F12", ctrlKey: true });

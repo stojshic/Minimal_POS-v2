@@ -161,6 +161,8 @@ export interface ShortcutBindings {
   confirm_payment: string;
   toggle_cart_slot: string;
   clear_cart: string;
+  /** Pins/unpins the row picked with the arrows (keyboard mode only). */
+  toggle_pin: string;
   select_buyer: string;
   payment_cash: string;
   payment_card: string;
@@ -178,6 +180,7 @@ export const DEFAULT_SHORTCUTS: ShortcutBindings = {
   confirm_payment: "NumpadAdd",
   toggle_cart_slot: "Slash",
   clear_cart: "F4",
+  toggle_pin: "Insert",
   select_buyer: "F9",
   payment_cash: "F5",
   payment_card: "F6",

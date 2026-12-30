@@ -20,6 +20,7 @@ const SHORTCUT_LABELS: Record<keyof ShortcutBindings, string> = {
   confirm_payment: "Потврди плаћање",
   toggle_cart_slot: "Промени корпу А/Б",
   clear_cart: "Испразни корпу",
+  toggle_pin: "Закачи / откачи изабрани артикал",
   select_buyer: "Изабери купца",
   payment_cash: "Начин плаћања: Готовина",
   payment_card: "Начин плаћања: Картица",

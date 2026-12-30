@@ -39,7 +39,7 @@ from invoice_changes import (
 from partner_balances import PartnerKind, build_partner_balances
 from pos_db_layer import (
     Database,
-    PriceConflictError,
+    PriceConflictError, SifraTakenError,
     serbian_date_to_iso,
     UserRepository,
     InventoryRepository,
@@ -317,6 +317,7 @@ class AddInventoryItem(BaseModel):
     price: float
     quantity: float
     barcode: Optional[str] = None
+    sifra: Optional[str] = None
     category_id: Optional[int] = 1
     vat_rate: float = 0.20
     item_type: str = "other"
@@ -328,6 +329,7 @@ class UpdateInventoryItem(BaseModel):
     expected_price: Optional[float] = None  # price the edit form was opened with
     quantity: Optional[float] = None
     barcode: Optional[str] = None
+    sifra: Optional[str] = None  # "" removes it, None leaves it as it is
     category_id: Optional[int] = None
     vat_rate: Optional[float] = None
     item_type: Optional[str] = None
@@ -507,6 +509,7 @@ class ShortcutBindings(BaseModel):
     confirm_payment: str = "NumpadAdd"
     toggle_cart_slot: str = "Slash"
     clear_cart: str = "F4"
+    toggle_pin: str = "Insert"
     select_buyer: str = "F9"
     payment_cash: str = "F5"
     payment_card: str = "F6"
@@ -922,7 +925,6 @@ def top_sellers_items(
     """Return top-selling inventory items with pinned items first."""
     svc = get_services()
     db = get_db()
-    settings_repo: SettingsRepository = svc["settings"]
 
     start_date = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
 
@@ -936,12 +938,7 @@ def top_sellers_items(
     if cat_ids:
         cat_filter_sql = f" AND i.category_id IN ({','.join('?' * len(cat_ids))})"
 
-    # Load this cashier's own pinned IDs - pins are per-cashier, not shared.
-    pinned_json = settings_repo.get(f"top_sellers_pinned_{token_data.get('user_id')}", "[]")
-    try:
-        pinned_ids: List[int] = json.loads(pinned_json)
-    except (json.JSONDecodeError, TypeError):
-        pinned_ids = []
+    pinned_ids = _pinned_item_ids(svc, token_data)
 
     # Top sellers by quantity sold
     with db.get_connection() as conn:
@@ -949,7 +946,7 @@ def top_sellers_items(
         cursor.execute(
             f"""
             SELECT si.item_id,
-                   i.item, i.price, i.quantity, i.barcode,
+                   i.item, i.price, i.quantity, i.barcode, i.sifra,
                    i.category_id, i.vat_rate, i.item_type,
                    c.name  AS category_name,
                    c.icon  AS category_icon,
@@ -983,7 +980,7 @@ def top_sellers_items(
             cursor.execute(
                 f"""
                 SELECT i.id AS item_id,
-                       i.item, i.price, i.quantity, i.barcode,
+                       i.item, i.price, i.quantity, i.barcode, i.sifra,
                        i.category_id, i.vat_rate, i.item_type,
                        c.name AS category_name,
                        c.icon AS category_icon,
@@ -1022,12 +1019,7 @@ def top_sellers_items(
 @app.get("/api/settings/top-sellers-pinned")
 def get_top_sellers_pinned(token_data: dict = Depends(verify_token)):
     svc = get_services()
-    pinned_json = svc["settings"].get(f"top_sellers_pinned_{token_data.get('user_id')}", "[]")
-    try:
-        pinned_ids = json.loads(pinned_json)
-    except (json.JSONDecodeError, TypeError):
-        pinned_ids = []
-    return {"pinned_ids": pinned_ids}
+    return {"pinned_ids": _pinned_item_ids(svc, token_data)}
 
 
 @app.put("/api/settings/top-sellers-pinned")
@@ -1047,6 +1039,14 @@ def list_adjustments(
 ):
     svc = get_services()
     return svc["stock_adjust"].get_adjustment_history(item_id=item_id)
+
+
+def _pinned_item_ids(svc: dict, token_data: dict) -> List[int]:
+    """This cashier's own pinned items - pins are per-cashier, not shared."""
+    try:
+        return json.loads(svc["settings"].get(f"top_sellers_pinned_{token_data.get('user_id')}", "[]"))
+    except (json.JSONDecodeError, TypeError):
+        return []
 
 
 @app.get("/api/inventory/search")
@@ -1071,6 +1071,22 @@ def get_inventory_by_barcode(
     if not item:
         raise HTTPException(status_code=404, detail="Артикал није пронађен")
     return item
+
+
+@app.get("/api/inventory/by-sifra")
+def get_inventory_by_sifra(
+    code: str = Query(...),
+    token_data: dict = Depends(verify_token),
+):
+    """The item with this šifra, for the till's "Шифра артикла" popup."""
+    item = get_services()["inventory"].get_by_sifra(code)
+    if not item:
+        raise HTTPException(status_code=404, detail="Артикал није пронађен")
+    return item
+
+
+def _sifra_taken(exc: SifraTakenError) -> HTTPException:
+    return HTTPException(status_code=409, detail=f"Шифру {exc.sifra} већ има артикал „{exc.item}“.")
 
 
 @app.get("/api/inventory/categories")
@@ -1126,10 +1142,14 @@ def list_inventory(
     category_id: Optional[int] = Query(None),
     page: int = Query(1, ge=1),
     per_page: Optional[int] = Query(None, ge=1, description="Leave out to get every item"),
+    pinned_first: bool = Query(False, description="Put this cashier's pinned items on top"),
     token_data: dict = Depends(verify_token),
 ):
     svc = get_services()
     items = svc["inventory"].get_by_category(category_id, q)
+    if pinned_first:
+        pinned = set(_pinned_item_ids(svc, token_data))
+        items = sorted(items, key=lambda item: item["id"] not in pinned)
     total = len(items)
     per_page = per_page or max(1, total)
     start = (page - 1) * per_page
@@ -1153,15 +1173,19 @@ def add_inventory_item(
     # regardless of what's submitted.
     can_set_quantity = token_data.get("role") == "admin" and svc["license"].has_feature("quantities")
     quantity = body.quantity if can_set_quantity else 0
-    item_id = svc["inventory"].add(
-        item=body.name,
-        price=body.price,
-        quantity=quantity,
-        barcode=_normalize_barcode(body.barcode),
-        vat_rate=body.vat_rate,
-        item_type=body.item_type,
-        category_id=body.category_id or 1,
-    )
+    try:
+        item_id = svc["inventory"].add(
+            item=body.name,
+            price=body.price,
+            quantity=quantity,
+            barcode=_normalize_barcode(body.barcode),
+            vat_rate=body.vat_rate,
+            item_type=body.item_type,
+            category_id=body.category_id or 1,
+            sifra=body.sifra,
+        )
+    except SifraTakenError as exc:
+        raise _sifra_taken(exc)
     return svc["inventory"].get_by_id(item_id)
 
 
@@ -1192,7 +1216,10 @@ def update_inventory_item(
             category_id=body.category_id if body.category_id is not None else existing.get("category_id", 1),
             expected_price=body.expected_price if body.price is not None else existing["price"],
             changed_by=token_data.get("user_id"),
+            sifra=body.sifra,
         )
+    except SifraTakenError as exc:
+        raise _sifra_taken(exc)
     except PriceConflictError as exc:
         raise HTTPException(
             status_code=409,

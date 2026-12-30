@@ -8,6 +8,8 @@ import { fmtDate } from "@/lib/format";
 import { useToast } from "@/hooks/use-toast";
 import { useAuth } from "@/contexts/AuthContext";
 import { useFeatures } from "@/hooks/useFeatures";
+import { usePagedCount } from "@/hooks/usePagedCount";
+import { ShowMoreButton } from "@/components/ShowMoreButton";
 
 function fmt(n: number) {
   return (n || 0).toLocaleString("sr-RS", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -18,11 +20,12 @@ interface ItemFormData {
   price: string;
   quantity: string;
   barcode: string;
+  sifra: string;
   category_id: string;
   vat_rate: string;
 }
 
-const emptyForm: ItemFormData = { item: "", price: "", quantity: "", barcode: "", category_id: "", vat_rate: "20" };
+const emptyForm: ItemFormData = { item: "", price: "", quantity: "", barcode: "", sifra: "", category_id: "", vat_rate: "20" };
 
 function ItemDialog({
   open, onClose, onSave, initial, categories,
@@ -37,7 +40,7 @@ function ItemDialog({
   const { features } = useFeatures();
   const [form, setForm] = useState<ItemFormData>(
     initial
-      ? { item: initial.item, price: String(initial.price), quantity: String(initial.quantity), barcode: initial.barcode || "", category_id: String(initial.category_id || ""), vat_rate: String((initial.vat_rate ?? 0.20) * 100) }
+      ? { item: initial.item, price: String(initial.price), quantity: String(initial.quantity), barcode: initial.barcode || "", sifra: initial.sifra || "", category_id: String(initial.category_id || ""), vat_rate: String((initial.vat_rate ?? 0.20) * 100) }
       : emptyForm
   );
   const [loading, setLoading] = useState(false);
@@ -60,6 +63,7 @@ function ItemDialog({
         // Adding a new item has no old value to preserve, so an empty field
         // is simply left out.
         barcode: initial ? form.barcode : (form.barcode || undefined),
+        sifra: initial ? form.sifra.trim() : (form.sifra.trim() || undefined),
         category_id: form.category_id ? parseInt(form.category_id) : undefined,
         // Backend/DB store vat_rate as a fraction (0.20), but the select
         // above works in whole percent (20/10/0) for the user - convert here.
@@ -124,10 +128,17 @@ function ItemDialog({
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
+                <label htmlFor="item-sifra" className="text-xs text-muted-foreground mb-1 block">Шифра</label>
+                <input id="item-sifra" value={form.sifra} onChange={(e) => set("sifra", e.target.value)}
+                  className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono" />
+              </div>
+              <div>
                 <label className="text-xs text-muted-foreground mb-1 block">Баркод</label>
                 <input value={form.barcode} onChange={(e) => set("barcode", e.target.value)}
                   className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors font-mono" />
               </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="text-xs text-muted-foreground mb-1 block">ПДВ %</label>
                 <select value={form.vat_rate} onChange={(e) => set("vat_rate", e.target.value)}
@@ -137,16 +148,16 @@ function ItemDialog({
                   <option value="0">0%</option>
                 </select>
               </div>
-            </div>
-            <div>
-              <label className="text-xs text-muted-foreground mb-1 block">Категорија</label>
-              <select value={form.category_id} onChange={(e) => set("category_id", e.target.value)}
-                className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors">
-                <option value="">— Без категорије —</option>
-                {categories.map((c) => (
-                  <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
-                ))}
-              </select>
+              <div>
+                <label className="text-xs text-muted-foreground mb-1 block">Категорија</label>
+                <select value={form.category_id} onChange={(e) => set("category_id", e.target.value)}
+                  className="w-full rounded-lg border border-border bg-secondary px-3 py-2.5 text-sm text-foreground focus:outline-none focus:border-primary transition-colors">
+                  <option value="">— Без категорије —</option>
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>{c.icon} {c.name}</option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <div className="flex gap-3 pt-2">
@@ -388,9 +399,11 @@ const InventoryPage = () => {
     queryFn: () => inventoryApi.listCategories(),
   });
 
+  const { count, showMore } = usePagedCount(`${categoryId}|${search}`);
   const { data, isLoading } = useQuery({
-    queryKey: ["inventory-mgmt", search, categoryId],
-    queryFn: () => inventoryApi.list({ q: search, category_id: categoryId ? parseInt(categoryId) : null }),
+    queryKey: ["inventory-mgmt", search, categoryId, count],
+    queryFn: () =>
+      inventoryApi.list({ q: search, category_id: categoryId ? parseInt(categoryId) : null, per_page: count }),
     placeholderData: (prev: any) => prev,
   });
 
@@ -399,14 +412,18 @@ const InventoryPage = () => {
   const addMutation = useMutation({
     mutationFn: (d: Partial<InventoryItem>) => inventoryApi.add(d),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["inventory-mgmt"] }); toast({ description: "Артикал додат" }); },
-    onError: () => toast({ variant: "destructive", description: "Грешка при додавању" }),
+    onError: (e: any) => toast({
+      variant: "destructive",
+      // 409: the šifra is taken - the server says by which item.
+      description: e?.response?.status === 409 ? e.response.data.detail : "Грешка при додавању",
+    }),
   });
 
   const updateMutation = useMutation({
     mutationFn: ({ id, d }: { id: number; d: Partial<InventoryItem> & { expected_price: number } }) => inventoryApi.update(id, d),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["inventory-mgmt"] }); toast({ description: "Артикал измењен" }); },
     onError: (e: any) => {
-      // 409: someone else changed the price - refresh, so reopening shows it.
+      // 409: šifra taken, or someone else changed the price - refresh, so reopening shows it.
       const conflict = e?.response?.status === 409;
       if (conflict) qc.invalidateQueries({ queryKey: ["inventory-mgmt"] });
       toast({ variant: "destructive", description: conflict ? e.response.data.detail : "Грешка при измени" });
@@ -455,7 +472,7 @@ const InventoryPage = () => {
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Претрага по имену или баркоду..."
+            placeholder="Претрага по имену, шифри или баркоду..."
             className="w-full rounded-lg border border-border bg-card pl-10 pr-4 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary transition-colors touch-target"
           />
         </div>
@@ -476,6 +493,7 @@ const InventoryPage = () => {
           <thead className="bg-secondary/50 sticky top-0">
             <tr>
               <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground">Назив</th>
+              <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground hidden sm:table-cell">Шифра</th>
               <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground hidden sm:table-cell">Баркод</th>
               <th className="text-left px-4 py-3 text-xs font-medium text-muted-foreground hidden md:table-cell">Категорија</th>
               <th className="text-right px-4 py-3 text-xs font-medium text-muted-foreground">Цена</th>
@@ -485,11 +503,11 @@ const InventoryPage = () => {
           </thead>
           <tbody>
             {isLoading && (
-              <tr><td colSpan={features.quantities ? 6 : 5} className="text-center py-8 text-muted-foreground text-sm">Учитавање...</td></tr>
+              <tr><td colSpan={features.quantities ? 7 : 6} className="text-center py-8 text-muted-foreground text-sm">Учитавање...</td></tr>
             )}
             {!isLoading && items.length === 0 && (
               <tr>
-                <td colSpan={features.quantities ? 6 : 5}>
+                <td colSpan={features.quantities ? 7 : 6}>
                   <div className="flex flex-col items-center justify-center py-16 text-muted-foreground">
                     <Package className="h-12 w-12 mb-3 opacity-30" />
                     <p className="text-sm">Нема артикала</p>
@@ -497,12 +515,9 @@ const InventoryPage = () => {
                 </td>
               </tr>
             )}
-            {items.map((item, idx) => (
-              <motion.tr
+            {items.map((item) => (
+              <tr
                 key={item.id}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                transition={{ delay: Math.min(idx, 20) * 0.02 }}
                 className="border-t border-border hover:bg-secondary/30 transition-colors"
               >
                 <td className="px-4 py-3 font-medium text-foreground">
@@ -519,6 +534,7 @@ const InventoryPage = () => {
                     item.item
                   )}
                 </td>
+                <td className="px-4 py-3 text-foreground font-mono text-xs hidden sm:table-cell">{item.sifra || "—"}</td>
                 <td className="px-4 py-3 text-muted-foreground font-mono text-xs hidden sm:table-cell">{item.barcode || "—"}</td>
                 <td className="px-4 py-3 text-muted-foreground text-xs hidden md:table-cell">{item.category_name || "—"}</td>
                 <td className="px-4 py-3 text-right font-mono font-medium text-primary">{fmt(item.price)}</td>
@@ -555,10 +571,11 @@ const InventoryPage = () => {
                     )}
                   </div>
                 </td>
-              </motion.tr>
+              </tr>
             ))}
           </tbody>
         </table>
+        <ShowMoreButton hidden={(data?.total ?? 0) - items.length} onClick={showMore} />
       </div>
 
       <ItemDialog

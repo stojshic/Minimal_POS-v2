@@ -8,6 +8,8 @@ import { CategoryTabs } from "@/components/pos/CategoryTabs";
 import { ProductGrid } from "@/components/pos/ProductGrid";
 import { ProductList } from "@/components/pos/ProductList";
 import { QuantityPromptDialog } from "@/components/pos/QuantityPromptDialog";
+import { SifraDialog } from "@/components/pos/SifraDialog";
+import { useSifraPopup } from "@/hooks/useSifraPopup";
 import { OnScreenKeyboard } from "@/components/pos/OnScreenKeyboard";
 import { useEscapeToClose } from "@/hooks/useEscapeToClose";
 import { PaymentDialog } from "@/components/pos/PaymentDialog";
@@ -42,6 +44,7 @@ function toProduct(item: InventoryItem, catIconMap: Record<number, string>): Pro
     name: item.item,
     price: item.price,
     barcode: item.barcode || "",
+    sifra: item.sifra || "",
     category: String(item.category_id ?? "ostalo"),
     icon: (item.category_id && catIconMap[item.category_id]) || "🏷️",
     stock: item.quantity,
@@ -54,6 +57,7 @@ function topSellerToProduct(item: TopSellerItem, catIconMap: Record<number, stri
     name: item.item,
     price: item.price,
     barcode: item.barcode || "",
+    sifra: item.sifra || "",
     category: String(item.category_id ?? "ostalo"),
     icon: (item.category_id && catIconMap[item.category_id]) || "🏷️",
     stock: item.quantity,
@@ -68,6 +72,7 @@ const TableOrderPage = () => {
   const qc = useQueryClient();
 
   const [search, setSearch] = useState("");
+  const sifraPopup = useSifraPopup(search);
   const [categoryId, setCategoryId] = useState<number | null>(null);
   const [paymentOpen, setPaymentOpen] = useState(false);
   const [preview, setPreview] = useState<{ text: string; title: string; large?: boolean; tableClosed?: boolean } | null>(null);
@@ -372,19 +377,24 @@ const TableOrderPage = () => {
   }
 
   function handleSearchKey(e: React.KeyboardEvent<HTMLInputElement>) {
-    if (e.key !== "Enter" || !search.trim()) return;
-    const first = products[0];
-    if (!first) return;
-    // Keyboard mode asks "how many" instead of assuming 1 - same as shop
-    // mode's Index.tsx. Touch mode keeps adding 1 directly.
-    if (keyboardMode) {
-      setPendingQuantityProduct(first);
-      setSearch("");
+    if (e.key !== "Enter") return;
+    if (!search.trim()) {
+      e.preventDefault();
+      if (!e.repeat) sifraPopup.show();
       return;
     }
-    addMutation.mutate({ item: first });
+    const first = products[0];
+    if (!first) return;
+    addPicked(first);
     setSearch("");
-    searchRef.current?.focus();
+    if (!keyboardMode) searchRef.current?.focus();
+  }
+
+  // Keyboard mode asks "how many" instead of assuming 1 - same as shop
+  // mode's Index.tsx. Touch mode adds 1 directly.
+  function addPicked(product: Product) {
+    if (keyboardMode) setPendingQuantityProduct(product);
+    else addMutation.mutate({ item: product });
   }
 
   function confirmQuantity(quantity: number) {
@@ -725,6 +735,21 @@ const TableOrderPage = () => {
         </div>
       </div>
 
+      {sifraPopup.open && (
+        <SifraDialog
+          showKeyboard={(posPrefs?.on_screen_keyboard ?? "off") !== "off"}
+          onFound={(item) => {
+            sifraPopup.close();
+            searchRef.current?.focus();
+            addPicked(toProduct(item, catIconMap));
+          }}
+          onCancel={() => {
+            sifraPopup.close();
+            searchRef.current?.focus();
+          }}
+        />
+      )}
+
       <QuantityPromptDialog
         label={editingOrderItem ? editingOrderItem.item_name : pendingQuantityProduct?.name ?? null}
         initialQuantity={editingOrderItem ? editingOrderItem.quantity : undefined}
@@ -831,6 +856,7 @@ const TableOrderPage = () => {
 
               <div className="flex gap-3">
                 <button
+                  data-cancel
                   onClick={() => setInternalConfirmOpen(false)}
                   className="flex-1 rounded-lg border border-border py-2.5 text-sm font-medium text-muted-foreground hover:bg-muted transition-colors touch-target"
                 >

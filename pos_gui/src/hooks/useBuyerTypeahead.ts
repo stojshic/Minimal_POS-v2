@@ -11,14 +11,15 @@ interface Options<T extends NamedBuyer> {
   open: boolean;
   buyers: readonly T[];
   /** Called with the buyer currently selected (null = no buyer) when the
-   * dedicated key is pressed. */
+   * Enter or the dedicated key is pressed. */
   onConfirm: (buyerId: number | null) => void;
 }
 
 /** Type-to-filter selection for a buyer list shown in a modal: "no buyer" is
- * the default, typing narrows the list and selects the first match, and the
- * secret_action key confirms with whatever is selected. Clicking a row still
- * picks it explicitly. */
+ * the default, typing narrows the list and selects the first match, and Enter
+ * or the secret_action key confirms with whatever is selected. Clicking a row
+ * still picks it explicitly. Mark the cancel button with `data-cancel`, so
+ * that Enter on it cancels. */
 export function useBuyerTypeahead<T extends NamedBuyer>({ open, buyers, onConfirm }: Options<T>) {
   const { matches } = useShortcuts();
   const [filter, setFilter] = useState("");
@@ -41,7 +42,8 @@ export function useBuyerTypeahead<T extends NamedBuyer>({ open, buyers, onConfir
     if (!open) return;
     function handler(e: KeyboardEvent) {
       if (e.repeat) return;
-      if (matches(e, "secret_action")) {
+      const onCancel = e.target instanceof Element && e.target.closest("[data-cancel]") !== null;
+      if ((e.key === "Enter" && !onCancel) || matches(e, "secret_action")) {
         e.preventDefault();
         e.stopPropagation();
         onConfirm(selectedId);

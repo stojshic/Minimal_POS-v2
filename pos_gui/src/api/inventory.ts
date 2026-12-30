@@ -6,6 +6,8 @@ export interface InventoryItem {
   price: number;
   quantity: number;
   barcode?: string;
+  /** Item code picked by the seller. */
+  sifra?: string | null;
   category_id?: number;
   category_name?: string;
   vat_rate?: number;
@@ -86,6 +88,7 @@ export const inventoryApi = {
     page?: number;
     /** Leave out to get every item. */
     per_page?: number;
+    pinned_first?: boolean;
   }): Promise<InventoryListResponse> =>
     api.get("/inventory", { params }).then((r) => r.data),
 
@@ -95,6 +98,15 @@ export const inventoryApi = {
   getByBarcode: (code: string): Promise<InventoryItem | null> =>
     api
       .get("/inventory/by-barcode", { params: { code } })
+      .then((r) => r.data)
+      .catch((e) => {
+        if (e?.response?.status === 404) return null;
+        throw e;
+      }),
+
+  getBySifra: (code: string): Promise<InventoryItem | null> =>
+    api
+      .get("/inventory/by-sifra", { params: { code } })
       .then((r) => r.data)
       .catch((e) => {
         if (e?.response?.status === 404) return null;

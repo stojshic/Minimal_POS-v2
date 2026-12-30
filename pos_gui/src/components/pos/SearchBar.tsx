@@ -27,7 +27,7 @@ export function SearchBar({ value, onChange, inputRef, onKeyDown, onFocusChange 
       <input
         ref={inputRef}
         type="text"
-        placeholder="Претрага по имену или баркоду..."
+        placeholder="Претрага по имену, шифри или баркоду..."
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onFocus={() => {

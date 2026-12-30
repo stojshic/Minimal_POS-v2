@@ -43,6 +43,14 @@ def fold_sr_text(text: Optional[str]) -> str:
     return "".join(_SR_FOLD.get(ch, ch) for ch in text.lower()).replace("dj", "d")
 
 
+def sifra_key(sifra: Optional[str]) -> str:
+    """Two item codes are the same code when their keys match: letters are
+    compared like in search, and leading zeros of a number don't count, so
+    typing 4 finds 00004. Registered as a SQLite function."""
+    key = fold_sr_text(sifra).strip()
+    return (key.lstrip("0") or "0") if key.isdigit() else key
+
+
 # Letters with a diacritic sort right after their plain letter ("~" is after
 # "z"), so both scripts follow the Serbian alphabet: c, č, ć, d, đ, ... z, ž.
 _SR_SORT = {
@@ -98,6 +106,7 @@ class Database:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row  # Returns dict-like rows
         conn.create_function("fold_sr", 1, fold_sr_text)
+        conn.create_function("sifra_key", 1, sifra_key)
         conn.create_function("sr_sort", 1, sr_sort_key)
         try:
             yield conn
@@ -277,6 +286,9 @@ class Database:
             columns = [col[1] for col in cursor.fetchall()]
             if 'item_type' not in columns:
                 cursor.execute("ALTER TABLE inventory ADD COLUMN item_type TEXT DEFAULT 'other'")
+            # Migration: item code the seller picks (šifra)
+            if 'sifra' not in columns:
+                cursor.execute("ALTER TABLE inventory ADD COLUMN sifra TEXT")
             
             # Sold items table (linked to sales table after Phase 2)
             cursor.execute("""
@@ -1254,7 +1266,7 @@ def _item_name_match(search_term: str) -> Tuple[str, List[str]]:
     """Build a WHERE clause requiring every whitespace-separated search word to appear
     somewhere in the item name, so word order and punctuation don't have to match
     (e.g. "coca 1.5" matches "Coca-Cola 1.5l"). A single-word term also matches
-    against the barcode, so a barcode scan (or someone typing the digits by hand)
+    against the whole šifra and the barcode, so a barcode scan (or someone typing the digits by hand)
     shows the item in the live list while it's still being typed, not just once
     the full code is entered and looked up as an exact match elsewhere."""
     terms = search_term.split()
@@ -1263,7 +1275,10 @@ def _item_name_match(search_term: str) -> Tuple[str, List[str]]:
     name_clause = " AND ".join(["fold_sr(i.item) LIKE ?"] * len(terms))
     name_params = [f"%{fold_sr_text(term)}%" for term in terms]
     if len(terms) == 1:
-        return f"({name_clause} OR i.barcode LIKE ?)", name_params + [f"%{terms[0]}%"]
+        return (
+            f"({name_clause} OR i.barcode LIKE ? OR (i.sifra IS NOT NULL AND sifra_key(i.sifra) = ?))",
+            name_params + [f"%{terms[0]}%", sifra_key(terms[0])],
+        )
     return name_clause, name_params
 
 
@@ -1292,7 +1307,11 @@ def _best_matches_first(items: List[Dict[str, Any]], search_term: str) -> List[D
 
     def rank(item: Dict[str, Any]) -> List[int]:
         name = fold_sr_text(item["item"])
-        return [_term_rank(name, term) for term in terms]
+        ranks = [_term_rank(name, term) for term in terms]
+        # Its own šifra beats a barcode that merely contains the digits.
+        if len(terms) == 1 and item.get("sifra") and sifra_key(item["sifra"]) == sifra_key(search_term):
+            return [min(ranks[0], 2)]
+        return ranks
 
     return sorted(items, key=rank)
 
@@ -1304,6 +1323,15 @@ class PriceConflictError(Exception):
         self.expected = expected
         self.current = current
         super().__init__(f"Cena je u međuvremenu promenjena: {expected:.2f} → {current:.2f}")
+
+
+class SifraTakenError(Exception):
+    """Another item already has this šifra."""
+
+    def __init__(self, sifra: str, item: str):
+        self.sifra = sifra
+        self.item = item
+        super().__init__(f"Šifru {sifra} već ima artikal {item}")
 
 
 class InventoryRepository:
@@ -1349,19 +1377,49 @@ class InventoryRepository:
             row = cursor.fetchone()
             return dict(row) if row else None
     
+    def get_by_sifra(self, sifra: str) -> Optional[Dict[str, Any]]:
+        """Get inventory item by the code the seller gave it (see sifra_key)"""
+        if not sifra.strip():
+            return None
+        with self.db.get_connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM inventory WHERE sifra IS NOT NULL AND sifra_key(sifra) = ?",
+                (sifra_key(sifra),)
+            ).fetchone()
+            return dict(row) if row else None
+
+    @staticmethod
+    def _free_sifra(cursor: sqlite3.Cursor, sifra: Optional[str], item_id: Optional[int] = None) -> Optional[str]:
+        """The šifra as it should be stored (None when empty). Raises
+        SifraTakenError if an item other than item_id has it. Call inside a
+        write transaction, so nobody can take it before it is saved."""
+        sifra = (sifra or "").strip()
+        if not sifra:
+            return None
+        taken = cursor.execute(
+            "SELECT item FROM inventory WHERE sifra IS NOT NULL AND sifra_key(sifra) = ? AND id IS NOT ?",
+            (sifra_key(sifra), item_id)
+        ).fetchone()
+        if taken:
+            raise SifraTakenError(sifra, taken["item"])
+        return sifra
+
     def get_all(self) -> List[Dict[str, Any]]:
         """Get all inventory items"""
         return self.search("")
     
     def add(self, item: str, price: float, quantity: float, barcode: Optional[str] = None,
-            vat_rate: float = 0.20, item_type: str = 'other', category_id: Optional[int] = 1) -> int:
-        """Add new inventory item"""
+            vat_rate: float = 0.20, item_type: str = 'other', category_id: Optional[int] = 1,
+            sifra: Optional[str] = None) -> int:
+        """Add new inventory item. Raises SifraTakenError if the šifra is in use."""
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
+            cursor.execute("BEGIN IMMEDIATE")
+            sifra = self._free_sifra(cursor, sifra)
             cursor.execute(
-                """INSERT INTO inventory (item, barcode, price, quantity, vat_rate, item_type, category_id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (item, barcode, price, quantity, vat_rate, item_type, category_id)
+                """INSERT INTO inventory (item, barcode, price, quantity, vat_rate, item_type, category_id, sifra)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (item, barcode, price, quantity, vat_rate, item_type, category_id, sifra)
             )
             return cursor.lastrowid
     
@@ -1451,8 +1509,10 @@ class InventoryRepository:
     def update_item(self, item_id: int, name: str, barcode: Optional[str],
                     price: float, quantity: float, vat_rate: float,
                     item_type: str = 'other', category_id: Optional[int] = 1,
-                    expected_price: Optional[float] = None, changed_by: Optional[int] = None) -> bool:
-        """Update all fields of an inventory item.
+                    expected_price: Optional[float] = None, changed_by: Optional[int] = None,
+                    sifra: Optional[str] = None) -> bool:
+        """Update all fields of an inventory item. For sifra, None keeps the
+        current one and "" removes it; SifraTakenError if it is in use.
 
         expected_price is the price the edit form was opened with. If the
         user left it alone, the stored price stays, whatever it is by now;
@@ -1461,9 +1521,10 @@ class InventoryRepository:
         with self.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("BEGIN IMMEDIATE")
-            row = cursor.execute("SELECT price FROM inventory WHERE id = ?", (item_id,)).fetchone()
+            row = cursor.execute("SELECT price, sifra FROM inventory WHERE id = ?", (item_id,)).fetchone()
             if row is None:
                 return False
+            sifra = row["sifra"] if sifra is None else self._free_sifra(cursor, sifra, item_id)
             if expected_price is not None:
                 if price == expected_price:
                     price = row["price"]
@@ -1479,9 +1540,10 @@ class InventoryRepository:
                        vat_rate = ?,
                        item_type = ?,
                        category_id = ?,
+                       sifra = ?,
                        updated_at = CURRENT_TIMESTAMP
                    WHERE id = ?""",
-                (name, barcode, price, quantity, vat_rate, item_type, category_id, item_id)
+                (name, barcode, price, quantity, vat_rate, item_type, category_id, sifra, item_id)
             )
             return cursor.rowcount > 0
 
